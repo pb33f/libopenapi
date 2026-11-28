@@ -62,9 +62,11 @@ var (
 	// Application errors
 	ErrNoTargetDocument = errors.New("no target document provided")
 
-	// YAML alias errors. Aliases are expanded before actions apply.
+	// YAML alias and merge key errors. Aliases and merge keys are expanded
+	// before actions apply.
 	ErrInvalidAlias     = errors.New("YAML alias cannot be expanded")
 	ErrExcessiveAliases = errors.New("excessive YAML alias expansion")
+	ErrInvalidMergeKey  = errors.New("YAML merge key value is not a mapping or a list of mappings")
 
 	// Copy action errors
 	ErrCopySourceNotFound = errors.New("copy source JSONPath matched zero nodes")

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/go-yaml/plugin/loaderlimits"
 	"github.com/pb33f/testify/assert"
 	"github.com/pb33f/testify/require"
 )
@@ -340,6 +341,239 @@ func TestPlainUpdate_NilChild(t *testing.T) {
 	assert.Nil(t, plain.Content[0])
 	assert.Empty(t, plain.Content[1].Anchor)
 	assert.Equal(t, "named", update.Content[1].Anchor, "the overlay's own value must not change")
+
+	// An alias cannot copy a node that holds a nil child at any depth.
+	named := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Anchor: "list", Content: []*yaml.Node{
+		{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{nil}},
+	}}
+	_, err = plainUpdate(&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{
+		named,
+		{Kind: yaml.AliasNode, Value: "list", Alias: named},
+	}})
+	assert.ErrorIs(t, err, ErrInvalidAlias)
+}
+
+func TestExpandAliases_LimitCheckedBeforeCopy(t *testing.T) {
+	saved := aliasLimits
+	aliasLimits = *loaderlimits.New(loaderlimits.AliasValue(100))
+	t.Cleanup(func() { aliasLimits = saved })
+
+	named := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Anchor: "big"}
+	for range 10_000 {
+		named.Content = append(named.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "a"})
+	}
+	root := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{
+		named,
+		{Kind: yaml.AliasNode, Value: "big", Alias: named},
+	}}
+
+	var err error
+	allocs := testing.AllocsPerRun(5, func() { err = expandAliases(root) })
+
+	assert.ErrorIs(t, err, ErrExcessiveAliases)
+	assert.Less(t, allocs, 100.0, "the copy must not be made when it is over the limit")
+}
+
+func TestApply_ExcessiveAliasText(t *testing.T) {
+	// 65 aliases are in the alias count limit, but their copies add 65 MiB of text.
+	var spec strings.Builder
+	fmt.Fprintf(&spec, "openapi: 3.1.0\ninfo:\n  title: Aliases\n  version: 1.0.0\npaths: {}\nx-text: &text %s\nx-copies:\n",
+		strings.Repeat("a", 1<<20))
+	for range 65 {
+		spec.WriteString("  - *text\n")
+	}
+
+	_, err := Apply([]byte(spec.String()), parseOverlay(t, aliasOverlayHead+`actions:
+  - target: $.info
+    update:
+      title: Changed
+`))
+
+	assert.ErrorIs(t, err, ErrExcessiveAliases)
+}
+
+func TestApply_FlatAliasList(t *testing.T) {
+	spec := "openapi: 3.1.0\ninfo:\n  title: Aliases\n  version: 1.0.0\npaths: {}\nx-name: &n v\nx-list: [" +
+		strings.TrimSuffix(strings.Repeat("*n, ", 2048), ", ") + "]\n"
+	var decoded any
+	require.NoError(t, yaml.Unmarshal([]byte(spec), &decoded), "go-yaml accepts the list")
+
+	out := applyToYAML(t, spec, `actions:
+  - target: $.info
+    update:
+      title: Changed
+`)
+
+	var result struct {
+		List []string `yaml:"x-list"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(out), &result))
+	assert.Len(t, result.List, 2048)
+}
+
+func TestApply_AliasKeyIsLiteralMergeText(t *testing.T) {
+	// The alias key names a plain "<<" value. go-yaml reads an alias key as a
+	// literal key, not as a merge key.
+	spec := `openapi: 3.1.0
+info:
+  title: Keys
+  version: 1.0.0
+paths: {}
+x-key: &key <<
+x-map:
+  *key : literal
+  <<: {merged: true}
+`
+	var want map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(spec), &want))
+	require.Equal(t, map[string]any{"<<": "literal", "merged": true}, want["x-map"])
+
+	result, err := Apply([]byte(spec), parseOverlay(t, aliasOverlayHead+`actions:
+  - target: $.info
+    update:
+      title: Changed
+`))
+	require.NoError(t, err)
+
+	var got map[string]any
+	require.NoError(t, yaml.Unmarshal(result.Bytes, &got), "the result must parse:\n%s", result.Bytes)
+	assert.Equal(t, want["x-map"], got["x-map"])
+}
+
+func TestApply_EmptyMerge_HasNoProperties(t *testing.T) {
+	spec := "openapi: 3.1.0\ninfo:\n  title: Merge keys\n  version: 1.0.0\npaths: {}\nx-empty:\n  <<: {}\n"
+
+	// {<<: {}} is the empty mapping, so the wildcard matches no property.
+	out := applyToYAML(t, spec, `actions:
+  - target: $['x-empty'].*
+    update:
+      a: b
+`)
+
+	assert.Contains(t, out, "x-empty: {}\n")
+	assert.NotContains(t, out, "a: b")
+}
+
+func TestApply_MergeValueNotMapping(t *testing.T) {
+	values := map[string]string{
+		"scalar":             "name",
+		"null":               "~",
+		"list with a scalar": "[{a: b}, name]",
+		"alias to a scalar":  "*name",
+	}
+	for name, value := range values {
+		t.Run(name, func(t *testing.T) {
+			spec := "openapi: 3.1.0\ninfo:\n  title: Merge keys\n  version: 1.0.0\npaths: {}\nx-name: &name name\n" +
+				"x-map: {<<: " + value + ", enabled: true}\n"
+			var decoded any
+			require.Error(t, yaml.Unmarshal([]byte(spec), &decoded), "go-yaml rejects the merge value")
+
+			_, err := Apply([]byte(spec), parseOverlay(t, aliasOverlayHead+`actions:
+  - target: $.info
+    update:
+      title: Changed
+`))
+
+			assert.ErrorIs(t, err, ErrInvalidMergeKey)
+		})
+	}
+}
+
+func TestApply_MergeKeyList(t *testing.T) {
+	// The earlier merge source wins, and the mapping's own keys win over both.
+	spec := `openapi: 3.1.0
+info:
+  title: Merge keys
+  version: 1.0.0
+paths: {}
+x-a: &a {name: a, kind: first}
+x-b: &b {name: b, extra: true, own: no}
+x-map:
+  <<: [*a, *b]
+  own: yes
+`
+	var want map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(spec), &want))
+
+	out := applyToYAML(t, spec, `actions:
+  - target: $.info
+    update:
+      title: Changed
+`)
+
+	var got map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(out), &got))
+	assert.Equal(t, want["x-map"], got["x-map"])
+	assert.Equal(t, map[string]any{"name": "a", "kind": "first", "extra": true, "own": "yes"}, got["x-map"])
+}
+
+func TestPlainUpdate_MergeKeyWithoutValue(t *testing.T) {
+	// A tree built in code can hold a merge key with a nil value.
+	update := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+		{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"},
+		nil,
+	}}
+
+	_, err := plainUpdate(update)
+
+	assert.ErrorIs(t, err, ErrInvalidMergeKey)
+}
+
+func TestApply_AliasKeepsItsComments(t *testing.T) {
+	// go-yaml keeps the comments at the start of a block mapping or sequence
+	// on its first entry, and the comments of a flow mapping or a scalar on
+	// the node itself.
+	spec := `openapi: 3.1.0
+info:
+  title: Comments
+  version: 1.0.0
+paths: {}
+servers:
+  # production deployment
+  - &prod
+    url: https://example.com
+  # staging deployment
+  - *prod
+x-block: &block # block anchor
+  name: a
+x-block-copy: *block # block alias
+x-list: &list # list anchor
+  - a
+x-list-copy: *list # list alias
+x-flow: &flow {name: b} # flow anchor
+x-flow-copy: *flow # flow alias
+x-scalar: &scalar c # scalar anchor
+x-scalar-copy: *scalar # scalar alias
+`
+	out := applyToYAML(t, spec, `actions:
+  - target: $.info
+    update:
+      title: Changed
+`)
+
+	assert.Equal(t, `openapi: 3.1.0
+info:
+    title: Changed
+    version: 1.0.0
+paths: {}
+servers:
+    - # production deployment
+      url: https://example.com
+    # staging deployment
+    - url: https://example.com
+x-block:
+    name: a # block anchor
+x-block-copy:
+    name: a # block alias
+x-list:
+    - a # list anchor
+x-list-copy:
+    - a # list alias
+x-flow: {name: b} # flow anchor
+x-flow-copy: {name: b} # flow alias
+x-scalar: c # scalar anchor
+x-scalar-copy: c # scalar alias
+`, out)
 }
 
 func TestMergeNode_UnsupportedKind(t *testing.T) {
