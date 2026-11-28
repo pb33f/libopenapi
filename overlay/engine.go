@@ -28,6 +28,9 @@ func Apply(targetBytes []byte, overlay *highoverlay.Overlay) (*Result, error) {
 	if err := jsonnode.Unmarshal(targetBytes, &rootNode); err != nil {
 		return nil, err
 	}
+	if err := expandAliases(&rootNode); err != nil {
+		return nil, err
+	}
 
 	// Parent index is built lazily and rebuilt after updates/copies to ensure
 	// remove actions can target nodes created by earlier update/copy actions.
@@ -115,7 +118,11 @@ func applyAction(root *yaml.Node, action *highoverlay.Action, parentIdx parentIn
 		if err := validateTargets(nodes); err != nil {
 			return nil, err
 		}
-		if err := applyUpdateAction(nodes, action.Update); err != nil {
+		update, err := plainUpdate(action.Update)
+		if err != nil {
+			return nil, err
+		}
+		if err := applyUpdateAction(nodes, update); err != nil {
 			return nil, err
 		}
 	}
