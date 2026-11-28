@@ -269,3 +269,27 @@ func TestResolveRelativeFilePath_SiblingOutsideRoots(t *testing.T) {
 	got = resolve(&LocalFSConfig{BaseDirectory: base}, ".")
 	assert.Equal(t, filepath.Join(base, "openapi.yaml"), got)
 }
+
+func TestResolveRelativeFilePath_RootDocumentDir(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "schemas")
+	require.NoError(t, os.MkdirAll(base, 0o755))
+	for _, d := range []string{dir, base} {
+		require.NoError(t, os.WriteFile(filepath.Join(d, "common.yaml"), []byte("type: object"), 0o600))
+	}
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: base})
+	require.NoError(t, err)
+
+	rootConfig := CreateOpenAPIIndexConfig()
+	rootConfig.SpecAbsolutePath = filepath.Join(dir, "spec.yaml")
+	rolo := NewRolodex(rootConfig)
+	rolo.AddLocalFS(base, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = base
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	// the root document's directory keeps preferring BasePath.
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.ResolveRelativeFilePath(dir, "common.yaml"))
+}

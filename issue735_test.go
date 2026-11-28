@@ -74,3 +74,57 @@ components:
 	require.NotNil(t, pet)
 	assert.NotNil(t, pet.Properties.GetOrZero("name"))
 }
+
+// the root document's own refs keep preferring BasePath, however SpecFilePath is spelled.
+func TestIssue735_RootDocumentPrefersBasePath(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"spec.yaml": `openapi: 3.0.3
+info: {title: root, version: '1'}
+paths:
+  /pets:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: './common.yaml#/components/schemas/Pet'
+`,
+		"common.yaml": `components:
+  schemas:
+    Pet: {type: object, description: next to the root spec}
+`,
+		"schemas/common.yaml": `components:
+  schemas:
+    Pet: {type: object, description: under BasePath}
+`,
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	spec, err := os.ReadFile(filepath.Join(dir, "spec.yaml"))
+	require.NoError(t, err)
+	t.Chdir(dir)
+
+	for name, config := range map[string]datamodel.DocumentConfiguration{
+		"absolute": {SpecFilePath: filepath.Join(dir, "spec.yaml"), BasePath: filepath.Join(dir, "schemas")},
+		"relative": {SpecFilePath: "spec.yaml", BasePath: "schemas"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := NewDocumentWithConfiguration(spec, &config)
+			require.NoError(t, err)
+
+			model, err := doc.BuildV3Model()
+			require.NoError(t, err)
+
+			media := model.Model.Paths.PathItems.GetOrZero("/pets").Get.Responses.Codes.
+				GetOrZero("200").Content.GetOrZero("application/json")
+			require.NotNil(t, media.Schema.Schema())
+			assert.Equal(t, "under BasePath", media.Schema.Schema().Description)
+		})
+	}
+}

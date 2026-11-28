@@ -44,9 +44,10 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 		}
 	}
 
-	// The current file may live outside every configured root. A file that exists next to it still
-	// wins over a file with the same relative name under BasePath or another root.
-	if filepath.IsAbs(defRoot) && index.hasOSFileSystem() {
+	// A referenced file may live outside every configured root. A file that exists next to it still
+	// wins over a file with the same relative name under BasePath or another root. The root
+	// document's directory keeps preferring BasePath.
+	if filepath.IsAbs(defRoot) && index.canReadOutsideRoots(fallback) && !index.isRootDocumentDir(defRoot) {
 		if info, err := os.Stat(fallback); err == nil && !info.IsDir() {
 			return fallback
 		}
@@ -81,15 +82,31 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 	return fallback
 }
 
-// hasOSFileSystem reports whether any local file system reads straight from the operating system,
-// and can therefore open absolute paths outside its base directory.
-func (index *SpecIndex) hasOSFileSystem() bool {
-	for _, fsys := range index.rolodex.localFS {
+// canReadOutsideRoots reports whether absPath lies outside every local file system that reads
+// straight from the operating system, while at least one such file system exists to open it.
+// Paths inside one of those roots have already been checked by pathExistsInFS.
+func (index *SpecIndex) canReadOutsideRoots(absPath string) bool {
+	found := false
+	for base, fsys := range index.rolodex.localFS {
 		if lfs, ok := fsys.(*LocalFS); ok && lfs.fsConfig != nil && lfs.fsConfig.DirFS == nil {
-			return true
+			rel, err := filepath.Rel(base, absPath)
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				return false
+			}
+			found = true
 		}
 	}
-	return false
+	return found
+}
+
+// isRootDocumentDir reports whether dir is the directory of the root specification.
+func (index *SpecIndex) isRootDocumentDir(dir string) bool {
+	cfg := index.rolodex.indexConfig
+	if cfg == nil || cfg.SpecAbsolutePath == "" {
+		return false
+	}
+	root, _ := filepath.Abs(cfg.SpecAbsolutePath)
+	return filepath.Dir(root) == filepath.Clean(dir)
 }
 
 // ResolveRelativeFilePath is a public wrapper for resolving local file references.
