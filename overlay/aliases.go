@@ -21,6 +21,11 @@ import (
 // aliasLimits is yaml's own alias expansion limit, with its defaults.
 var aliasLimits loaderlimits.Plugin
 
+// maxAliasText is the most text (values and comments) that alias copies can
+// add. A copy shares its strings with the node it copies, so the node limit
+// controls memory, but only this limit controls the size of the output.
+const maxAliasText = 64 << 20
+
 const (
 	aliasExpanding uint8 = iota + 1
 	aliasExpanded
@@ -28,9 +33,17 @@ const (
 
 type aliasExpansion struct {
 	// state holds only the nodes an alias can name. No other node is visited twice.
-	state      map[*yaml.Node]uint8
+	state map[*yaml.Node]uint8
+	// sizes holds the size of each expanded node that an alias copies.
+	sizes      map[*yaml.Node]treeSize
 	nodes      int
 	aliasNodes int
+	aliasText  int
+}
+
+type treeSize struct {
+	nodes int
+	text  int
 }
 
 // expandAliases replaces every alias under root with its own copy of the node
@@ -85,33 +98,32 @@ func (e *aliasExpansion) expand(node *yaml.Node, aliased bool) error {
 	}
 
 	e.nodes++
+	mapping := node.Kind == yaml.MappingNode
 	merges := false
 	for i, child := range node.Content {
 		if child == nil {
 			continue
 		}
 		if child.Kind != yaml.AliasNode {
-			merges = merges || child.Tag == "!!merge"
+			// Only a key can be a merge key. A "<<" value is a string.
+			if child.Tag == "!!merge" && mapping && i%2 == 0 {
+				merges = true
+			}
 			if err := e.expand(child, false); err != nil {
 				return err
 			}
 			continue
 		}
-		if child.Alias == nil {
-			return fmt.Errorf("%w: alias %q names no node", ErrInvalidAlias, child.Value)
-		}
-		// The named node is expanded once, in place. Every alias then takes a
-		// copy of a tree that has no alias left in it.
-		if err := e.expand(child.Alias, true); err != nil {
+		copied, err := e.copyAlias(child, mapping && i%2 == 0)
+		if err != nil {
 			return err
 		}
-		node.Content[i] = e.copyOf(child.Alias)
-		if err := aliasLimits.CheckAlias(e.aliasNodes, e.nodes); err != nil {
-			return fmt.Errorf("%w: %w", ErrExcessiveAliases, err)
-		}
+		node.Content[i] = copied
 	}
-	if merges && node.Kind == yaml.MappingNode {
-		node.Content = utils.ResolveMergeNodes(node).Content
+	if merges {
+		if err := resolveMerges(node); err != nil {
+			return err
+		}
 	}
 	node.Anchor = ""
 
@@ -121,17 +133,135 @@ func (e *aliasExpansion) expand(node *yaml.Node, aliased bool) error {
 	return nil
 }
 
-// copyOf copies an expanded tree, and counts it against the alias limit.
-func (e *aliasExpansion) copyOf(node *yaml.Node) *yaml.Node {
+// copyAlias returns a copy of the node that alias names. The copy is counted
+// against the limits before it is made.
+func (e *aliasExpansion) copyAlias(alias *yaml.Node, key bool) (*yaml.Node, error) {
+	if alias.Alias == nil {
+		return nil, fmt.Errorf("%w: alias %q names no node", ErrInvalidAlias, alias.Value)
+	}
+	// go-yaml counts the alias as a node of the document.
 	e.nodes++
-	e.aliasNodes++
+	// The named node is expanded once, in place. Every alias then takes a
+	// copy of a tree that has no alias left in it.
+	if err := e.expand(alias.Alias, true); err != nil {
+		return nil, err
+	}
+	size, ok := e.sizes[alias.Alias]
+	if !ok {
+		if size, ok = measureTree(alias.Alias); !ok {
+			return nil, fmt.Errorf("%w: anchor %q holds a nil node", ErrInvalidAlias, alias.Value)
+		}
+		if e.sizes == nil {
+			e.sizes = make(map[*yaml.Node]treeSize)
+		}
+		e.sizes[alias.Alias] = size
+	}
+
+	e.nodes += size.nodes
+	e.aliasNodes += size.nodes
+	e.aliasText += size.text
+	if err := aliasLimits.CheckAlias(e.aliasNodes, e.nodes); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrExcessiveAliases, err)
+	}
+	if e.aliasText > maxAliasText {
+		return nil, fmt.Errorf("%w: alias copies add more than %d bytes of text", ErrExcessiveAliases, maxAliasText)
+	}
+
+	copied := copyTree(alias.Alias)
+	keepAliasComments(copied, alias)
+	// go-yaml reads an alias key as a literal key, also when it names "<<".
+	// A quoted string keeps it literal.
+	if key && copied.Kind == yaml.ScalarNode && copied.Value == "<<" {
+		copied.Tag = "!!str"
+		copied.Style = yaml.DoubleQuotedStyle
+	}
+	return copied, nil
+}
+
+// keepAliasComments gives a copy the comments at its alias. The comments at
+// the anchor belong to the place of the anchor. go-yaml keeps the head and line
+// comment at the start of a block mapping or sequence on its first entry, so
+// the copy moves them there too.
+func keepAliasComments(copied, alias *yaml.Node) {
+	copied.HeadComment = alias.HeadComment
+	copied.LineComment = alias.LineComment
+	copied.FootComment = alias.FootComment
+	block := copied.Kind == yaml.MappingNode || copied.Kind == yaml.SequenceNode
+	if !block || copied.Style&yaml.FlowStyle != 0 || len(copied.Content) == 0 {
+		return
+	}
+	first := copied.Content[0]
+	first.HeadComment = ""
+	first.LineComment = copied.LineComment
+	copied.LineComment = ""
+}
+
+// measureTree returns the number of nodes and the bytes of text in an
+// expanded tree. It returns false if the tree holds a nil node.
+func measureTree(node *yaml.Node) (treeSize, bool) {
+	size := treeSize{
+		nodes: 1,
+		text:  len(node.Value) + len(node.HeadComment) + len(node.LineComment) + len(node.FootComment),
+	}
+	for _, child := range node.Content {
+		if child == nil {
+			return treeSize{}, false
+		}
+		childSize, ok := measureTree(child)
+		if !ok {
+			return treeSize{}, false
+		}
+		size.nodes += childSize.nodes
+		size.text += childSize.text
+	}
+	return size, true
+}
+
+// copyTree copies an expanded tree. The tree holds no nil node.
+func copyTree(node *yaml.Node) *yaml.Node {
 	copied := *node
-	copied.Anchor = ""
 	if len(node.Content) > 0 {
 		copied.Content = make([]*yaml.Node, len(node.Content))
 		for i, child := range node.Content {
-			copied.Content[i] = e.copyOf(child)
+			copied.Content[i] = copyTree(child)
 		}
 	}
 	return &copied
+}
+
+// resolveMerges applies the merge keys of an expanded mapping. As in go-yaml,
+// each merge value must be a mapping or a list of mappings.
+func resolveMerges(node *yaml.Node) error {
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if key := node.Content[i]; key != nil && key.Tag == "!!merge" && !isMergeSource(node.Content[i+1]) {
+			return fmt.Errorf("%w (line %d)", ErrInvalidMergeKey, key.Line)
+		}
+	}
+	resolved := utils.ResolveMergeNodes(node)
+	if resolved == node {
+		// ResolveMergeNodes returns the node unchanged when the merge gives no
+		// entry. {<<: {}} is the empty mapping.
+		node.Content = nil
+		return nil
+	}
+	node.Content = resolved.Content
+	return nil
+}
+
+func isMergeSource(value *yaml.Node) bool {
+	if value == nil {
+		return false
+	}
+	switch value.Kind {
+	case yaml.MappingNode:
+		return true
+	case yaml.SequenceNode:
+		for _, item := range value.Content {
+			if item == nil || item.Kind != yaml.MappingNode {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
