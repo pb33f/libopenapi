@@ -478,8 +478,19 @@ func BundleDocumentComposedWithOrigins(model *v3.Document, compositionConfig *Bu
 	return composeWithOrigins(model, compositionConfig)
 }
 
-// composeWithOrigins performs composed bundling and returns origin tracking information
+func compose(model *v3.Document, compositionConfig *BundleCompositionConfig) ([]byte, error) {
+	result, err := composeDocument(model, compositionConfig, nil)
+	if result == nil {
+		return nil, err
+	}
+	return result.Bytes, err
+}
+
 func composeWithOrigins(model *v3.Document, compositionConfig *BundleCompositionConfig) (*BundleResult, error) {
+	return composeDocument(model, compositionConfig, make(ComponentOriginMap))
+}
+
+func composeDocument(model *v3.Document, compositionConfig *BundleCompositionConfig, origins ComponentOriginMap) (*BundleResult, error) {
 	if compositionConfig == nil {
 		compositionConfig = &BundleCompositionConfig{
 			Delimiter: "__",
@@ -520,7 +531,7 @@ func composeWithOrigins(model *v3.Document, compositionConfig *BundleComposition
 		refMap:                orderedmap.New[string, *processRef](),
 		compositionConfig:     compositionConfig,
 		discriminatorMappings: discriminatorMappings,
-		origins:               make(ComponentOriginMap),
+		origins:               origins,
 	}
 
 	// Enqueue mapping targets after cf exists; root-local #/ refs stay in place.
@@ -588,112 +599,6 @@ func composeWithOrigins(model *v3.Document, compositionConfig *BundleComposition
 	}
 
 	return result, errors.Join(errs...)
-}
-
-func compose(model *v3.Document, compositionConfig *BundleCompositionConfig) ([]byte, error) {
-	if compositionConfig == nil {
-		compositionConfig = &BundleCompositionConfig{
-			Delimiter: "__",
-		}
-	} else {
-		if compositionConfig.Delimiter == "" {
-			compositionConfig.Delimiter = "__"
-		}
-		if strings.Contains(compositionConfig.Delimiter, "#") ||
-			strings.Contains(compositionConfig.Delimiter, "/") {
-			return nil, errors.New("composition delimiter cannot contain '#' or '/' characters")
-		}
-		if strings.Contains(compositionConfig.Delimiter, " ") {
-			return nil, errors.New("composition delimiter cannot contain spaces")
-		}
-	}
-
-	if model == nil || model.Rolodex == nil {
-		return nil, errors.New("model or rolodex is nil")
-	}
-
-	rolodex := model.Rolodex
-	indexes := rolodex.GetIndexes()
-	rootIndex := rolodex.GetRootIndex()
-	if err := validateDiscriminatorMappings(rolodex); err != nil {
-		return nil, err
-	}
-
-	// Collect discriminator mappings before ref processing so mapping-only targets can be composed.
-	discriminatorMappings := collectDiscriminatorMappingNodesWithContext(rolodex)
-
-	cf := &handleIndexConfig{
-		idx:                   rootIndex,
-		rootIdx:               rootIndex,
-		model:                 model,
-		indexes:               indexes,
-		seen:                  sync.Map{},
-		refMap:                orderedmap.New[string, *processRef](),
-		compositionConfig:     compositionConfig,
-		discriminatorMappings: discriminatorMappings,
-		origins:               make(ComponentOriginMap),
-	}
-
-	// Enqueue mapping targets after cf exists; root-local #/ refs stay in place.
-	enqueueDiscriminatorMappingTargets(discriminatorMappings, cf, rootIndex)
-	// Refresh indexes in case mapping resolution loaded new ones.
-	cf.indexes = rolodex.GetIndexes()
-	if err := validateDiscriminatorMappings(rolodex); err != nil {
-		return nil, err
-	}
-
-	if err := handleIndex(cf); err != nil {
-		return nil, err
-	}
-	if err := handleDiscriminatorMappingIndexes(cf, rootIndex, rolodex); err != nil {
-		return nil, err
-	}
-	rewriteExtensionRefsForComposedBundle(rolodex)
-
-	processedNodes := orderedmap.New[string, *processRef]()
-	var errs []error
-	for _, ref := range cf.refMap.FromOldest() {
-		err := processReference(model, ref, cf)
-		errs = append(errs, err)
-		processedNodes.Set(ref.mapKey, ref)
-		if ref.ref != nil && ref.mapKey != ref.ref.FullDefinition {
-			processedNodes.Set(ref.ref.FullDefinition, ref)
-		}
-	}
-
-	slices.SortFunc(indexes, func(i, j *index.SpecIndex) int {
-		if i.GetSpecAbsolutePath() < j.GetSpecAbsolutePath() {
-			return 1
-		}
-		return 0
-	})
-
-	// Remap indexed refs.
-	remapIndex(rootIndex, processedNodes)
-
-	for _, idx := range indexes {
-		remapIndex(idx, processedNodes)
-	}
-
-	// Update discriminator mapping values after component names are final.
-	updateDiscriminatorMappingsComposed(discriminatorMappings, processedNodes, rolodex)
-
-	// Inline anything that could not be recomposed.
-	inlinedPaths := inlineRequiredRefs(cf.inlineRequired, rolodex)
-
-	// Rewrite any remaining unindexed refs after mapping resolution loads new indexes.
-	allLoadedIndexes := rolodex.GetIndexes()
-	rewriteAllRefs(rootIndex, processedNodes, rolodex)
-	for _, idx := range allLoadedIndexes {
-		rewriteAllRefs(idx, processedNodes, rolodex)
-	}
-
-	rewriteInlinedAbsoluteRefs(rolodex, allLoadedIndexes, inlinedPaths)
-
-	b, err := renderBundledModel(model, rootIndex)
-	errs = append(errs, err)
-
-	return b, errors.Join(errs...)
 }
 
 // rewriteInlinedAbsoluteRefs updates absolute $ref values that were resolved by
