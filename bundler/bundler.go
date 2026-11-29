@@ -20,6 +20,7 @@ import (
 	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 	lowbase "github.com/pb33f/libopenapi/datamodel/low/base"
+	lowv3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/libopenapi/index"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
@@ -134,6 +135,17 @@ func (visit discriminatorVisitor) object(n *yaml.Node, schemaSeen, objectSeen ma
 				}
 				continue
 			}
+			// The keys of these maps are user-defined names, including "schema",
+			// "examples" and names starting with "x-". Visit their values directly.
+			if valueNode.Kind == yaml.MappingNode && isDiscriminatorObjectMap(key, path) {
+				entries := utils.ResolveMergeNodes(valueNode).Content
+				for j := 1; j < len(entries); j += 2 {
+					if err := visit.object(entries[j], schemaSeen, objectSeen, append(path, key, entries[j-1].Value)); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 
 			if valueNode.Kind == yaml.MappingNode || valueNode.Kind == yaml.SequenceNode {
 				if err := visit.object(valueNode, schemaSeen, objectSeen, append(path, key)); err != nil {
@@ -143,6 +155,17 @@ func (visit discriminatorVisitor) object(n *yaml.Node, schemaSeen, objectSeen ma
 		}
 	}
 	return nil
+}
+
+func isDiscriminatorObjectMap(key string, path []string) bool {
+	if len(path) == 1 && path[0] == lowv3.ComponentsLabel {
+		return true
+	}
+	switch key {
+	case lowv3.ContentLabel, lowv3.HeadersLabel, lowv3.LinksLabel, lowv3.CallbacksLabel, lowv3.WebhooksLabel:
+		return true
+	}
+	return false
 }
 
 func shouldSkipDiscriminatorValidationOpenAPIValue(key string) bool {
@@ -974,11 +997,13 @@ func walkDiscriminatorMappingNodes(n *yaml.Node, yield func(*yaml.Node)) {
 		walkDiscriminatorMappingNodes(v, yield)
 	}
 
-	visitDiscriminatorMappingValues(discriminator, yield)
+	visitDiscriminatorMappingValues(discriminator, false, yield)
 }
 
-func visitDiscriminatorMappingValues(discriminator *yaml.Node, yield func(*yaml.Node)) {
-	discriminator = utils.ResolveMergeNodes(discriminator)
+func visitDiscriminatorMappingValues(discriminator *yaml.Node, resolveAliases bool, yield func(*yaml.Node)) {
+	if resolveAliases {
+		discriminator = utils.ResolveMergeNodes(discriminator)
+	}
 	if discriminator == nil || discriminator.Kind != yaml.MappingNode {
 		return
 	}
@@ -986,12 +1011,15 @@ func visitDiscriminatorMappingValues(discriminator *yaml.Node, yield func(*yaml.
 		if discriminator.Content[i].Value != "mapping" {
 			continue
 		}
-		mapping := utils.ResolveMergeNodes(discriminator.Content[i+1])
+		mapping := discriminator.Content[i+1]
+		if resolveAliases {
+			mapping = utils.ResolveMergeNodes(mapping)
+		}
 		if mapping == nil || mapping.Kind != yaml.MappingNode {
 			continue
 		}
 		for j := 1; j < len(mapping.Content); j += 2 {
-			yield(utils.NodeAlias(mapping.Content[j]))
+			yield(mapping.Content[j])
 		}
 	}
 }
@@ -999,7 +1027,7 @@ func visitDiscriminatorMappingValues(discriminator *yaml.Node, yield func(*yaml.
 // updateDiscriminatorMappingsComposed updates discriminator mapping references to point to composed component locations.
 func updateDiscriminatorMappingsComposed(mappings []*discriminatorMappingWithContext, processedNodes *orderedmap.Map[string, *processRef], rolodex *index.Rolodex) {
 	for _, mapping := range mappings {
-		originalValue := mapping.node.Value
+		originalValue := utils.NodeAlias(mapping.node).Value
 		if originalValue == "" {
 			continue
 		}
@@ -1042,6 +1070,12 @@ func updateDiscriminatorMappingsComposed(mappings []*discriminatorMappingWithCon
 		// Use targetIdx (where the ref actually lives), NOT sourceIdx
 		newRef := renameRef(targetIdx, canonicalKey, processedNodes)
 		if newRef != originalValue {
+			// Replace this use of an alias. Other uses retain the anchored string.
+			if mapping.node.Kind == yaml.AliasNode {
+				mapping.node.Kind = yaml.ScalarNode
+				mapping.node.Tag = "!!str"
+				mapping.node.Alias = nil
+			}
 			mapping.node.Value = newRef
 		}
 	}

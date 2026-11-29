@@ -74,13 +74,29 @@ func collectComposedReferences(c *compositionContext, rolodex *index.Rolodex, re
 		definition, bucket string
 	}
 	seen := make(map[targetKey]bool)
-	enqueue := func(pr *processRef, bucket string) {
-		key := targetKey{pr.idx, pr.ref.FullDefinition, bucket}
-		if !seen[key] {
-			seen[key] = true
-			pending = append(pending, compositionFragment{pr.idx, pr.ref.Node, key.definition, bucket})
+	enqueue := func(idx *index.SpecIndex, definition, bucket string, node *yaml.Node) {
+		key := targetKey{idx, definition, bucket}
+		if seen[key] {
+			return
 		}
+		seen[key] = true
+		if idx == c.rootIdx {
+			// Most root-local references target schemas already visited in the root.
+			// Follow pointers into other locations without lifting the root node.
+			if mapped := idx.GetMappedReferences()[definition]; mapped != nil && bucket == v3.SchemasLabel {
+				if _, visited := files[idx].schemas[discriminatorValidationNode(mapped.Node)]; visited {
+					return
+				}
+			}
+			ref := idx.FindComponentInRoot(context.Background(), definition)
+			if ref == nil {
+				return
+			}
+			node = ref.Node
+		}
+		pending = append(pending, compositionFragment{idx, node, definition, bucket})
 	}
+	rootPath := c.rootIdx.GetSpecAbsolutePath()
 	for len(pending) > 0 {
 		fragment := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
@@ -98,7 +114,18 @@ func collectComposedReferences(c *compositionContext, rolodex *index.Rolodex, re
 		for _, pr := range enqueueDiscriminatorMappingTargets(mappings, c, c.rootIdx) {
 			if pr.idx != nil && pr.idx != c.rootIdx {
 				indexes[pr.idx.GetSpecAbsolutePath()] = pr.idx
-				enqueue(pr, v3.SchemasLabel)
+				enqueue(pr.idx, pr.ref.FullDefinition, v3.SchemasLabel, pr.ref.Node)
+			}
+		}
+		if idx == c.rootIdx {
+			for _, mapping := range mappings {
+				if value := utils.NodeAlias(mapping.node).Value; strings.HasPrefix(value, "#/") {
+					enqueue(idx, rootPath+value, v3.SchemasLabel, nil)
+				}
+			}
+			if fragment.definition != "" {
+				// The full root already supplied its ordinary indexed references.
+				continue
 			}
 		}
 		refs := file.references(idx, node, fragment.definition)
@@ -114,11 +141,17 @@ func collectComposedReferences(c *compositionContext, rolodex *index.Rolodex, re
 				return fmt.Errorf("invalid OpenAPI 3.0 specification: $ref cannot have sibling properties. Found $ref '%s' with siblings %v at line %d, column %d",
 					ref.FullDefinition, keys, ref.Node.Line, ref.Node.Column)
 			}
-			pr := resolveComposedReference(idx, ref, c.rootIdx, indexes)
-			reachable[ref] = pr
-			if pr != nil {
-				bucket, _ := inferComponentTypeFromSourcePath(ref.SourcePath)
-				enqueue(pr, bucket)
+			bucket, _ := inferComponentTypeFromSourcePath(ref.SourcePath)
+			path, _, _ := strings.Cut(ref.FullDefinition, "#/")
+			if path == rootPath {
+				reachable[ref] = nil
+				enqueue(c.rootIdx, ref.FullDefinition, bucket, nil)
+			} else {
+				pr := resolveComposedReference(idx, ref, path, indexes)
+				reachable[ref] = pr
+				if pr != nil {
+					enqueue(pr.idx, pr.ref.FullDefinition, bucket, pr.ref.Node)
+				}
 			}
 		}
 	}
@@ -169,7 +202,7 @@ func (f *fragmentIndex) collectMappings(fragment compositionFragment) ([]*discri
 		if err := base.ValidateDiscriminatorMappingValueNodes(d); err != nil {
 			return err
 		}
-		visitDiscriminatorMappingValues(d, func(value *yaml.Node) {
+		visitDiscriminatorMappingValues(d, true, func(value *yaml.Node) {
 			mappings = append(mappings, &discriminatorMappingWithContext{node: value, sourceIdx: fragment.idx})
 		})
 		return nil
@@ -353,11 +386,7 @@ func fragmentSourcePath(root *yaml.Node, definition string) []string {
 	return path
 }
 
-func resolveComposedReference(source *index.SpecIndex, ref *index.Reference, root *index.SpecIndex, indexes map[string]*index.SpecIndex) *processRef {
-	path, _, _ := strings.Cut(ref.FullDefinition, "#/")
-	if path == root.GetSpecAbsolutePath() {
-		return nil
-	}
+func resolveComposedReference(source *index.SpecIndex, ref *index.Reference, path string, indexes map[string]*index.SpecIndex) *processRef {
 	target := source.GetMappedReferences()[ref.FullDefinition]
 	if target == nil {
 		target, _ = source.SearchIndexForReference(ref.FullDefinition)

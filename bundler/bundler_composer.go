@@ -272,7 +272,7 @@ func enqueueDiscriminatorMappingTargets(
 ) []*processRef {
 	var targets []*processRef
 	for _, mapping := range mappings {
-		refValue := mapping.node.Value
+		refValue := utils.NodeAlias(mapping.node).Value
 
 		// Skip empty values
 		if refValue == "" {
