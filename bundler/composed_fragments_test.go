@@ -101,6 +101,7 @@ paths: {}
 components:
   schemas:
     Pet:
+      example: {discriminator: {mapping: {wolf: './breeds.yaml#/components/schemas/Wolf'}}}
       oneOf:
         - {$ref: './animals.yaml#/components/schemas/Feline'}
         - {$ref: './animals.yaml#/components/schemas/Canine'}
@@ -148,6 +149,11 @@ components:
 		}
 		require.Equal(t, "#/components/schemas/id", schemas.GetOrZero("Tabby").Schema().Properties.GetOrZero("id").GetReference())
 		require.Equal(t, "urn:example:other", schemas.GetOrZero("Feline").Schema().Discriminator.Mapping.GetOrZero("other"))
+		var example struct {
+			Discriminator struct{ Mapping map[string]string }
+		}
+		require.NoError(t, schemas.GetOrZero("Pet").Schema().Example.Decode(&example))
+		require.Equal(t, "./breeds.yaml#/components/schemas/Wolf", example.Discriminator.Mapping["wolf"])
 		if origins != nil {
 			require.Len(t, origins, schemas.Len()-1) // Pet is declared in the root.
 			require.Contains(t, origins, "#/components/schemas/Tabby")
@@ -275,7 +281,7 @@ func TestComposedMissingFragment(t *testing.T) {
 	external := rolodex.GetIndexes()[0]
 	path := external.GetSpecAbsolutePath()
 	missing := &index.Reference{FullDefinition: path + "#/missing"}
-	require.Nil(t, resolveComposedReference(root, missing, root, map[string]*index.SpecIndex{path: external}))
+	require.Nil(t, resolveComposedReference(root, missing, path, map[string]*index.SpecIndex{path: external}))
 }
 
 func TestComposedDiscriminatorInRequestBody(t *testing.T) {
@@ -284,8 +290,11 @@ info: {title: Animals, version: '1'}
 paths:
   /pets:
     post:
-      requestBody: {$ref: './requests.yaml#/components/requestBodies/Pet'}
+      requestBody: {$ref: '#/components/requestBodies/Request'}
       responses: {'200': {description: ok}}
+components:
+  requestBodies:
+    Request: {$ref: './requests.yaml#/components/requestBodies/Pet'}
 `
 	cfg := externalRegressionConfig(t, map[string]string{
 		"requests.yaml": `components:
@@ -305,5 +314,163 @@ paths:
 		mapping := body.Content.GetOrZero("application/json").Schema.Schema().Discriminator.Mapping
 		require.Equal(t, "#/components/schemas/cat", mapping.GetOrZero("cat"))
 		require.NotNil(t, doc.Components.Schemas.GetOrZero("cat"))
+	})
+}
+
+func TestComposedDiscriminatorInNamedComponents(t *testing.T) {
+	const root = `openapi: 3.1.0
+info: {title: Animals, version: '1'}
+paths: {}
+components:
+  schemas:
+    example: {$ref: './animals.yaml#/Animal'}
+  responses:
+    RESPONSE_NAME:
+      description: ok
+      content:
+        application/json:
+          schema: {type: object, discriminator: {propertyName: kind, mapping: {dog: './dog.yaml'}}}
+`
+	cfg := externalRegressionConfig(t, map[string]string{
+		"animals.yaml": "Animal: {type: object, discriminator: {propertyName: kind, mapping: {cat: './cat.yaml'}}}",
+		"cat.yaml":     "type: string", "dog.yaml": "type: integer",
+	})
+	for _, name := range []string{"example", "examples", "schema", "x-pet"} {
+		t.Run(name, func(t *testing.T) {
+			checkComposedAPIs(t, strings.ReplaceAll(root, "RESPONSE_NAME", name), cfg, func(t *testing.T, doc *v3.Document, _ ComponentOriginMap) {
+				s := doc.Components.Schemas
+				require.Equal(t, []string{"string"}, s.GetOrZero("cat").Schema().Type)
+				require.Equal(t, []string{"integer"}, s.GetOrZero("dog").Schema().Type)
+				require.Equal(t, "#/components/schemas/cat", s.GetOrZero("example").Schema().Discriminator.Mapping.GetOrZero("cat"))
+				response := doc.Components.Responses.GetOrZero(name)
+				require.Equal(t, "#/components/schemas/dog", response.Content.GetOrZero("application/json").Schema.Schema().Discriminator.Mapping.GetOrZero("dog"))
+			})
+		})
+	}
+}
+
+func TestComposedMappingThroughRootPointer(t *testing.T) {
+	const root = `openapi: 3.1.0
+info: {title: Animals, version: '1'}
+paths: {}
+components:
+  schemas:
+    Species: {$ref: '#/x-species'}
+x-species:
+  type: object
+  discriminator: {propertyName: kind, mapping: {feline: '#/x-feline', unknown: '#/missing'}}
+x-feline:
+  type: object
+  discriminator: {propertyName: breed, mapping: {cat: './cat.yaml'}}
+x-unused:
+  discriminator: {propertyName: kind, mapping: {dog: './dog.yaml'}}
+`
+	cfg := externalRegressionConfig(t, map[string]string{"cat.yaml": "type: string", "dog.yaml": "type: integer"})
+	checkComposedAPIs(t, root, cfg, func(t *testing.T, doc *v3.Document, origins ComponentOriginMap) {
+		s := doc.Components.Schemas
+		require.ElementsMatch(t, []string{"Species", "cat"}, slices.Collect(s.KeysFromOldest()))
+		require.Equal(t, "#/x-species", s.GetOrZero("Species").GetReference())
+		require.Equal(t, "#/missing", s.GetOrZero("Species").Schema().Discriminator.Mapping.GetOrZero("unknown"))
+		var feline struct {
+			Discriminator struct{ Mapping map[string]string }
+		}
+		require.NoError(t, doc.Extensions.GetOrZero("x-feline").Decode(&feline))
+		require.Equal(t, "#/components/schemas/cat", feline.Discriminator.Mapping["cat"])
+		if origins != nil {
+			require.Len(t, origins, 1)
+		}
+	})
+}
+
+func TestComposedInvalidMappingInNamedResponse(t *testing.T) {
+	document := parseYAMLNode(t, []byte(`components:
+  responses:
+    examples:
+      description: ok
+      content:
+        application/json:
+          schema: {discriminator: {propertyName: kind, mapping: {cat: [invalid]}}}
+`))
+	_, err := (&fragmentIndex{schemas: make(map[*yaml.Node]struct{})}).collectMappings(compositionFragment{node: document})
+	require.ErrorContains(t, err, "discriminator.mapping.cat")
+}
+
+func TestComposedDiscriminatorScalarAlias(t *testing.T) {
+	const root = `openapi: 3.1.0
+info: {title: Animals, version: '1'}
+paths: {}
+x-original-url: &file './cat.yaml'
+components:
+  schemas:
+    Pet:
+      description: *file
+      type: object
+      discriminator: {propertyName: kind, mapping: {cat: *file}}
+`
+	cfg := externalRegressionConfig(t, map[string]string{"cat.yaml": "type: string"})
+	checkComposedAPIs(t, root, cfg, func(t *testing.T, doc *v3.Document, _ ComponentOriginMap) {
+		pet := doc.Components.Schemas.GetOrZero("Pet").Schema()
+		require.Equal(t, "./cat.yaml", doc.Extensions.GetOrZero("x-original-url").Value)
+		require.Equal(t, "./cat.yaml", pet.Description)
+		require.Equal(t, "#/components/schemas/cat", pet.Discriminator.Mapping.GetOrZero("cat"))
+	})
+}
+
+func TestInlineLiteralMappingAlias(t *testing.T) {
+	const root = `openapi: 3.1.0
+info: {title: Examples, version: '1'}
+paths: {}
+x-doc-example:
+  values: &values {cat: './types.yaml#/components/schemas/Cat'}
+  discriminator: {propertyName: sample, mapping: *values}
+`
+	cfg := externalRegressionConfig(t, map[string]string{"types.yaml": "components: {schemas: {Cat: {type: string}}}"})
+	out, err := BundleBytesWithConfig([]byte(root), cfg, &BundleInlineConfig{ResolveDiscriminatorExternalRefs: true})
+	require.NoError(t, err)
+	doc := parseBundledV3Document(t, out)
+	require.Nil(t, doc.Components)
+	var literal struct {
+		Discriminator struct{ Mapping map[string]string }
+	}
+	require.NoError(t, doc.Extensions.GetOrZero("x-doc-example").Decode(&literal))
+	require.Equal(t, "./types.yaml#/components/schemas/Cat", literal.Discriminator.Mapping["cat"])
+}
+
+func TestComposedBytesStrictValidationIgnoresUnusedFragment(t *testing.T) {
+	const root = `openapi: 3.0.3
+info: {title: Animals, version: '1'}
+paths: {}
+components:
+  schemas:
+    Animal: {$ref: './models.yaml#/components/schemas/Pet'}
+`
+	cfg := externalRegressionConfig(t, map[string]string{
+		"models.yaml": `openapi: 3.0.3
+info: {title: Models, version: '1'}
+paths: {}
+components:
+  schemas:
+    Pet: {type: object, discriminator: {propertyName: kind, mapping: {cat: './cat.yaml'}}}
+    Unused: {$ref: './dog.yaml', description: invalid sibling in OpenAPI 3.0}
+`,
+		"cat.yaml": "type: string", "dog.yaml": "type: integer",
+	})
+	composition := &BundleCompositionConfig{StrictValidation: true}
+	check := func(t *testing.T, out []byte) {
+		t.Helper()
+		schemas := parseBundledV3Document(t, out).Components.Schemas
+		require.ElementsMatch(t, []string{"Animal", "Pet", "cat"}, slices.Collect(schemas.KeysFromOldest()))
+		require.Equal(t, "#/components/schemas/cat", schemas.GetOrZero("Pet").Schema().Discriminator.Mapping.GetOrZero("cat"))
+	}
+	t.Run("BundleBytesComposed", func(t *testing.T) {
+		out, err := BundleBytesComposed([]byte(root), cfg, composition)
+		require.NoError(t, err)
+		check(t, out)
+	})
+	t.Run("BundleBytesComposedWithOrigins", func(t *testing.T) {
+		result, err := BundleBytesComposedWithOrigins([]byte(root), cfg, composition)
+		require.NoError(t, err)
+		check(t, result.Bytes)
+		require.Len(t, result.Origins, 2)
 	})
 }
