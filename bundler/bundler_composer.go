@@ -5,11 +5,9 @@ package bundler
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/pb33f/go-yaml"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
@@ -39,102 +37,17 @@ type discriminatorMappingWithContext struct {
 	node         *yaml.Node       // The YAML node containing the mapping value
 	sourceIdx    *index.SpecIndex // The index where the mapping was found
 	canonicalKey string           // ref.FullDefinition captured before bundling mutates refs
+	target       *processRef
 	targetIdx    *index.SpecIndex // The index where the resolved ref actually lives (may differ from sourceIdx)
 }
 
-type handleIndexConfig struct {
-	idx                   *index.SpecIndex
+type compositionContext struct {
 	rootIdx               *index.SpecIndex
-	model                 *v3.Document
-	indexes               []*index.SpecIndex
 	refMap                *orderedmap.Map[string, *processRef]
-	seen                  sync.Map
 	inlineRequired        []*processRef
 	compositionConfig     *BundleCompositionConfig
 	discriminatorMappings []*discriminatorMappingWithContext // mapping nodes with source context
 	origins               ComponentOriginMap                 // component origins for navigation
-}
-
-// handleIndex will recursively explore the indexes and their references, building a map of references
-// to be processed later. It will also check for circular references and avoid infinite loops.
-// everything is stored in the handleIndexConfig, which is passed around to avoid passing too many parameters.
-func handleIndex(c *handleIndexConfig) error {
-	mappedReferences := c.idx.GetMappedReferences()
-	sequencedReferences := c.idx.GetRawReferencesSequenced()
-	var indexesToExplore []*index.SpecIndex
-
-	for _, sequenced := range sequencedReferences {
-		if sequenced.IsExtensionRef {
-			continue
-		}
-		mappedReference := mappedReferences[sequenced.FullDefinition]
-		if mappedReference == nil {
-			mappedReference, _ = c.idx.SearchIndexForReference(sequenced.FullDefinition)
-		}
-
-		// Check for invalid sibling properties if strict validation is enabled
-		if c.compositionConfig.StrictValidation &&
-			c.idx.GetConfig().SpecInfo.VersionNumeric == 3.0 &&
-			sequenced.HasSiblingProperties {
-			siblingKeys := make([]string, 0, len(sequenced.SiblingProperties))
-			for key := range sequenced.SiblingProperties {
-				siblingKeys = append(siblingKeys, key)
-			}
-			return fmt.Errorf("invalid OpenAPI 3.0 specification: $ref cannot have sibling properties. Found $ref '%s' with siblings %v at line %d, column %d",
-				sequenced.FullDefinition, siblingKeys, sequenced.Node.Line, sequenced.Node.Column)
-		}
-
-		// if we're in the root document, don't bundle anything.
-		refExp := strings.Split(sequenced.FullDefinition, "#/")
-		var foundIndex *index.SpecIndex
-
-		// make sure to use the correct index.
-		// https://github.com/pb33f/libopenapi/issues/397
-		for _, i := range c.indexes {
-			if i.GetSpecAbsolutePath() == refExp[0] {
-				foundIndex = i
-				if mappedReference != nil && !mappedReference.Circular {
-
-					lookup := sequenced.FullDefinition
-					mr := i.FindComponent(context.Background(), lookup)
-					if mr != nil {
-						// Use the component from the matching index.
-						mappedReference = mr
-						break
-					}
-				}
-			}
-		}
-		refMapKey := processRefMapKey(mappedReference, sequenced)
-		if foundIndex != nil && mappedReference != nil {
-			// Avoid recomposing components that resolve back to the root document.
-			if c.rootIdx != nil && foundIndex.GetSpecAbsolutePath() == c.rootIdx.GetSpecAbsolutePath() {
-				continue
-			}
-			// Store the reference to be composed in the root.
-			if kk := c.refMap.GetOrZero(refMapKey); kk == nil {
-				c.refMap.Set(refMapKey, &processRef{
-					idx:    foundIndex,
-					ref:    mappedReference,
-					seqRef: sequenced,
-					mapKey: refMapKey,
-					name:   mappedReference.Name,
-				})
-			}
-			if _, ok := c.seen.Load(foundIndex.GetSpecAbsolutePath()); !ok {
-				c.seen.Store(foundIndex.GetSpecAbsolutePath(), mappedReference) // TODO: replace with map.
-				indexesToExplore = append(indexesToExplore, foundIndex)
-			}
-		}
-	}
-
-	for _, idx := range indexesToExplore {
-		c.idx = idx
-		if err := handleIndex(c); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // openAPIRootKeys contains known OpenAPI root-level keys that should NOT be
@@ -177,7 +90,7 @@ func rootSupportsMediaTypeComponents(rootIdx *index.SpecIndex) bool {
 
 // processReference will extract a reference from the current index, and transform it into a first class
 // top-level component in the root OpenAPI document.
-func processReference(model *v3.Document, pr *processRef, cf *handleIndexConfig) error {
+func processReference(model *v3.Document, pr *processRef, cf *compositionContext) error {
 	idx := pr.idx
 	var components *v3.Components
 	var err error
@@ -222,8 +135,8 @@ func processReference(model *v3.Document, pr *processRef, cf *handleIndexConfig)
 		}
 	}
 
-	unknown := func(procRef *processRef, config *handleIndexConfig) {
-		if l := config.idx.GetLogger(); l != nil {
+	unknown := func(procRef *processRef, config *compositionContext) {
+		if l := config.rootIdx.GetLogger(); l != nil {
 			l.Warn("[bundler] unable to compose reference, not sure where it goes.", "$ref", procRef.ref.FullDefinition)
 		}
 		// no idea what do with this, so we will inline it.
@@ -354,9 +267,10 @@ func isOpenAPIComponentNameChar(r rune) bool {
 // This handles cases where a schema is ONLY referenced via discriminator mapping.
 func enqueueDiscriminatorMappingTargets(
 	mappings []*discriminatorMappingWithContext,
-	cf *handleIndexConfig,
+	cf *compositionContext,
 	rootIdx *index.SpecIndex,
-) {
+) []*processRef {
+	var targets []*processRef
 	for _, mapping := range mappings {
 		refValue := mapping.node.Value
 
@@ -389,6 +303,21 @@ func enqueueDiscriminatorMappingTargets(
 			continue
 		}
 
+		// Lookup may return the relative spelling from the source document. Qualify
+		// it with the resolved file before deduplicating across mapping sources.
+		if foundIdx != nil {
+			_, fragment, hasFragment := strings.Cut(ref.FullDefinition, "#/")
+			full := foundIdx.GetSpecAbsolutePath()
+			if hasFragment {
+				full += "#/" + fragment
+			}
+			if full != "" && full != ref.FullDefinition {
+				resolved := *ref
+				resolved.FullDefinition = full
+				ref = &resolved
+			}
+		}
+
 		// Cache the canonical key and target index before bundling mutates refs.
 		mapping.canonicalKey = ref.FullDefinition
 		mapping.targetIdx = foundIdx
@@ -397,7 +326,7 @@ func enqueueDiscriminatorMappingTargets(
 
 		// Skip targets already queued for composition.
 		if existing := cf.refMap.GetOrZero(mapKey); existing != nil {
-			existing.fromDiscriminator = true
+			mapping.target = existing
 			continue
 		}
 
@@ -415,8 +344,11 @@ func enqueueDiscriminatorMappingTargets(
 			name:              name,
 			fromDiscriminator: true,
 		}
+		mapping.target = pr
 		cf.refMap.Set(mapKey, pr)
+		targets = append(targets, pr)
 	}
+	return targets
 }
 
 // resolveDiscriminatorMappingTarget attempts to resolve a mapping value as a whole-file reference.
@@ -482,38 +414,6 @@ func resolveDiscriminatorMappingTarget(
 	}
 
 	return ref, idx
-}
-
-// handleDiscriminatorMappingIndexes ensures indexes discovered only via discriminator mappings
-// are explored so their internal refs are composed.
-func handleDiscriminatorMappingIndexes(
-	cf *handleIndexConfig,
-	rootIdx *index.SpecIndex,
-	rolodex *index.Rolodex,
-) error {
-	for _, mapping := range cf.discriminatorMappings {
-		if mapping.targetIdx == nil {
-			continue
-		}
-		if mapping.targetIdx == rootIdx {
-			continue
-		}
-		if _, ok := cf.seen.Load(mapping.targetIdx.GetSpecAbsolutePath()); ok {
-			continue
-		}
-
-		// Refresh indexes in case new ones were loaded during mapping resolution.
-		if rolodex != nil {
-			cf.indexes = rolodex.GetIndexes()
-		}
-
-		cf.idx = mapping.targetIdx
-		if err := handleIndex(cf); err != nil {
-			return err
-		}
-	}
-	cf.idx = rootIdx
-	return nil
 }
 
 func deriveNameFromFullDefinition(fullDef string) string {

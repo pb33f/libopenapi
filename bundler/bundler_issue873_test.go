@@ -10,6 +10,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel"
 	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
+	lowbase "github.com/pb33f/libopenapi/datamodel/low/base"
 	"github.com/pb33f/libopenapi/index"
 	"github.com/pb33f/testify/assert"
 	"github.com/pb33f/testify/require"
@@ -283,16 +284,12 @@ func TestRenderBundledModelUsesSourceIndentationAndFallback(t *testing.T) {
 }
 
 func TestValidateDiscriminatorMappingsHelperPaths(t *testing.T) {
-	assert.NoError(t, validateDiscriminatorMappings(nil))
-	assert.NoError(t, validateDiscriminatorMappingsFromIndex(nil))
-	assert.NoError(t, validateDiscriminatorMappingsFromNode(nil))
+	visit := discriminatorVisitor(lowbase.ValidateDiscriminatorMappingValueNodes)
+	validate := func(n *yaml.Node) error {
+		return visit.root(n, make(map[*yaml.Node]struct{}))
+	}
+	assert.NoError(t, validate(nil))
 
-	root := parseYAMLNode(t, []byte(`openapi: 3.1.0
-info:
-  title: root
-  version: 1.0.0
-paths: {}
-`))
 	invalid := parseYAMLNode(t, []byte(`components:
   schemas:
     Pet:
@@ -321,19 +318,13 @@ x-any:
             enabled: false
 `))
 
-	assert.ErrorContains(t, validateDiscriminatorMappingsFromNode(invalid), "discriminator.mapping.required")
-	assert.NoError(t, validateDiscriminatorMappingsFromNode(extensionPayload))
-	assert.NoError(t, validateDiscriminatorMappingsFromNode(examplePayload))
-
-	cfg := index.CreateOpenAPIIndexConfig()
-	rolodex := index.NewRolodex(cfg)
-	rolodex.SetRootIndex(index.NewSpecIndexWithConfig(root, cfg))
-	rolodex.AddIndex(index.NewSpecIndexWithConfig(invalid, cfg))
-
-	assert.ErrorContains(t, validateDiscriminatorMappings(rolodex), "discriminator.mapping.required")
+	assert.ErrorContains(t, validate(invalid), "discriminator.mapping.required")
+	assert.NoError(t, validate(extensionPayload))
+	assert.NoError(t, validate(examplePayload))
 }
 
 func TestValidateDiscriminatorMappingsCoverageBranches(t *testing.T) {
+	visit := discriminatorVisitor(lowbase.ValidateDiscriminatorMappingValueNodes)
 	validSchema := parseYAMLNode(t, []byte(`type: object
 discriminator:
   propertyName: type
@@ -341,7 +332,7 @@ discriminator:
     dog: '#/components/schemas/Dog'
 `)).Content[0]
 
-	assert.NoError(t, validateDiscriminatorMappingsFromOpenAPIObject(nil, nil, nil, nil))
+	assert.NoError(t, visit.object(nil, nil, nil, nil))
 	assert.False(t, isOpenAPIDocumentRoot(&yaml.Node{Kind: yaml.ScalarNode}))
 	assert.False(t, isOpenAPIDocumentRoot(&yaml.Node{
 		Kind: yaml.MappingNode,
@@ -373,15 +364,15 @@ discriminator:
       type: object
 `)).Content[0]
 	assert.ErrorContains(t,
-		validateDiscriminatorMappingsFromRootNode(openAPIRootWithSchemaCandidate, seenOpenAPI),
+		visit.root(openAPIRootWithSchemaCandidate, seenOpenAPI),
 		"discriminator.mapping.bad",
 	)
 
 	seenObject := make(map[*yaml.Node]struct{})
-	assert.NoError(t, validateDiscriminatorMappingsFromOpenAPIObject(openAPIRootWithSchemaCandidate, nil, seenObject, nil))
-	assert.NoError(t, validateDiscriminatorMappingsFromOpenAPIObject(openAPIRootWithSchemaCandidate, nil, seenObject, nil))
+	assert.NoError(t, visit.object(openAPIRootWithSchemaCandidate, nil, seenObject, nil))
+	assert.NoError(t, visit.object(openAPIRootWithSchemaCandidate, nil, seenObject, nil))
 
-	assert.NoError(t, validateDiscriminatorMappingsFromOpenAPIObject(&yaml.Node{
+	assert.NoError(t, visit.object(&yaml.Node{
 		Kind: yaml.MappingNode,
 		Content: []*yaml.Node{
 			nil,
@@ -399,7 +390,7 @@ discriminator:
         type: object
 `)).Content[0]
 	assert.ErrorContains(t,
-		validateDiscriminatorMappingsFromOpenAPIObject(invalidSchemaObject, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
+		visit.object(invalidSchemaObject, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
 		"discriminator.mapping.bad",
 	)
 
@@ -413,7 +404,7 @@ discriminator:
             type: object
 `)).Content[0]
 	assert.ErrorContains(t,
-		validateDiscriminatorMappingsFromOpenAPIObject(invalidComponentsSchemas, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
+		visit.object(invalidComponentsSchemas, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
 		"discriminator.mapping.bad",
 	)
 
@@ -426,7 +417,7 @@ discriminator:
           type: object
 `)).Content[0]
 	assert.ErrorContains(t,
-		validateDiscriminatorMappingsFromOpenAPIObject(invalidDefinitions, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
+		visit.object(invalidDefinitions, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
 		"discriminator.mapping.bad",
 	)
 	validDefinitions := parseYAMLNode(t, []byte(`definitions:
@@ -437,7 +428,7 @@ discriminator:
         dog: '#/definitions/Dog'
 `)).Content[0]
 	assert.NoError(t,
-		validateDiscriminatorMappingsFromOpenAPIObject(validDefinitions, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
+		visit.object(validDefinitions, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
 	)
 
 	invalidNestedObject := parseYAMLNode(t, []byte(`nested:
@@ -449,28 +440,28 @@ discriminator:
           type: object
 `)).Content[0]
 	assert.ErrorContains(t,
-		validateDiscriminatorMappingsFromOpenAPIObject(invalidNestedObject, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
+		visit.object(invalidNestedObject, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil),
 		"discriminator.mapping.bad",
 	)
 
-	assert.NoError(t, validateDiscriminatorMappingsFromOpenAPIObject(&yaml.Node{
+	assert.NoError(t, visit.object(&yaml.Node{
 		Kind: yaml.SequenceNode,
 		Content: []*yaml.Node{
 			parseYAMLNode(t, []byte("x-any:\n  discriminator:\n    mapping:\n      bad:\n        type: object\n")).Content[0],
 		},
 	}, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil))
-	assert.ErrorContains(t, validateDiscriminatorMappingsFromOpenAPIObject(&yaml.Node{
+	assert.ErrorContains(t, visit.object(&yaml.Node{
 		Kind:    yaml.SequenceNode,
 		Content: []*yaml.Node{invalidSchemaObject},
 	}, make(map[*yaml.Node]struct{}), make(map[*yaml.Node]struct{}), nil), "discriminator.mapping.bad")
 
-	assert.NoError(t, validateDiscriminatorMappingsFromSchemaNode(nil, make(map[*yaml.Node]struct{})))
-	assert.NoError(t, validateDiscriminatorMappingsFromSchemaNode(&yaml.Node{Kind: yaml.ScalarNode}, make(map[*yaml.Node]struct{})))
+	assert.NoError(t, visit.schema(nil, make(map[*yaml.Node]struct{})))
+	assert.NoError(t, visit.schema(&yaml.Node{Kind: yaml.ScalarNode}, make(map[*yaml.Node]struct{})))
 	seenSchema := make(map[*yaml.Node]struct{})
-	assert.NoError(t, validateDiscriminatorMappingsFromSchemaNode(validSchema, seenSchema))
-	assert.NoError(t, validateDiscriminatorMappingsFromSchemaNode(validSchema, seenSchema))
+	assert.NoError(t, visit.schema(validSchema, seenSchema))
+	assert.NoError(t, visit.schema(validSchema, seenSchema))
 
-	assert.NoError(t, validateDiscriminatorMappingsFromSchemaNode(&yaml.Node{
+	assert.NoError(t, visit.schema(&yaml.Node{
 		Kind: yaml.MappingNode,
 		Content: []*yaml.Node{
 			nil,
@@ -480,7 +471,7 @@ discriminator:
 		},
 	}, make(map[*yaml.Node]struct{})))
 
-	assert.ErrorContains(t, validateDiscriminatorMappingsFromSchemaNode(parseYAMLNode(t, []byte(`items:
+	assert.ErrorContains(t, visit.schema(parseYAMLNode(t, []byte(`items:
   discriminator:
     propertyName: type
     mapping:
@@ -488,7 +479,7 @@ discriminator:
         type: object
 `)).Content[0], make(map[*yaml.Node]struct{})), "discriminator.mapping.bad")
 
-	assert.ErrorContains(t, validateDiscriminatorMappingsFromSchemaNode(parseYAMLNode(t, []byte(`properties:
+	assert.ErrorContains(t, visit.schema(parseYAMLNode(t, []byte(`properties:
   pet:
     discriminator:
       propertyName: type
@@ -497,7 +488,7 @@ discriminator:
           type: object
 `)).Content[0], make(map[*yaml.Node]struct{})), "discriminator.mapping.bad")
 
-	assert.ErrorContains(t, validateDiscriminatorMappingsFromSchemaNode(parseYAMLNode(t, []byte(`oneOf:
+	assert.ErrorContains(t, visit.schema(parseYAMLNode(t, []byte(`oneOf:
   - discriminator:
       propertyName: type
       mapping:
@@ -505,10 +496,10 @@ discriminator:
           type: object
 `)).Content[0], make(map[*yaml.Node]struct{})), "discriminator.mapping.bad")
 
-	assert.NoError(t, validateDiscriminatorMappingsFromSchemaMap(nil, make(map[*yaml.Node]struct{})))
-	assert.NoError(t, validateDiscriminatorMappingsFromSchemaMap(&yaml.Node{Kind: yaml.ScalarNode}, make(map[*yaml.Node]struct{})))
-	assert.NoError(t, validateDiscriminatorMappingsFromSchemaArray(nil, make(map[*yaml.Node]struct{})))
-	assert.NoError(t, validateDiscriminatorMappingsFromSchemaArray(&yaml.Node{Kind: yaml.ScalarNode}, make(map[*yaml.Node]struct{})))
+	assert.NoError(t, visit.schemaMap(nil, make(map[*yaml.Node]struct{})))
+	assert.NoError(t, visit.schemaMap(&yaml.Node{Kind: yaml.ScalarNode}, make(map[*yaml.Node]struct{})))
+	assert.NoError(t, visit.schemaArray(nil, make(map[*yaml.Node]struct{})))
+	assert.NoError(t, visit.schemaArray(&yaml.Node{Kind: yaml.ScalarNode}, make(map[*yaml.Node]struct{})))
 }
 
 func TestComposeWithOriginsReturnsDiscriminatorValidationError(t *testing.T) {
