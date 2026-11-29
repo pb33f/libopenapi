@@ -5,8 +5,6 @@ package v3
 
 import (
 	"context"
-	"fmt"
-	"sort"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/high"
@@ -88,69 +86,7 @@ func (c *Callback) MarshalYAML() (interface{}, error) {
 	if c.Reference != "" {
 		return utils.CreateRefNode(c.Reference), nil
 	}
-	// map keys correctly.
-	m := utils.CreateEmptyMapNode()
-	type pathItem struct {
-		pi       *PathItem
-		path     string
-		line     int
-		style    yaml.Style
-		rendered *yaml.Node
-	}
-	var mapped []*pathItem
-
-	for k, pi := range c.Expression.FromOldest() {
-		ln := 9999 // default to a high value to weight new content to the bottom.
-		var style yaml.Style
-		if c.low != nil {
-			for lk := range c.low.Expression.KeysFromOldest() {
-				if lk.Value == k {
-					// the key lives in this document, a $ref'd value may not.
-					ln = lk.KeyNode.Line
-					style = lk.KeyNode.Style
-					break
-				}
-			}
-		}
-		mapped = append(mapped, &pathItem{pi, k, ln, style, nil})
-	}
-
-	nb := high.NewNodeBuilder(c, c.low)
-	extNode := nb.Render()
-	if extNode != nil && extNode.Content != nil {
-		var label string
-		for u := range extNode.Content {
-			if u%2 == 0 {
-				label = extNode.Content[u].Value
-				continue
-			}
-			mapped = append(mapped, &pathItem{
-				nil, label,
-				extNode.Content[u].Line, 0, extNode.Content[u],
-			})
-		}
-	}
-
-	sort.Slice(mapped, func(i, j int) bool {
-		return mapped[i].line < mapped[j].line
-	})
-	for _, mp := range mapped {
-		if mp.pi != nil {
-			rendered, _ := mp.pi.MarshalYAML()
-
-			kn := utils.CreateStringNode(mp.path)
-			kn.Style = mp.style
-
-			m.Content = append(m.Content, kn)
-			m.Content = append(m.Content, rendered.(*yaml.Node))
-		}
-		if mp.rendered != nil {
-			m.Content = append(m.Content, utils.CreateStringNode(mp.path))
-			m.Content = append(m.Content, mp.rendered)
-		}
-	}
-
-	return m, nil
+	return c.renderPathItems(false, nil)
 }
 
 // MarshalYAMLInline will create a ready to render YAML representation of the Callback object,
@@ -185,80 +121,18 @@ func (c *Callback) marshalYAMLInlineInternal(ctx any) (interface{}, error) {
 		}
 	}
 
-	// map keys correctly.
-	m := utils.CreateEmptyMapNode()
-	type pathItem struct {
-		pi       *PathItem
-		path     string
-		line     int
-		style    yaml.Style
-		rendered *yaml.Node
-	}
-	var mapped []*pathItem
+	return c.renderPathItems(true, ctx)
+}
 
-	for k, pi := range c.Expression.FromOldest() {
-		ln := 9999 // default to a high value to weight new content to the bottom.
-		var style yaml.Style
-		if c.low != nil {
-			for lk := range c.low.Expression.KeysFromOldest() {
-				if lk.Value == k {
-					// the key lives in this document, a $ref'd value may not.
-					ln = lk.KeyNode.Line
-					style = lk.KeyNode.Style
-					break
-				}
-			}
-		}
-		mapped = append(mapped, &pathItem{pi, k, ln, style, nil})
+func (c *Callback) renderPathItems(inline bool, ctx any) (*yaml.Node, error) {
+	var root *yaml.Node
+	if c.low != nil {
+		root = c.low.RootNode
 	}
-
 	nb := high.NewNodeBuilder(c, c.low)
-	nb.Resolve = true
+	nb.Resolve = inline
 	nb.RenderContext = ctx
-	extNode := nb.Render()
-	if extNode != nil && extNode.Content != nil {
-		var label string
-		for u := range extNode.Content {
-			if u%2 == 0 {
-				label = extNode.Content[u].Value
-				continue
-			}
-			mapped = append(mapped, &pathItem{
-				nil, label,
-				extNode.Content[u].Line, 0, extNode.Content[u],
-			})
-		}
-	}
-
-	sort.Slice(mapped, func(i, j int) bool {
-		return mapped[i].line < mapped[j].line
-	})
-	for _, mp := range mapped {
-		if mp.pi != nil {
-			var rendered interface{}
-			var err error
-			if ctx != nil {
-				rendered, err = mp.pi.MarshalYAMLInlineWithContext(ctx)
-			} else {
-				rendered, err = mp.pi.MarshalYAMLInline()
-			}
-			if err != nil {
-				return nil, fmt.Errorf("failed to render callback path %q inline: %w", mp.path, err)
-			}
-
-			kn := utils.CreateStringNode(mp.path)
-			kn.Style = mp.style
-
-			m.Content = append(m.Content, kn)
-			m.Content = append(m.Content, rendered.(*yaml.Node))
-		}
-		if mp.rendered != nil {
-			m.Content = append(m.Content, utils.CreateStringNode(mp.path))
-			m.Content = append(m.Content, mp.rendered)
-		}
-	}
-
-	return m, nil
+	return renderPathMapping(root, c.Expression, nb.Render(), inline, ctx, "callback path")
 }
 
 // CreateCallbackRef creates a Callback that renders as a $ref to another callback definition.

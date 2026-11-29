@@ -4,13 +4,16 @@
 package bundler
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi"
 	"github.com/pb33f/libopenapi/datamodel"
+	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 	"github.com/pb33f/testify/assert"
 	"github.com/pb33f/testify/require"
 )
@@ -110,4 +113,76 @@ paths:
 		}
 	}
 	assert.Equal(t, wantPaths, got)
+}
+
+func TestRenderPathMappingOrder(t *testing.T) {
+	const header = "openapi: 3.0.3\ninfo: {title: t, version: '1'}\n"
+	const ref = "{ $ref: '#/components/pathItems/target' }"
+	const components = "\ncomponents:\n  pathItems:\n    target: {}\n"
+
+	flowPaths := []string{"x-note: first"}
+	flowKeys := []string{"x-note"}
+	for i := 0; i < 16; i++ {
+		path := fmt.Sprintf("/p%02d", i)
+		flowPaths = append(flowPaths, path+": "+ref)
+		flowKeys = append(flowKeys, path)
+	}
+
+	for _, tc := range []struct {
+		name, spec            string
+		want                  []string
+		callback, appendItems bool
+	}{
+		{"flow paths", "paths: {" + strings.Join(flowPaths, ", ") + "}" + components, flowKeys, false, false},
+		{"merged callback", `x-inherited: &inherited
+  '{$request.body#/inherited}': {}
+paths:
+  /parent:
+    post:
+      callbacks:
+        event:
+          '{$request.body#/explicit}': {}
+          <<: *inherited
+`, []string{"{$request.body#/explicit}", "{$request.body#/inherited}", "/z", "/a"}, true, true},
+		{"late path", strings.Repeat("\n", 10000) + "paths:\n  /late: " + ref + components, []string{"/late", "/z", "/a"}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := libopenapi.NewDocument([]byte(header + tc.spec))
+			require.NoError(t, err)
+			model, err := doc.BuildV3Model()
+			require.NoError(t, err)
+
+			paths := model.Model.Paths
+			var mapping interface {
+				MarshalYAML() (interface{}, error)
+				MarshalYAMLInline() (interface{}, error)
+			} = paths
+			items := paths.PathItems
+			if tc.callback {
+				callback := items.GetOrZero("/parent").Post.Callbacks.GetOrZero("event")
+				mapping = callback
+				items = callback.Expression
+			}
+			if tc.appendItems {
+				items.Set("/z", &v3.PathItem{})
+				items.Set("/a", &v3.PathItem{})
+			}
+
+			for _, render := range []struct {
+				name    string
+				marshal func() (interface{}, error)
+			}{{"normal", mapping.MarshalYAML}, {"inline", mapping.MarshalYAMLInline}} {
+				t.Run(render.name, func(t *testing.T) {
+					node, err := render.marshal()
+					require.NoError(t, err)
+					content := node.(*yaml.Node).Content
+					var keys []string
+					for i := 0; i < len(content); i += 2 {
+						keys = append(keys, content[i].Value)
+					}
+					assert.Equal(t, tc.want, keys)
+				})
+			}
+		})
+	}
 }

@@ -5,7 +5,6 @@ package v3
 
 import (
 	"fmt"
-	"sort"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel"
@@ -76,69 +75,7 @@ func (p *Paths) RenderInline() ([]byte, error) {
 
 // MarshalYAML will create a ready to render YAML representation of the Paths object.
 func (p *Paths) MarshalYAML() (interface{}, error) {
-	// map keys correctly.
-	m := utils.CreateEmptyMapNode()
-	type pathItem struct {
-		pi       *PathItem
-		path     string
-		line     int
-		style    yaml.Style
-		rendered *yaml.Node
-	}
-	var mapped []*pathItem
-
-	for k, pi := range p.PathItems.FromOldest() {
-		ln := 9999 // default to a high value to weight new content to the bottom.
-		var style yaml.Style
-		if p.low != nil {
-			for lk := range p.low.PathItems.KeysFromOldest() {
-				if lk.Value == k {
-					// the key lives in this document, a $ref'd value may not.
-					ln = lk.KeyNode.Line
-					style = lk.KeyNode.Style
-					break
-				}
-			}
-		}
-		mapped = append(mapped, &pathItem{pi, k, ln, style, nil})
-	}
-
-	nb := high.NewNodeBuilder(p, p.low)
-	extNode := nb.Render()
-	if extNode != nil && extNode.Content != nil {
-		var label string
-		for u := range extNode.Content {
-			if u%2 == 0 {
-				label = extNode.Content[u].Value
-				continue
-			}
-			mapped = append(mapped, &pathItem{
-				nil, label,
-				extNode.Content[u].Line, 0, extNode.Content[u],
-			})
-		}
-	}
-
-	sort.Slice(mapped, func(i, j int) bool {
-		return mapped[i].line < mapped[j].line
-	})
-	for _, mp := range mapped {
-		if mp.pi != nil {
-			rendered, _ := mp.pi.MarshalYAML()
-
-			kn := utils.CreateStringNode(mp.path)
-			kn.Style = mp.style
-
-			m.Content = append(m.Content, kn)
-			m.Content = append(m.Content, rendered.(*yaml.Node))
-		}
-		if mp.rendered != nil {
-			m.Content = append(m.Content, utils.CreateStringNode(mp.path))
-			m.Content = append(m.Content, mp.rendered)
-		}
-	}
-
-	return m, nil
+	return p.renderPathItems(false, nil)
 }
 
 func (p *Paths) MarshalYAMLInline() (interface{}, error) {
@@ -151,78 +88,85 @@ func (p *Paths) MarshalYAMLInlineWithContext(ctx any) (interface{}, error) {
 }
 
 func (p *Paths) marshalYAMLInlineWithContext(ctx any) (interface{}, error) {
-	// map keys correctly.
-	m := utils.CreateEmptyMapNode()
-	type pathItem struct {
-		pi       *PathItem
-		path     string
-		line     int
-		style    yaml.Style
-		rendered *yaml.Node
-	}
-	var mapped []*pathItem
+	return p.renderPathItems(true, ctx)
+}
 
-	for k, pi := range p.PathItems.FromOldest() {
-		ln := 9999 // default to a high value to weight new content to the bottom.
-		var style yaml.Style
-		if p.low != nil {
-			for lk := range p.low.PathItems.KeysFromOldest() {
-				if lk.Value == k {
-					// the key lives in this document, a $ref'd value may not.
-					ln = lk.KeyNode.Line
-					style = lk.KeyNode.Style
-					break
-				}
-			}
-		}
-		mapped = append(mapped, &pathItem{pi, k, ln, style, nil})
+func (p *Paths) renderPathItems(inline bool, ctx any) (*yaml.Node, error) {
+	var root *yaml.Node
+	if p.low != nil {
+		root = p.low.RootNode
 	}
-
 	nb := high.NewNodeBuilder(p, p.low)
-	nb.Resolve = true
+	nb.Resolve = inline
 	nb.RenderContext = ctx
-	extNode := nb.Render()
-	if extNode != nil && extNode.Content != nil {
-		var label string
-		for u := range extNode.Content {
-			if u%2 == 0 {
-				label = extNode.Content[u].Value
-				continue
-			}
-			mapped = append(mapped, &pathItem{
-				nil, label,
-				extNode.Content[u].Line, 0, extNode.Content[u],
-			})
+	return renderPathMapping(root, p.PathItems, nb.Render(), inline, ctx, "path")
+}
+
+// renderPathMapping follows the parsed mapping order, including extensions and
+// merged keys, then renders added entries in their respective maps' order.
+func renderPathMapping(root *yaml.Node, items *orderedmap.Map[string, *PathItem], extensions *yaml.Node, inline bool, ctx any, label string) (*yaml.Node, error) {
+	type entry struct {
+		key       *yaml.Node
+		item      *PathItem
+		extension *yaml.Node
+	}
+
+	var entries []entry
+	byKey := make(map[string][]int)
+	for i := 0; i+1 < len(extensions.Content); i += 2 {
+		key, value := extensions.Content[i], extensions.Content[i+1]
+		byKey[key.Value] = append(byKey[key.Value], len(entries))
+		entries = append(entries, entry{key: key, extension: value})
+	}
+	for key, item := range items.FromOldest() {
+		if item != nil {
+			byKey[key] = append(byKey[key], len(entries))
+			entries = append(entries, entry{key: utils.CreateStringNode(key), item: item})
 		}
 	}
 
-	sort.Slice(mapped, func(i, j int) bool {
-		return mapped[i].line < mapped[j].line
-	})
-	for _, mp := range mapped {
-		if mp.pi != nil {
-			var rendered interface{}
+	m := utils.CreateEmptyMapNode()
+	appendEntry := func(e entry) error {
+		value := e.extension
+		if e.item != nil {
+			var rendered any
 			var err error
-			if ctx != nil {
-				rendered, err = mp.pi.MarshalYAMLInlineWithContext(ctx)
+			if inline && ctx != nil {
+				rendered, err = e.item.MarshalYAMLInlineWithContext(ctx)
+			} else if inline {
+				rendered, err = e.item.MarshalYAMLInline()
 			} else {
-				rendered, err = mp.pi.MarshalYAMLInline()
+				rendered, err = e.item.MarshalYAML()
 			}
 			if err != nil {
-				return nil, fmt.Errorf("failed to render path '%s' inline: %w", mp.path, err)
+				return fmt.Errorf("failed to render %s %q: %w", label, e.key.Value, err)
 			}
-
-			kn := utils.CreateStringNode(mp.path)
-			kn.Style = mp.style
-
-			m.Content = append(m.Content, kn)
-			m.Content = append(m.Content, rendered.(*yaml.Node))
+			value = rendered.(*yaml.Node)
 		}
-		if mp.rendered != nil {
-			m.Content = append(m.Content, utils.CreateStringNode(mp.path))
-			m.Content = append(m.Content, mp.rendered)
-		}
+		m.Content = append(m.Content, e.key, value)
+		return nil
 	}
 
+	if root != nil {
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			key := root.Content[i]
+			for _, index := range byKey[key.Value] {
+				e := entries[index]
+				e.key.Style = key.Style
+				if err := appendEntry(e); err != nil {
+					return nil, err
+				}
+				entries[index] = entry{}
+			}
+			delete(byKey, key.Value)
+		}
+	}
+	for _, e := range entries {
+		if e.key != nil {
+			if err := appendEntry(e); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return m, nil
 }
