@@ -184,7 +184,8 @@ func (visit discriminatorVisitor) schema(n *yaml.Node, seen map[*yaml.Node]struc
 	}
 	seen[n] = struct{}{}
 
-	content := utils.ResolveMergeNodes(n).Content
+	effective := utils.ResolveMergeNodes(n)
+	content := effective.Content
 	for i := 0; i < len(content); i += 2 {
 		keyNode := utils.NodeAlias(content[i])
 		valueNode := utils.NodeAlias(content[i+1])
@@ -194,7 +195,14 @@ func (visit discriminatorVisitor) schema(n *yaml.Node, seen map[*yaml.Node]struc
 		key := keyNode.Value
 		switch {
 		case key == lowbase.DiscriminatorLabel:
-			if err := visit(valueNode); err != nil {
+			d := content[i+1]
+			if effective != n && !slices.Contains(n.Content, content[i]) {
+				// Override the inherited field on this schema before the visitor
+				// rewrites it. The merge source can also be a literal example.
+				d = utils.CloneYAMLNodeWithFlags(d, utils.YAMLNodeCloneStripAnchors)
+				n.Content = append(n.Content, content[i], d)
+			}
+			if err := visit(d); err != nil {
 				return err
 			}
 		case isDirectSchemaChildKey(key):
@@ -1002,7 +1010,7 @@ func walkDiscriminatorMappingNodes(n *yaml.Node, yield func(*yaml.Node)) {
 
 func visitDiscriminatorMappingValues(discriminator *yaml.Node, resolveAliases bool, yield func(*yaml.Node)) {
 	if resolveAliases {
-		discriminator = utils.ResolveMergeNodes(discriminator)
+		discriminator = ownDiscriminatorMappingNode(discriminator)
 	}
 	if discriminator == nil || discriminator.Kind != yaml.MappingNode {
 		return
@@ -1013,7 +1021,7 @@ func visitDiscriminatorMappingValues(discriminator *yaml.Node, resolveAliases bo
 		}
 		mapping := discriminator.Content[i+1]
 		if resolveAliases {
-			mapping = utils.ResolveMergeNodes(mapping)
+			mapping = ownDiscriminatorMappingNode(mapping)
 		}
 		if mapping == nil || mapping.Kind != yaml.MappingNode {
 			continue
@@ -1022,6 +1030,16 @@ func visitDiscriminatorMappingValues(discriminator *yaml.Node, resolveAliases bo
 			yield(mapping.Content[j])
 		}
 	}
+}
+
+// Materialize an aliased or merged object at this use before rewriting its
+// mapping values. Other uses of the same anchor keep their authored values.
+func ownDiscriminatorMappingNode(n *yaml.Node) *yaml.Node {
+	resolved := utils.ResolveMergeNodes(n)
+	if resolved != nil && resolved != n {
+		*n = *utils.CloneYAMLNodeWithFlags(resolved, utils.YAMLNodeCloneStripAnchors)
+	}
+	return n
 }
 
 // updateDiscriminatorMappingsComposed updates discriminator mapping references to point to composed component locations.

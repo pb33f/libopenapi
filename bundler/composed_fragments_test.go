@@ -416,6 +416,40 @@ components:
 	})
 }
 
+func TestComposedDiscriminatorMappingAliasKeepsLiteral(t *testing.T) {
+	const root = `openapi: 3.1.0
+info: {title: Animals, version: '1'}
+paths: {}
+components:
+  schemas:
+    Literal:
+      type: object
+      example: {lookup: &value LITERAL}
+    Pet: SCHEMA
+`
+	const table = "{cat: './cat.yaml'}"
+	const discriminator = "{propertyName: kind, mapping: " + table + "}"
+	cfg := externalRegressionConfig(t, map[string]string{"cat.yaml": "type: string"})
+	for _, tc := range []struct{ name, literal, schema string }{
+		{"mapping alias", table, "{type: object, discriminator: {propertyName: kind, mapping: *value}}"},
+		{"mapping merge", table, "{type: object, discriminator: {propertyName: kind, mapping: {<<: *value}}}"},
+		{"discriminator alias", discriminator, "{type: object, discriminator: *value}"},
+		{"discriminator merge", discriminator, "{type: object, discriminator: {<<: *value}}"},
+		{"schema merge", "{type: object, discriminator: " + discriminator + "}", "{<<: *value}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := strings.NewReplacer("LITERAL", tc.literal, "SCHEMA", tc.schema).Replace(root)
+			checkComposedAPIs(t, spec, cfg, func(t *testing.T, doc *v3.Document, _ ComponentOriginMap) {
+				s := doc.Components.Schemas
+				example, err := yaml.Marshal(s.GetOrZero("Literal").Schema().Example)
+				require.NoError(t, err)
+				require.Contains(t, string(example), "./cat.yaml")
+				require.Equal(t, "#/components/schemas/cat", s.GetOrZero("Pet").Schema().Discriminator.Mapping.GetOrZero("cat"))
+			})
+		})
+	}
+}
+
 func TestInlineLiteralMappingAlias(t *testing.T) {
 	const root = `openapi: 3.1.0
 info: {title: Examples, version: '1'}
