@@ -274,7 +274,7 @@ func composeReferenceAs(
 	components *v3.Components,
 	pr *processRef,
 	idx *index.SpecIndex,
-	cf *handleIndexConfig,
+	cf *compositionContext,
 ) (bool, error) {
 	delimiter := compositionDelimiter(cf)
 
@@ -352,7 +352,7 @@ func fileImportLocationForType(
 	componentType string,
 	components *v3.Components,
 	pr *processRef,
-	cf *handleIndexConfig,
+	cf *compositionContext,
 ) (bool, []string) {
 	delimiter := compositionDelimiter(cf)
 
@@ -488,11 +488,11 @@ func checkForCollision[T any](schemaName, delimiter string, pr *processRef, comp
 	return schemaName
 }
 
-func remapIndex(idx *index.SpecIndex, processedNodes *orderedmap.Map[string, *processRef]) {
+func remapIndex(idx *index.SpecIndex, processedNodes *orderedmap.Map[string, *processRef], reachable map[*index.Reference]*processRef) {
 	seq := idx.GetRawReferencesSequenced()
 
 	for _, sequenced := range seq {
-		if sequenced.IsExtensionRef {
+		if _, selected := reachable[sequenced]; !selected {
 			continue
 		}
 		rewireRef(idx, sequenced, sequenced.FullDefinition, processedNodes)
@@ -827,7 +827,7 @@ func walkAndRewriteRefs(
 	}
 }
 
-func compositionDelimiter(cf *handleIndexConfig) string {
+func compositionDelimiter(cf *compositionContext) string {
 	if cf == nil || cf.compositionConfig == nil || cf.compositionConfig.Delimiter == "" {
 		return defaultCompositionDelimiter
 	}
