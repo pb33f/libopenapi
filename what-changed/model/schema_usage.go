@@ -106,8 +106,11 @@ const (
 type usageWalker struct {
 	index   *index.SpecIndex
 	visited [schemaObject + 1]schemaUsage
-	targets map[string]*yaml.Node
-	unknown bool
+	// droppedVisited holds the visits made inside keywords the model drops next to a $ref, which are not the same visits
+	// as the ones made elsewhere: a oneOf in them is shared.
+	droppedVisited [schemaObject + 1]schemaUsage
+	targets        map[string]*yaml.Node
+	unknown        bool
 	// nullable adds null to the types of a schema. Only OpenAPI 3.0 defines it, so it is kept when the version is unknown.
 	nullable bool
 	// siblings applies the keywords next to $ref as well. OpenAPI 3.1 does, and the schema model only reads them that
@@ -162,15 +165,26 @@ func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
 		return w
 	}
 	w := walk(false)
-	// The walk follows the keywords the model drops next to a $ref, as it did before. That did not matter while every
-	// oneOf was shared, so the document is walked again that way when both happen.
-	if !w.unknown && w.madeExclusive && w.throughDropped {
-		w = walk(true)
-	}
 	if w.unknown {
 		return nil
 	}
-	return w.visited[schemaObject]
+	usage := w.visited[schemaObject]
+	for node, dir := range w.droppedVisited[schemaObject] {
+		usage[node] |= dir
+	}
+	// The walk follows the keywords the model drops next to a $ref, as it did before. That did not matter while every
+	// oneOf was shared. A schema reached through them must still keep the direction it had then, so when both happen the
+	// document is walked again with every oneOf shared, and only what that reaches through those keywords is added.
+	if w.madeExclusive && w.throughDropped {
+		shared := walk(true)
+		if shared.unknown {
+			return nil
+		}
+		for node, dir := range shared.droppedVisited[schemaObject] {
+			usage[node] |= dir
+		}
+	}
+	return usage
 }
 
 func usageFields(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
@@ -244,6 +258,12 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	// model still reads them where the schema is written, so treating them as dropped there only shares more unions.
 	droppedContext := object != schemaObject || !w.siblings || referenced || aliased
 	visited := w.visited[object]
+	if w.dropped > 0 {
+		if w.droppedVisited[object] == nil {
+			w.droppedVisited[object] = make(schemaUsage)
+		}
+		visited = w.droppedVisited[object]
+	}
 	if prior, seen := visited[node]; seen && prior&dir == dir {
 		// A walk that read the keywords next to a $ref does not cover one that drops them.
 		if !droppedContext || w.inPlaceRefs[node]&dir != dir || w.droppedRefs[node]&dir == dir {
@@ -290,11 +310,18 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 		if key == v3.RefLabel {
 			ref := utils.NodeAlias(value).Value
 			// The model does not resolve a $ref whose value is an alias, so the walk reaches what the model does not.
-			if value.Kind == yaml.AliasNode {
+			unread := value.Kind == yaml.AliasNode
+			if unread {
 				w.throughDropped = true
 			}
 			if target := w.localTarget(ref); target != nil {
+				if unread {
+					w.dropped++
+				}
 				w.walkReached(target, object, sameInstance, true)
+				if unread {
+					w.dropped--
+				}
 				continue
 			}
 			w.unknown = true
