@@ -526,6 +526,26 @@ func TestSchema_Build_TypeListWithAlias(t *testing.T) {
 	assert.Equal(t, plain.Hash(), aliased.Hash())
 }
 
+func TestSchema_Build_TypeListWithAliasKeepsEachUse(t *testing.T) {
+	// Each use of an alias reports its own position, not the one of the anchor it points to.
+	spec := `name: &word string
+schema:
+  type:
+    - *word
+    - *word`
+	var rootNode yaml.Node
+	assert.NoError(t, yaml.Unmarshal([]byte(spec), &rootNode))
+	sch := Schema{}
+	assert.NoError(t, low.BuildModel(rootNode.Content[0].Content[3], &sch))
+	assert.NoError(t, sch.Build(context.Background(), rootNode.Content[0].Content[3], nil))
+	if assert.Len(t, sch.Type.Value.B, 2) {
+		assert.Equal(t, "string", sch.Type.Value.B[0].Value)
+		assert.Equal(t, "string", sch.Type.Value.B[1].Value)
+		assert.Equal(t, 4, sch.Type.Value.B[0].GetValueNode().Line)
+		assert.Equal(t, 5, sch.Type.Value.B[1].GetValueNode().Line)
+	}
+}
+
 func TestSchema_Build_PropsLookup(t *testing.T) {
 	yml := `components:
   schemas:
