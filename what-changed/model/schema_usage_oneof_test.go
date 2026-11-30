@@ -47,6 +47,7 @@ func TestRequiredOneOfBranches(t *testing.T) {
 		{"single branch", "oneOf: [" + widget + "]", false},
 		{"array or object", "oneOf: [{type: array, items: " + widget + "}, {type: object, properties: {widgets: {type: array, items: " + widget + "}}}]", false},
 		{"branches by reference", "oneOf: [{$ref: '#/components/schemas/List'}, {$ref: '#/components/schemas/Page'}]", false},
+		{"boolean or object", "oneOf: [{type: boolean}, " + widget + "]", false},
 		{"null or object", "oneOf: [{type: 'null'}, " + widget + "]", false},
 		{"list of types", "oneOf: [{type: [string, number]}, {type: [array, 'null'], items: " + widget + "}]", false},
 		{"two objects", "oneOf: [" + widget + ", {type: object, required: [other], properties: {other: {type: string}}}]", true},
@@ -382,8 +383,6 @@ func TestRequiredOneOfBranchesInARequest(t *testing.T) {
 	}
 }
 
-// widgetUsage returns the direction of Widget in a document whose only response schema is the given YAML. The second
-// result is false when the usage of the document is unknown.
 func TestSchemaUsageOneOfBranchesWithAReferenceThatIsAnAlias(t *testing.T) {
 	// The model does not resolve a $ref whose value is an alias, so it cannot tell what such a branch accepts, and
 	// the walk following such a $ref elsewhere reaches what the model does not. Both keep the union shared, as before.
@@ -418,6 +417,8 @@ components:
 	}
 }
 
+// widgetUsage returns the direction of Widget in a document whose only response schema is the given YAML. The second
+// result is false when the usage of the document is unknown.
 func widgetUsage(t *testing.T, schema string) (schemaDirection, bool) {
 	t.Helper()
 	spec := `openapi: 3.1.0
