@@ -276,7 +276,8 @@ func TestRequiredOneOfBranchesInKeywordsTheModelDrops(t *testing.T) {
 func TestRequiredOneOfBranchesElsewhereWithKeywordsTheModelDrops(t *testing.T) {
 	// Widget is only reached through the properties next to the $ref of Holder, which the model drops. One response
 	// refers to Holder directly and another through an exclusive union, in either order. Before this PR every oneOf was
-	// shared, so following keywords the model drops did not matter there. When both happen, every oneOf is shared again.
+	// shared, so following keywords the model drops did not matter there. Widget keeps the direction it had then, because
+	// the union leads to the keywords the model drops.
 	const union = "{oneOf: [{type: object, properties: {item: {$ref: '#/components/schemas/Holder'}}}, {type: string}]}"
 	const others = `
   /others:
