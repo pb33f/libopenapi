@@ -52,7 +52,6 @@ type operationView struct {
 	DecodeAll        bool
 	ErrorCases       []errorResponseView
 	ErrorSwitch      string
-	ErrorDoc         []string
 	Security         [][]securityRequirementView
 	// Kind is how the method reads a success response: responseJSON decodes
 	// it, responseBinary returns the body, and responseStream returns an

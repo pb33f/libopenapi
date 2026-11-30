@@ -744,6 +744,8 @@ type Event struct {
 type EventStream struct {
 	body   io.ReadCloser
 	reader *bufio.Reader
+	line   []byte
+	data   []byte
 	lastID string
 	event  Event
 	err    error
@@ -760,46 +762,73 @@ func (stream *EventStream) Next() bool {
 		return false
 	}
 	var event Event
-	var data []string
+	stream.data = stream.data[:0]
+	hasData := false
 	for {
-		line, err := stream.reader.ReadString('\n')
+		line, err := stream.readLine()
 		if err != nil {
 			if err != io.EOF {
 				stream.err = err
 			}
 			return false
 		}
-		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-		if line == "" {
-			if data == nil {
+		if n := len(line); n > 0 && line[n-1] == '\n' {
+			line = line[:n-1]
+		}
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
+		if len(line) == 0 {
+			if !hasData {
 				event = Event{}
 				continue
 			}
 			event.ID = stream.lastID
-			event.Data = strings.Join(data, "\n")
+			event.Data = string(stream.data)
 			stream.event = event
 			return true
 		}
-		if strings.HasPrefix(line, ":") {
+		if line[0] == ':' {
 			continue
 		}
-		field, value, _ := strings.Cut(line, ":")
-		value = strings.TrimPrefix(value, " ")
-		switch field {
+		field, value, _ := bytes.Cut(line, []byte(":"))
+		if len(value) > 0 && value[0] == ' ' {
+			value = value[1:]
+		}
+		switch string(field) {
 		case "event":
-			event.Event = value
+			event.Event = string(value)
 		case "data":
-			data = append(data, value)
+			if hasData {
+				stream.data = append(stream.data, '\n')
+			}
+			stream.data = append(stream.data, value...)
+			hasData = true
 		case "id":
-			if !strings.Contains(value, "\x00") {
-				stream.lastID = value
+			if bytes.IndexByte(value, 0) < 0 {
+				stream.lastID = string(value)
 			}
 		case "retry":
-			if retry, err := strconv.Atoi(value); err == nil && retry >= 0 && strings.Trim(value, "0123456789") == "" {
+			if retry, err := strconv.Atoi(string(value)); err == nil && retry >= 0 && len(bytes.Trim(value, "0123456789")) == 0 {
 				event.Retry = retry
 			}
 		}
 	}
+}
+
+// readLine returns the next line with its line ending. The line is valid until
+// the next call; a line longer than the read buffer is joined in stream.line.
+func (stream *EventStream) readLine() ([]byte, error) {
+	line, err := stream.reader.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		return line, err
+	}
+	stream.line = append(stream.line[:0], line...)
+	for err == bufio.ErrBufferFull {
+		line, err = stream.reader.ReadSlice('\n')
+		stream.line = append(stream.line, line...)
+	}
+	return stream.line, err
 }
 
 // Event returns the event that the last call to Next read.

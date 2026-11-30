@@ -196,10 +196,10 @@ func (g *Generator) referencesItself(ir *SchemaIR) bool {
 
 // referenceType returns the Go type that refers to a rendered root.
 func (g *Generator) referenceType(ir *SchemaIR) string {
-	switch {
-	case ir.Kind == KindUnion:
+	switch ir.Kind {
+	case KindUnion:
 		return ir.Name + "Union"
-	case g.referencesItself(ir):
+	case KindRef:
 		return g.goType(ir, true, false)
 	}
 	return ir.Name

@@ -6,6 +6,7 @@ package gosdk
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -106,11 +107,27 @@ func rawSchema(proxy *highbase.SchemaProxy) bool {
 		return true
 	}
 	schema := proxy.Schema()
-	return schema != nil && len(schema.Type) == 1 && schema.Type[0] == "string"
+	return schema != nil && singleType(schema) == "string"
+}
+
+// singleType returns the one JSON type a schema allows besides null, or ""
+// when it allows none or several.
+func singleType(schema *highbase.Schema) string {
+	single := ""
+	for _, schemaType := range schema.Type {
+		if schemaType == "null" {
+			continue
+		}
+		if single != "" {
+			return ""
+		}
+		single = schemaType
+	}
+	return single
 }
 
 func unsupportedMedia(content *orderedmap.Map[string, *highv3.MediaType]) error {
-	if content == nil || content.Len() == 0 {
+	if content.Len() == 0 {
 		return errors.New("request body has no schema")
 	}
 	keys := make([]string, 0, content.Len())
@@ -169,8 +186,7 @@ func (e *emitter) prepareMultipartField(field *multipartFieldView, proxy *highba
 	case fileSchema(schema):
 		field.Part, field.Type = partFile, optional+"File"
 		return nil
-	case len(schema.Type) == 1 && schema.Type[0] == "array" && schema.Items != nil && schema.Items.IsA() &&
-		schema.Items.A.Schema() != nil && fileSchema(schema.Items.A.Schema()):
+	case singleType(schema) == "array" && schema.Items != nil && schema.Items.IsA() && fileSchema(schema.Items.A.Schema()):
 		field.Part, field.Type = partFiles, "[]File"
 		return nil
 	}
@@ -199,7 +215,7 @@ func (e *emitter) prepareMultipartField(field *multipartFieldView, proxy *highba
 // fileSchema reports whether a multipart property is a file: a binary string,
 // or a schema that names the media type of its content.
 func fileSchema(schema *highbase.Schema) bool {
-	return (len(schema.Type) == 1 && schema.Type[0] == "string" && schema.Format == "binary") || schema.ContentMediaType != ""
+	return schema != nil && ((singleType(schema) == "string" && schema.Format == "binary") || schema.ContentMediaType != "")
 }
 
 // successResponse is one declared 2xx response of an operation.
@@ -231,20 +247,24 @@ func successKind(content *orderedmap.Map[string, *highv3.MediaType]) (string, []
 	return kind, media
 }
 
-// prepareResponses names and classifies an operation's responses. JSON 2xx
-// responses with one type decode into it; with different types they decode
-// into a result struct with a field for each status. Binary 2xx responses
-// return the body, and text/event-stream ones return an EventStream. An
-// operation with JSON and event-stream responses has a second method,
-// returned here, that asks for the stream. Each other response with a JSON
-// body is decoded into its own type, named for its status
-// (PeopleMatchBadRequest); a response with any other body keeps it raw in
-// APIError.Body.
+// prepareResponses types an operation's responses and sets how its method reads
+// success statuses. An operation with JSON and event-stream success responses
+// gets a second method that asks for the stream, which is returned.
 func (e *emitter) prepareResponses(operation *sdk.Operation, base, method string, view *operationView) (*operationView, error) {
 	var successes []successResponse
 	var errorCases []errorResponseView
 	kinds := make(map[string]bool)
-	typesByHash := make(map[uint64]string)
+	// Success bodies are compared by hash only when there are two or more.
+	var typesByHash map[uint64]string
+	successCount := 0
+	for _, response := range operation.Responses {
+		if response != nil && statusIsSuccess(normalizeStatus(response.Status)) {
+			successCount++
+		}
+	}
+	if successCount > 1 {
+		typesByHash = make(map[uint64]string)
+	}
 	for _, response := range operation.Responses {
 		if response == nil {
 			continue
@@ -291,20 +311,22 @@ func (e *emitter) prepareResponses(operation *sdk.Operation, base, method string
 	case kinds[responseStream] && !kinds[responseJSON]:
 		view.Kind = responseStream
 	}
-	if err := e.prepareSuccess(view, successes, base, method); err != nil {
-		return nil, fmt.Errorf("gosdk: operation %q %w", operation.ID, err)
+	methods := []*operationView{view}
+	var stream *operationView
+	if view.Kind == responseJSON && kinds[responseStream] {
+		copied := *view
+		copied.MethodName += "Stream"
+		copied.Kind = responseStream
+		copied.Declares = false
+		stream = &copied
+		methods = append(methods, stream)
 	}
-	if view.Kind != responseJSON || !kinds[responseStream] {
-		return nil, nil
+	for _, method := range methods {
+		if err := e.prepareSuccess(method, successes, base); err != nil {
+			return nil, fmt.Errorf("gosdk: operation %q %w", operation.ID, err)
+		}
 	}
-	stream := *view
-	stream.MethodName += "Stream"
-	stream.Kind = responseStream
-	stream.Declares = false
-	if err := e.prepareSuccess(&stream, successes, base, "["+view.ResourceType+"."+stream.MethodName+"]"); err != nil {
-		return nil, fmt.Errorf("gosdk: operation %q %w", operation.ID, err)
-	}
-	return &stream, nil
+	return stream, nil
 }
 
 // responseType types a response body. Success bodies with the same schema
@@ -337,9 +359,7 @@ func (e *emitter) responseType(schema *highbase.SchemaProxy, hint, role string, 
 
 // prepareSuccess sets how a method of view.Kind reads its success statuses:
 // those of its kind and those without content.
-func (e *emitter) prepareSuccess(view *operationView, successes []successResponse, base, method string) error {
-	view.SuccessStatuses, view.SuccessCases = nil, nil
-	view.DecodeCondition, view.DecodeAll, view.Accept = "", false, ""
+func (e *emitter) prepareSuccess(view *operationView, successes []successResponse, base string) error {
 	var decoded []successResponse
 	var media []string
 	for _, success := range successes {
@@ -386,7 +406,7 @@ func (e *emitter) prepareSuccess(view *operationView, successes []successRespons
 		// prepareSuccess has already checked every status.
 		condition, _ := statusCondition([]string{success.status})
 		view.SuccessCases = append(view.SuccessCases, successCaseView{
-			Status: success.status, Case: condition, Field: statusFieldName(success.status), Type: success.typ,
+			Status: success.status, Case: condition, Field: statusTypeName(success.status), Type: success.typ,
 		})
 	}
 	return nil
@@ -403,22 +423,9 @@ func successOrder(successes []successResponse) []successResponse {
 
 func appendUnique(values []string, additions ...string) []string {
 	for _, addition := range additions {
-		found := false
-		for _, value := range values {
-			found = found || value == addition
-		}
-		if !found {
+		if !slices.Contains(values, addition) {
 			values = append(values, addition)
 		}
 	}
 	return values
-}
-
-// statusFieldName names a result field for its status, as statusTypeName
-// does, but keeps the OK initialism of 200.
-func statusFieldName(status string) string {
-	if status == "200" {
-		return "OK"
-	}
-	return statusTypeName(status)
 }

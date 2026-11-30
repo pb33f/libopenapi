@@ -31,7 +31,7 @@ func TestTypeReferenceNamesOnlyWholeSchemas(t *testing.T) {
 // and one whose target cannot be resolved is reported like any other nested
 // schema that cannot be built.
 func TestPointerReferencesRenderAtThePointOfUse(t *testing.T) {
-	generated := renderTestComponents(t, `
+	generated := renderSpec(t, componentsSpec(`
     Node:
       type: object
       properties:
@@ -44,13 +44,8 @@ func TestPointerReferencesRenderAtThePointOfUse(t *testing.T) {
       type: object
       properties:
         label: {$ref: "#/components/schemas/Node/properties/label"}
-`)
-	source := string(generated.Source)
-	for _, expected := range []string{"Loop [][]any", "Next []any", "Label *Copy_Label"} {
-		if !containsGo(source, expected) {
-			t.Errorf("source does not contain %q:\n%s", expected, source)
-		}
-	}
+`))
+	assertContainsCode(t, string(generated.Source), "Loop [][]any", "Next []any", "Label *Copy_Label")
 	found := false
 	for _, diagnostic := range generated.Diagnostics {
 		found = found || (diagnostic.Code == DiagnosticChildSchema && strings.Contains(diagnostic.Message, "points back to itself"))
@@ -68,8 +63,4 @@ func TestPointerReferencesRenderAtThePointOfUse(t *testing.T) {
 	if ir, err := generator.irFromOpenAPI("Lost", highbase.CreateSchemaProxyRef("#/components/schemas/Gone/properties/name"), "Lost"); err == nil || ir != nil {
 		t.Fatalf("unresolved pointer = %+v, %v", ir, err)
 	}
-}
-
-func containsGo(source, expected string) bool {
-	return strings.Contains(strings.Join(strings.Fields(source), " "), strings.Join(strings.Fields(expected), " "))
 }

@@ -68,23 +68,29 @@ func Write(b *strings.Builder, indent string, lines []string) {
 // paragraph tags become blank lines; list item tags become list lines.
 func plain(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = anchorTag.ReplaceAllStringFunc(text, func(match string) string {
-		parts := anchorTag.FindStringSubmatch(match)
-		return link(parts[2], parts[1])
-	})
-	text = codeTag.ReplaceAllString(text, "`$1`")
-	text = breakTag.ReplaceAllString(text, "\n\n")
-	text = paragraphTag.ReplaceAllString(text, "\n\n")
-	text = listTag.ReplaceAllString(text, "\n")
-	text = itemTag.ReplaceAllString(text, "\n- ")
-	text = markupTag.ReplaceAllString(text, "")
-	text = markdownLink.ReplaceAllStringFunc(text, func(match string) string {
-		parts := markdownLink.FindStringSubmatch(match)
-		if strings.HasPrefix(match, "!") {
-			return parts[1]
-		}
-		return link(parts[1], parts[2])
-	})
+	// A regular expression copies the text even when it finds nothing, so each
+	// group runs only when the text holds the character it starts with.
+	if strings.IndexByte(text, '<') >= 0 {
+		text = anchorTag.ReplaceAllStringFunc(text, func(match string) string {
+			parts := anchorTag.FindStringSubmatch(match)
+			return link(parts[2], parts[1])
+		})
+		text = codeTag.ReplaceAllString(text, "`$1`")
+		text = breakTag.ReplaceAllString(text, "\n\n")
+		text = paragraphTag.ReplaceAllString(text, "\n\n")
+		text = listTag.ReplaceAllString(text, "\n")
+		text = itemTag.ReplaceAllString(text, "\n- ")
+		text = markupTag.ReplaceAllString(text, "")
+	}
+	if strings.IndexByte(text, '[') >= 0 {
+		text = markdownLink.ReplaceAllStringFunc(text, func(match string) string {
+			parts := markdownLink.FindStringSubmatch(match)
+			if strings.HasPrefix(match, "!") {
+				return parts[1]
+			}
+			return link(parts[1], parts[2])
+		})
+	}
 	text = strings.ReplaceAll(text, "**", "")
 	return html.UnescapeString(text)
 }
@@ -143,10 +149,10 @@ func blocks(text string) [][]string {
 			code = append(code, "\t"+strings.TrimRight(raw, " \t"))
 		case line == "":
 			flush()
-		case heading.MatchString(line):
+		case line[0] == '#' && heading.MatchString(line):
 			flush()
 			result = append(result, wrap(heading.ReplaceAllString(line, ""), "", ""))
-		case listItem.MatchString(line):
+		case listMarker(line[0]) && listItem.MatchString(line):
 			flushParagraph()
 			items = append(items, line)
 		case len(items) > 0:
@@ -177,14 +183,24 @@ func sentence(text string) string {
 func wrap(text, first, rest string) []string {
 	words := strings.Fields(text)
 	var lines []string
-	line := first + words[0]
+	var line strings.Builder
+	line.WriteString(first)
+	line.WriteString(words[0])
 	for _, word := range words[1:] {
-		if len(line)+1+len(word) > Width {
-			lines = append(lines, line)
-			line = rest + word
+		if line.Len()+1+len(word) > Width {
+			lines = append(lines, line.String())
+			line = strings.Builder{}
+			line.WriteString(rest)
+			line.WriteString(word)
 			continue
 		}
-		line += " " + word
+		line.WriteByte(' ')
+		line.WriteString(word)
 	}
-	return append(lines, line)
+	return append(lines, line.String())
+}
+
+// listMarker reports whether c can start a list item: a bullet or a digit.
+func listMarker(c byte) bool {
+	return c == '-' || c == '*' || c == '+' || (c >= '0' && c <= '9')
 }

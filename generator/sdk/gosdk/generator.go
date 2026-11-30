@@ -159,6 +159,7 @@ type emitter struct {
 	collectedComponents map[string]struct{}
 	reachableComponents map[string]struct{}
 	visitedSchemas      map[*highbase.SchemaProxy]struct{}
+	visitedPointers     map[string]struct{}
 	collectErr          error
 	workflows           []*sdk.Workflow
 	scalars             *modelgen.Generator
@@ -188,7 +189,8 @@ func newEmitter(contract *sdk.Contract, packageName string, workflows []*sdk.Wor
 		roles: make(map[string]string), descriptions: make(map[string]string),
 		collectedComponents: make(map[string]struct{}),
 		reachableComponents: make(map[string]struct{}), visitedSchemas: make(map[*highbase.SchemaProxy]struct{}),
-		workflows: workflows, scalars: scalars,
+		visitedPointers: make(map[string]struct{}),
+		workflows:       workflows, scalars: scalars,
 	}
 	emitter.findReachableComponents()
 	for name := range components.FromOldest() {
@@ -201,6 +203,7 @@ func newEmitter(contract *sdk.Contract, packageName string, workflows []*sdk.Wor
 
 func (e *emitter) findReachableComponents() {
 	visited := make(map[*highbase.SchemaProxy]struct{})
+	pointers := make(map[string]struct{})
 	var walk func(*highbase.SchemaProxy)
 	walk = func(proxy *highbase.SchemaProxy) {
 		if proxy == nil {
@@ -219,7 +222,7 @@ func (e *emitter) findReachableComponents() {
 				}
 				return
 			}
-			if pointerReferenceSupported(proxy.GetReference()) != nil {
+			if !pointerReference(proxy.GetReference()) || !followPointer(pointers, proxy) {
 				return
 			}
 		}
@@ -260,8 +263,8 @@ func (e *emitter) findReachableComponents() {
 const componentSchemaPrefix = "#/components/schemas/"
 
 func componentSchemaRefName(ref string) (string, bool) {
-	const prefix = componentSchemaPrefix
-	if !strings.HasPrefix(ref, prefix) || len(ref) == len(prefix) || strings.Contains(ref[len(prefix):], "/") {
+	name, ok := strings.CutPrefix(ref, componentSchemaPrefix)
+	if !ok || name == "" || strings.Contains(name, "/") {
 		return "", false
 	}
 	return modelgen.RefName(ref), true
@@ -324,21 +327,26 @@ func (e *emitter) prepareView() (*clientView, error) {
 			resourceMethods[resourceName] = make(map[string]string)
 			view.Resources = append(view.Resources, resourceView{Name: resourceName, TypeName: e.claim(resourceName + "Resource")})
 		}
-		methodName := modelgen.PublicName(operation.Name)
-		if prior, exists := resourceMethods[resourceName][methodName]; exists {
-			return nil, fmt.Errorf("gosdk: operations %q and %q both map to %s.%s", prior, operation.ID, resourceName, methodName)
+		claimMethod := func(name string) error {
+			if prior, exists := resourceMethods[resourceName][name]; exists {
+				return fmt.Errorf("gosdk: operations %q and %q both map to %s.%s", prior, operation.ID, resourceName, name)
+			}
+			resourceMethods[resourceName][name] = operation.ID
+			return nil
 		}
-		resourceMethods[resourceName][methodName] = operation.ID
+		methodName := modelgen.PublicName(operation.Name)
+		if err := claimMethod(methodName); err != nil {
+			return nil, err
+		}
 		primary, stream, err := e.prepareOperation(operation, view.Resources[resourceIndex], methodName)
 		if err != nil {
 			return nil, err
 		}
 		prepared := []operationView{primary}
 		if stream != nil {
-			if prior, exists := resourceMethods[resourceName][stream.MethodName]; exists {
-				return nil, fmt.Errorf("gosdk: operations %q and %q both map to %s.%s", prior, operation.ID, resourceName, stream.MethodName)
+			if err := claimMethod(stream.MethodName); err != nil {
+				return nil, err
 			}
-			resourceMethods[resourceName][stream.MethodName] = operation.ID
 			prepared = append(prepared, *stream)
 		}
 		for _, method := range prepared {
@@ -351,10 +359,9 @@ func (e *emitter) prepareView() (*clientView, error) {
 	for resourceIndex := range view.Resources {
 		for operationIndex := range view.Resources[resourceIndex].Operations {
 			operation := &view.Resources[resourceIndex].Operations[operationIndex]
-			if !operation.Declares {
-				continue
+			if operation.Declares {
+				operationViews[operation.ID] = operation
 			}
-			operationViews[operation.ID] = operation
 		}
 	}
 	for _, workflow := range e.workflows {
@@ -716,6 +723,9 @@ func statusTypeName(status string) string {
 	switch status {
 	case "default":
 		return "Error"
+	case "200":
+		// Only a result field takes a success status name; OK keeps its initialism.
+		return "OK"
 	case "2XX":
 		return "Success"
 	case "1XX":
@@ -738,6 +748,7 @@ func (e *emitter) schemaType(proxy *highbase.SchemaProxy, hint string) (string, 
 	if proxy == nil {
 		return "", errors.New("schema is required")
 	}
+	pointer := false
 	if proxy.IsReference() {
 		ref := proxy.GetReference()
 		if name, component := componentSchemaRefName(ref); component {
@@ -750,13 +761,16 @@ func (e *emitter) schemaType(proxy *highbase.SchemaProxy, hint string) (string, 
 			return "", err
 		}
 		// A local JSON Pointer into a schema is that schema at its point of use.
+		pointer = true
 	}
 	schema := proxy.Schema()
 	if schema == nil {
 		return "", errors.New("schema could not be resolved")
 	}
-	// A schema that only wraps a reference is that reference.
-	if reference, wrapped := modelgen.WrappedReference(schema); wrapped {
+	// A schema that only wraps a reference is that reference. A pointer target
+	// that is not a scalar is a model, so the model generator, which stops
+	// pointers that lead back to themselves, decides its shape.
+	if reference, wrapped := modelgen.WrappedReference(schema); wrapped && !pointer {
 		return e.schemaType(reference, hint)
 	}
 	types := make([]string, 0, len(schema.Type))
@@ -776,7 +790,7 @@ func (e *emitter) schemaType(proxy *highbase.SchemaProxy, hint string) (string, 
 		}
 		switch types[0] {
 		case "array":
-			if schema.Items == nil || !schema.Items.IsA() {
+			if pointer || schema.Items == nil || !schema.Items.IsA() {
 				return e.addInlineSchema(hint, proxy), nil
 			}
 			itemType, err := e.schemaType(schema.Items.A, hint+"Item")
@@ -852,16 +866,15 @@ func (e *emitter) collectSchema(proxy *highbase.SchemaProxy) {
 	e.visitedSchemas[proxy] = struct{}{}
 	if proxy.IsReference() {
 		ref := proxy.GetReference()
-		if name, component := componentSchemaRefName(ref); component {
-			if err := e.ensureComponent(name); err != nil && e.collectErr == nil {
-				e.collectErr = fmt.Errorf("gosdk: %w", err)
-			}
-			return
+		name, component := componentSchemaRefName(ref)
+		err := pointerReferenceSupported(ref)
+		if component {
+			err = e.ensureComponent(name)
 		}
-		if err := pointerReferenceSupported(ref); err != nil {
-			if e.collectErr == nil {
-				e.collectErr = fmt.Errorf("gosdk: %w", err)
-			}
+		if err != nil && e.collectErr == nil {
+			e.collectErr = fmt.Errorf("gosdk: %w", err)
+		}
+		if component || err != nil || !followPointer(e.visitedPointers, proxy) {
 			return
 		}
 	}
@@ -1077,6 +1090,7 @@ func normalizeStatus(status string) string {
 // responses reach.
 func (e *emitter) decodeOnlyRoots() []string {
 	encoded := make(map[string]struct{})
+	pointers := make(map[string]struct{})
 	var walk func(*highbase.SchemaProxy)
 	walk = func(proxy *highbase.SchemaProxy) {
 		if proxy == nil {
@@ -1088,6 +1102,8 @@ func (e *emitter) decodeOnlyRoots() []string {
 			}
 			encoded[name] = struct{}{}
 			proxy, _ = e.componentSchemas.Get(name)
+		} else if !followPointer(pointers, proxy) {
+			return
 		}
 		if schema := proxy.Schema(); schema != nil {
 			forEachShapeChild(schema, walk)
@@ -1118,9 +1134,9 @@ func goComment(indent string, lines []string) string {
 
 // methodComment documents a resource method: the request it sends, the
 // operation summary, and the typed values a declared error carries.
-func methodComment(view operationView, summary string) string {
+func methodComment(view operationView) string {
 	lines := gocomment.Lines(view.MethodName + " calls " + view.HTTPMethod + " " + view.Path + " (" + view.ID + ").")
-	if summary := gocomment.Lines(summary); summary != nil {
+	if summary := gocomment.Lines(view.Summary); summary != nil {
 		lines = append(append(lines, ""), summary...)
 	}
 	switch {
@@ -1131,10 +1147,10 @@ func methodComment(view operationView, summary string) string {
 	case len(view.SuccessCases) > 0:
 		lines = append(append(lines, ""), gocomment.Lines("The success statuses have different types, so Value has a field for each.")...)
 	}
-	if len(view.ErrorDoc) > 0 {
-		values := view.ErrorDoc[0]
-		if count := len(view.ErrorDoc); count > 1 {
-			values = strings.Join(view.ErrorDoc[:count-1], ", ") + " or " + view.ErrorDoc[count-1]
+	if doc := errorDoc(view.ErrorCases); len(doc) > 0 {
+		values := doc[0]
+		if count := len(doc); count > 1 {
+			values = strings.Join(doc[:count-1], ", ") + " or " + doc[count-1]
 		}
 		lines = append(append(lines, ""), gocomment.Lines("A declared error response returns an [APIError] whose Value is "+values+".")...)
 	}
@@ -1181,7 +1197,9 @@ func recordUses(uses map[string]bool, operation operationView) {
 		uses["io"] = uses["io"] || body.Encoding == bodyBinary
 		uses["multipart"] = uses["multipart"] || body.Encoding == bodyMultipart
 		for _, field := range body.Fields {
-			uses[field.Encoder] = uses[field.Encoder] || field.Encoder != ""
+			if field.Encoder != "" {
+				uses[field.Encoder] = true
+			}
 		}
 	}
 	uses["decodeErrorValue"] = uses["decodeErrorValue"] || len(operation.ErrorCases) > 0

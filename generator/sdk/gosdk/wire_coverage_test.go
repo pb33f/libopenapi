@@ -5,6 +5,7 @@ package gosdk
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,11 +55,7 @@ var horizontalSpace = regexp.MustCompile(`[ \t]+`)
 func requireNoDiagnostics(t *testing.T, result *sdk.Result, allowed ...string) {
 	t.Helper()
 	for _, diagnostic := range result.Diagnostics {
-		accepted := false
-		for _, code := range allowed {
-			accepted = accepted || diagnostic.Code == code
-		}
-		if !accepted {
+		if !slices.Contains(allowed, diagnostic.Code) {
 			t.Errorf("unexpected diagnostic %s at %s: %s", diagnostic.Code, diagnostic.Path, diagnostic.Message)
 		}
 	}
@@ -545,6 +542,50 @@ func TestWireNamesAndSchemalessBodies(t *testing.T) {
 		_, err := newTestEmitter(contractWith(order...), "client", nil).prepareView()
 		if err == nil || !strings.Contains(err.Error(), "both map to Runs.StartStream") {
 			t.Fatalf("expected stream method collision, got %v", err)
+		}
+	}
+}
+
+// TestPointerCyclesStop covers a local pointer reference that leads back to
+// itself, in a request and a response body. Each schema walk follows a pointer
+// once, and the model generator renders the cycle as any.
+func TestPointerCyclesStop(t *testing.T) {
+	result := generateSpec(t, `openapi: 3.1.0
+info: {title: cycle, version: 1.0.0}
+paths:
+  /nodes:
+    put:
+      operationId: putNodes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Node/properties/children'}
+      responses:
+        '200':
+          description: nodes
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Node/properties/children'}
+components:
+  schemas:
+    Node:
+      type: object
+      properties:
+        children:
+          type: array
+          items: {$ref: '#/components/schemas/Node/properties/children'}
+`)
+	if resources := generatedFile(t, result.Files, "resources.gen.go"); !containsCode(resources, "Body PutNodesRequest") {
+		t.Fatalf("pointer body is not a model:\n%s", resources)
+	}
+	compileGeneratedFiles(t, result.Files)
+}
+
+func TestSingleTypeIgnoresNull(t *testing.T) {
+	for types, want := range map[string]string{"string": "string", "null,string": "string", "string,integer": "", "null": ""} {
+		if got := singleType(&highbase.Schema{Type: strings.Split(types, ",")}); got != want {
+			t.Errorf("singleType(%s) = %q, want %q", types, got, want)
 		}
 	}
 }

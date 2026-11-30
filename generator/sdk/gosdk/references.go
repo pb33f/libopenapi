@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	modelgen "github.com/pb33f/libopenapi/generator/golang"
+	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
 )
 
 // resolveModelTypes rewrites each model type in view to the Go type that the
@@ -51,8 +51,7 @@ func (e *emitter) resolveModelTypes(view *clientView, references map[string]stri
 			for index := range operation.ErrorCases {
 				operation.ErrorCases[index].Type = resolve(operation.ErrorCases[index].Type)
 			}
-			operation.ErrorDoc = errorDoc(operation.ErrorCases)
-			operation.Comment = methodComment(*operation, operation.Summary)
+			operation.Comment = methodComment(*operation)
 		}
 	}
 	for index := range view.Workflows {
@@ -93,8 +92,29 @@ func pointerReferenceSupported(ref string) error {
 	switch {
 	case !strings.HasPrefix(ref, "#/"):
 		return fmt.Errorf("external schema reference %q is not supported by SDK generation", ref)
-	case !strings.HasPrefix(ref, componentSchemaPrefix) || modelgen.TypeReference(ref):
+	case !pointerReference(ref):
 		return fmt.Errorf("schema reference %q is not a components/schemas reference", ref)
 	}
 	return nil
+}
+
+// pointerReference reports whether a reference that names no component points
+// into a component schema.
+func pointerReference(ref string) bool {
+	return strings.HasPrefix(ref, componentSchemaPrefix)
+}
+
+// followPointer reports whether a schema walk follows proxy. A walk follows
+// each local pointer reference once, because a pointer can lead back to
+// itself through a new proxy each time it is built.
+func followPointer(seen map[string]struct{}, proxy *highbase.SchemaProxy) bool {
+	if !proxy.IsReference() {
+		return true
+	}
+	ref := proxy.GetReference()
+	if _, followed := seen[ref]; followed {
+		return false
+	}
+	seen[ref] = struct{}{}
+	return true
 }
