@@ -35,6 +35,7 @@ type operationView struct {
 	ResourceType     string
 	MethodName       string
 	Comment          string
+	Summary          string
 	ParamsType       string
 	HTTPMethod       string
 	Path             string
@@ -53,6 +54,26 @@ type operationView struct {
 	ErrorSwitch      string
 	ErrorDoc         []string
 	Security         [][]securityRequirementView
+	// Kind is how the method reads a success response: responseJSON decodes
+	// it, responseBinary returns the body, and responseStream returns an
+	// EventStream over the body.
+	Kind string
+	// Accept is the Accept header the method sends, when it is not JSON.
+	Accept string
+	// SuccessCases decode each success status into its field of ResponseType
+	// when the success statuses have different types.
+	SuccessCases []successCaseView
+	// Declares is false for the second method of an operation, which shares
+	// the first method's parameter and body types.
+	Declares bool
+}
+
+// successCaseView decodes one success status into its field of a result type.
+type successCaseView struct {
+	Status string
+	Case   string
+	Field  string
+	Type   string
 }
 
 type securityRequirementView struct {
@@ -113,6 +134,25 @@ type bodyView struct {
 	Required    bool
 	ContentType string
 	Description string
+	// Encoding is how the client sends the body: bodyJSON, bodyBinary or
+	// bodyMultipart.
+	Encoding string
+	// Fields are the parts of a multipart body, in schema order.
+	Fields  []multipartFieldView
+	Comment string
+}
+
+// multipartFieldView is one property of a multipart/form-data body. Part is
+// how it is written: partText and partTexts use Encoder, partFile and
+// partFiles write File values, and partJSON writes JSON.
+type multipartFieldView struct {
+	Name     string
+	Field    string
+	Type     string
+	Required bool
+	Part     string
+	Encoder  string
+	Comment  string
 }
 
 // errorResponseView is one case of the switch that decodes typed error

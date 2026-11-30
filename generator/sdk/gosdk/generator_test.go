@@ -106,7 +106,7 @@ func TestGenerateRejectsUnsupportedSelectedWireBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Generate(&model.Model, Options{Prepare: sdk.PrepareOptions{Operations: []string{"upload"}}})
-	if err == nil || !strings.Contains(err.Error(), "unsupported media types multipart/form-data") {
+	if err == nil || !strings.Contains(err.Error(), "unsupported media types application/x-www-form-urlencoded") {
 		t.Fatalf("expected source operation failure, got %v", err)
 	}
 }
@@ -180,7 +180,10 @@ func TestGeneratedWorkflowAssignsPromotedAllOfFields(t *testing.T) {
 		Type: []string{"object"}, Required: []string{"name"}, Properties: schemaMap("name", schema("string", "")),
 	}))
 	components.Set("ExtendedRequest", highbase.CreateSchemaProxy(&highbase.Schema{
-		AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxyRef("#/components/schemas/BaseRequest")},
+		AllOf: []*highbase.SchemaProxy{
+			highbase.CreateSchemaProxyRef("#/components/schemas/BaseRequest"),
+			highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{"object"}, Properties: schemaMap("note", schema("string", ""))}),
+		},
 	}))
 	operation := operationWithSuccess("create")
 	operation.RequestBody = jsonBody(highbase.CreateSchemaProxyRef("#/components/schemas/ExtendedRequest"))
@@ -529,7 +532,7 @@ paths:
       operationId: upload
       requestBody:
         content:
-          multipart/form-data:
+          application/x-www-form-urlencoded:
             schema: {type: object}
       responses:
         "204": {description: done}
