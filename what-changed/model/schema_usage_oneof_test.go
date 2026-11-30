@@ -385,8 +385,7 @@ func TestRequiredOneOfBranchesInARequest(t *testing.T) {
 // result is false when the usage of the document is unknown.
 func TestSchemaUsageOneOfBranchesWithAReferenceThatIsAnAlias(t *testing.T) {
 	// The model does not resolve a $ref whose value is an alias, so it cannot tell what such a branch accepts, and
-	// the walk following such a $ref reaches what the model does not. A branch that is such a reference, and a union
-	// that leads to one, keep the union shared, as before. Such a reference elsewhere does not change a union.
+	// the walk following such a $ref elsewhere reaches what the model does not. Both keep the union shared, as before.
 	const widget = "{$ref: '#/components/schemas/Widget'}"
 	const others = "\n  /others: {get: {responses: {'200': {description: ok, content: {application/json: {schema: {$ref: *other}}}}}}}"
 	for _, tc := range []struct {
@@ -394,8 +393,7 @@ func TestSchemaUsageOneOfBranchesWithAReferenceThatIsAnAlias(t *testing.T) {
 		direction           schemaDirection
 	}{
 		{"branch that is such a reference", "{oneOf: [" + widget + ", {$ref: *text}]}", "", sharedSchema},
-		{"such a reference in an exclusive branch", "{oneOf: [{type: object, properties: {item: {$ref: *other}}}, {type: string}]}", "", sharedSchema},
-		{"such a reference elsewhere", "{oneOf: [" + widget + ", {type: string}]}", others, responseSchema},
+		{"such a reference elsewhere", "{oneOf: [" + widget + ", {type: string}]}", others, sharedSchema},
 		{"no such reference", "{oneOf: [" + widget + ", {type: string}]}", "", responseSchema},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -408,7 +406,7 @@ components:
   schemas:
     Widget: {type: object}
     Text: {type: string}
-    Other: {type: object, properties: {w: {$ref: '#/components/schemas/Widget'}}}`), &root))
+    Other: {type: object}`), &root))
 			idx := index.NewSpecIndexWithConfig(&root, index.CreateClosedAPIIndexConfig())
 			usage := buildSchemaUsage(idx)
 			require.NotNil(t, usage)
@@ -603,5 +601,57 @@ func TestRequiredOneOfBranchesAwayFromKeywordsTheModelDrops(t *testing.T) {
 				t.Fatal("missing required change")
 			})
 		}
+	}
+}
+
+// The model fails to resolve a $ref whose value is an alias, and then leaves out parts of the operation that has it,
+// such as its responses. A union there may never be read, so the unions stay shared, as before.
+func TestRequiredOneOfBranchesNextToAReferenceThatIsAnAlias(t *testing.T) {
+	const union = "{oneOf: [{type: object, properties: {item: {$ref: '#/components/schemas/Widget'}}}, {type: string}]}"
+	for _, tc := range []struct {
+		name, paths string
+		breaking    bool
+	}{
+		{"same operation", `
+  /w:
+    post:
+      requestBody: {content: {application/json: {schema: {$ref: *rv}}}}
+      responses: {'200': {description: ok, content: {application/json: {schema: ` + union + `}}}}`, true},
+		{"other path item", `
+  /w:
+    post:
+      responses: {'200': {description: ok, content: {application/json: {schema: ` + union + `}}}}
+  /other:
+    post:
+      requestBody: {content: {application/json: {schema: {$ref: *rv}}}}
+      responses: {'204': {description: ok}}`, true},
+		{"no such reference", `
+  /w:
+    post:
+      responses: {'200': {description: ok, content: {application/json: {schema: ` + union + `}}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := func(required string) string {
+				return "openapi: 3.1.0\ninfo: {title: Direction, version: 1.0.0}\nx-rv: &rv '#/components/schemas/Other'\npaths:" + tc.paths +
+					"\ncomponents:\n  schemas:\n    Other: {type: object}\n" + usageWidget(required)
+			}
+			// The model reports the reference it cannot resolve, and still returns the document.
+			compile := func(spec string) *v3.Document {
+				info, err := datamodel.ExtractSpecInfo([]byte(spec))
+				require.NoError(t, err)
+				doc, _ := v3.CreateDocumentFromConfig(info, datamodel.NewDocumentConfiguration())
+				require.NotNil(t, doc)
+				return doc
+			}
+			changes := CompareDocuments(compile(build("name")), compile(build("name, id")))
+			require.NotNil(t, changes)
+			for _, ch := range changes.GetAllChanges() {
+				if ch.Property == v3.RequiredLabel {
+					assert.Equal(t, tc.breaking, ch.Breaking)
+					return
+				}
+			}
+			t.Fatal("missing required change")
+		})
 	}
 }
