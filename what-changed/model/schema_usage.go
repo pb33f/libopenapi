@@ -120,6 +120,10 @@ type usageWalker struct {
 	throughDropped, madeExclusive bool
 	// sharedUnions shares the branches of every oneOf, as before.
 	sharedUnions bool
+	// inPlaceRefs and droppedRefs hold the directions in which a schema with a $ref was walked where the model reads the
+	// keywords next to it, and where it drops them. The first does not cover the second, so a schema reached both ways is
+	// walked again as dropped, whichever way comes first.
+	inPlaceRefs, droppedRefs map[*yaml.Node]schemaDirection
 }
 
 func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
@@ -234,31 +238,54 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	if object == schemaObject && w.dropped > 0 {
 		w.throughDropped = true
 	}
+	// The schema model drops the keywords next to a $ref without TransformSiblingRefs, when it reaches the schema through
+	// a $ref, and for an alias in a list. Next to the $ref of anything other than a schema, such as a response or a path
+	// item, it always drops them. The walk still follows them, as before, and records that it did. In OpenAPI 3.0 the
+	// model still reads them where the schema is written, so treating them as dropped there only shares more unions.
+	droppedContext := object != schemaObject || !w.siblings || referenced || aliased
 	visited := w.visited[object]
 	if prior, seen := visited[node]; seen && prior&dir == dir {
-		return
+		// A walk that read the keywords next to a $ref does not cover one that drops them.
+		if !droppedContext || w.inPlaceRefs[node]&dir != dir || w.droppedRefs[node]&dir == dir {
+			return
+		}
 	}
 	visited[node] |= dir
 	sameInstance := dir
+	hasRef := false
 	if object == schemaObject {
 		if utils.ResolveMergeNodes(node) != node {
 			// The index may return a distinct expanded mapping for each reference to this schema.
 			w.unknown = true
 			return
 		}
-		// A field declared by a subschema can bypass its parent's unevaluatedProperties rule.
 		for key, value := range usageFields(node) {
-			if key == v3.UnevaluatedPropertiesLabel && !(utils.IsNodeBoolValue(value) && utils.NodeAlias(value).Value == "true") {
-				sameInstance = sharedSchema
-				break
+			switch key {
+			// A field declared by a subschema can bypass its parent's unevaluatedProperties rule.
+			case v3.UnevaluatedPropertiesLabel:
+				if !(utils.IsNodeBoolValue(value) && utils.NodeAlias(value).Value == "true") {
+					sameInstance = sharedSchema
+				}
+			case v3.RefLabel:
+				hasRef = true
 			}
 		}
+	} else {
+		hasRef = usageField(node, v3.RefLabel) != nil
 	}
-	// The schema model drops the keywords next to a $ref without TransformSiblingRefs, when it reaches the schema through
-	// a $ref, and for an alias in a list. Next to the $ref of anything other than a schema, such as a response or a path
-	// item, it always drops them. The walk still follows them, as before, and records that it did. In OpenAPI 3.0 the
-	// model still reads them where the schema is written, so treating them as dropped there only shares more unions.
-	dropped := (object != schemaObject || !w.siblings || referenced || aliased) && usageField(node, v3.RefLabel) != nil
+	// A $ref without other keywords has nothing to drop.
+	hasRef = hasRef && len(node.Content) > 2
+	dropped := droppedContext && hasRef
+	if hasRef {
+		refs := &w.inPlaceRefs
+		if dropped {
+			refs = &w.droppedRefs
+		}
+		if *refs == nil {
+			*refs = make(map[*yaml.Node]schemaDirection)
+		}
+		(*refs)[node] |= dir
+	}
 	for key, value := range usageFields(node) {
 		if key == v3.RefLabel {
 			ref := utils.NodeAlias(value).Value

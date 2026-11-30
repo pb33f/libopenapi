@@ -496,3 +496,64 @@ func BenchmarkBuildSchemaUsageOneOfProperties(b *testing.B) {
 		buildSchemaUsage(idx)
 	}
 }
+
+// A schema can be reached where the model reads the keywords next to its $ref and through a reference where it drops
+// them. The result must not depend on which path comes first.
+func TestRequiredOneOfBranchesReachedInPlaceAndThroughAReference(t *testing.T) {
+	const union = "{oneOf: [{type: object, properties: {item: {$ref: '#/components/schemas/Widget'}}}, {type: string}]}"
+	const inlinePath = `
+  /inline:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: &inline {$ref: '#/components/schemas/Other', properties: {w: ` + union + `}}`
+	for _, tc := range []struct{ name, pointer string }{
+		{"reference", "{$ref: '#/paths/~1inline/get/responses/200/content/application~1json/schema'}"},
+		{"alias", "*inline"},
+	} {
+		pointerPath := `
+  /pointer:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: ` + tc.pointer
+		for _, inlineFirst := range []bool{true, false} {
+			// An alias comes after its anchor.
+			if tc.pointer == "*inline" && !inlineFirst {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s, in place first %v", tc.name, inlineFirst), func(t *testing.T) {
+				paths := pointerPath + inlinePath
+				if inlineFirst {
+					paths = inlinePath + pointerPath
+				}
+				build := func(required string) *v3.Document {
+					spec := "openapi: 3.1.0\ninfo: {title: Direction, version: 1.0.0}\npaths:" + paths +
+						"\ncomponents:\n  schemas:\n    Other: {type: object}\n" + usageWidget(required)
+					info, err := datamodel.ExtractSpecInfo([]byte(spec))
+					require.NoError(t, err)
+					config := datamodel.NewDocumentConfiguration()
+					config.TransformSiblingRefs = true
+					doc, err := v3.CreateDocumentFromConfig(info, config)
+					require.NoError(t, err)
+					return doc
+				}
+				changes := CompareDocuments(build("name"), build("name, id"))
+				require.NotNil(t, changes)
+				for _, ch := range changes.GetAllChanges() {
+					if ch.Property == v3.RequiredLabel {
+						assert.True(t, ch.Breaking)
+						return
+					}
+				}
+				t.Fatal("missing required change")
+			})
+		}
+	}
+}
