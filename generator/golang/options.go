@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
+	"github.com/pb33f/libopenapi/orderedmap"
 )
 
 // Option configures a Generator.
@@ -295,6 +296,21 @@ func WithInlineRoots(keys ...string) Option {
 		for _, key := range keys {
 			g.inlineRoots[key] = struct{}{}
 		}
+	}
+}
+
+// WithNamingSchemas sets schemas, such as every component of a document, that
+// claim their nested type names before RenderSchemas builds the schemas it
+// renders. The generator builds them in order. A naming schema that is also
+// rendered keeps the names it claimed here. A naming schema that is not
+// rendered writes nothing and reports nothing. An emitter that renders a
+// subset of a document passes all of its components, so that the name of a
+// nested type, and the numeric suffix of a collision, do not change when the
+// subset changes. A rendered schema must use the same schema proxy as its
+// naming schema.
+func WithNamingSchemas(schemas *orderedmap.Map[string, *highbase.SchemaProxy]) Option {
+	return func(g *Generator) {
+		g.namingSchemas = schemas
 	}
 }
 

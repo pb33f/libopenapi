@@ -93,11 +93,13 @@ func GenerateContract(contract *sdk.Contract, options Options) (*sdk.Result, err
 		modelgen.WithDecodeOnlyRoots(sdkEmitter.decodeOnlyRoots()...),
 		modelgen.WithFallbackDescriptions(sdkEmitter.descriptions),
 		modelgen.WithReservedTypeNames(sdkEmitter.reserved...),
+		modelgen.WithNamingSchemas(sdkEmitter.componentSchemas),
 	)
 	models, err := modelgen.NewGenerator(modelOptions...).RenderSchemas(sdkEmitter.schemas)
 	if err != nil {
 		return nil, fmt.Errorf("gosdk: generate models: %w", err)
 	}
+	sdkEmitter.resolveModelTypes(view, models.References)
 	if err := resolveWorkflowFieldTypes(models.Types, view.Workflows); err != nil {
 		return nil, err
 	}
@@ -210,14 +212,16 @@ func (e *emitter) findReachableComponents() {
 		visited[proxy] = struct{}{}
 		if proxy.IsReference() {
 			name, component := componentSchemaRefName(proxy.GetReference())
-			if !component {
+			if component {
+				e.reachableComponents[name] = struct{}{}
+				if target, ok := e.componentSchemas.Get(name); ok {
+					walk(target)
+				}
 				return
 			}
-			e.reachableComponents[name] = struct{}{}
-			if target, ok := e.componentSchemas.Get(name); ok {
-				walk(target)
+			if pointerReferenceSupported(proxy.GetReference()) != nil {
+				return
 			}
-			return
 		}
 		schema := proxy.Schema()
 		if schema == nil {
@@ -253,8 +257,10 @@ func (e *emitter) findReachableComponents() {
 	}
 }
 
+const componentSchemaPrefix = "#/components/schemas/"
+
 func componentSchemaRefName(ref string) (string, bool) {
-	const prefix = "#/components/schemas/"
+	const prefix = componentSchemaPrefix
 	if !strings.HasPrefix(ref, prefix) || len(ref) == len(prefix) || strings.Contains(ref[len(prefix):], "/") {
 		return "", false
 	}
@@ -323,20 +329,31 @@ func (e *emitter) prepareView() (*clientView, error) {
 			return nil, fmt.Errorf("gosdk: operations %q and %q both map to %s.%s", prior, operation.ID, resourceName, methodName)
 		}
 		resourceMethods[resourceName][methodName] = operation.ID
-		operationView, err := e.prepareOperation(operation, view.Resources[resourceIndex], methodName)
+		primary, stream, err := e.prepareOperation(operation, view.Resources[resourceIndex], methodName)
 		if err != nil {
 			return nil, err
 		}
-		if operationView.HasQueryParams {
-			view.HasQueryParams = true
+		prepared := []operationView{primary}
+		if stream != nil {
+			if prior, exists := resourceMethods[resourceName][stream.MethodName]; exists {
+				return nil, fmt.Errorf("gosdk: operations %q and %q both map to %s.%s", prior, operation.ID, resourceName, stream.MethodName)
+			}
+			resourceMethods[resourceName][stream.MethodName] = operation.ID
+			prepared = append(prepared, *stream)
 		}
-		recordUses(view.Uses, operationView)
-		view.Resources[resourceIndex].Operations = append(view.Resources[resourceIndex].Operations, operationView)
+		for _, method := range prepared {
+			view.HasQueryParams = view.HasQueryParams || method.HasQueryParams
+			recordUses(view.Uses, method)
+			view.Resources[resourceIndex].Operations = append(view.Resources[resourceIndex].Operations, method)
+		}
 	}
 	operationViews := make(map[string]*operationView, len(e.contract.Operations))
 	for resourceIndex := range view.Resources {
 		for operationIndex := range view.Resources[resourceIndex].Operations {
 			operation := &view.Resources[resourceIndex].Operations[operationIndex]
+			if !operation.Declares {
+				continue
+			}
 			operationViews[operation.ID] = operation
 		}
 	}
@@ -363,13 +380,14 @@ func typeBase(operation *sdk.Operation, resourceName, methodName string) string 
 	return modelgen.PublicName(operation.ID)
 }
 
-func (e *emitter) prepareOperation(operation *sdk.Operation, resource resourceView, methodName string) (operationView, error) {
+func (e *emitter) prepareOperation(operation *sdk.Operation, resource resourceView, methodName string) (operationView, *operationView, error) {
 	base := typeBase(operation, resource.Name, methodName)
 	method := "[" + resource.TypeName + "." + methodName + "]"
 	view := operationView{
 		ID: operation.ID, ResourceName: resource.Name, ResourceType: resource.TypeName, MethodName: methodName,
 		ParamsType: e.claim(base + "Params"),
 		HTTPMethod: operation.Method, Path: operation.Path,
+		Declares: true,
 	}
 	var sources []string
 	for _, parameter := range operation.Parameters {
@@ -377,33 +395,33 @@ func (e *emitter) prepareOperation(operation *sdk.Operation, resource resourceVi
 			continue
 		}
 		if parameter.Schema == nil {
-			return view, fmt.Errorf("gosdk: operation %q parameter %q has no schema", operation.ID, parameter.Name)
+			return view, nil, fmt.Errorf("gosdk: operation %q parameter %q has no schema", operation.ID, parameter.Name)
 		}
 		if !parameterSchemaSupported(parameter.Schema) {
-			return view, fmt.Errorf("gosdk: operation %q parameter %q uses unsupported object or tuple serialization", operation.ID, parameter.Name)
+			return view, nil, fmt.Errorf("gosdk: operation %q parameter %q uses unsupported object or tuple serialization", operation.ID, parameter.Name)
 		}
 		if parameter.In == "cookie" {
-			return view, fmt.Errorf("gosdk: operation %q parameter %q uses unsupported cookie serialization", operation.ID, parameter.Name)
+			return view, nil, fmt.Errorf("gosdk: operation %q parameter %q uses unsupported cookie serialization", operation.ID, parameter.Name)
 		}
 		if parameter.In != "path" && parameter.In != "query" && parameter.In != "header" {
-			return view, fmt.Errorf("gosdk: operation %q parameter %q has unsupported location %q", operation.ID, parameter.Name, parameter.In)
+			return view, nil, fmt.Errorf("gosdk: operation %q parameter %q has unsupported location %q", operation.ID, parameter.Name, parameter.In)
 		}
 		if parameter.AllowReserved {
-			return view, fmt.Errorf("gosdk: operation %q parameter %q uses unsupported allowReserved serialization", operation.ID, parameter.Name)
+			return view, nil, fmt.Errorf("gosdk: operation %q parameter %q uses unsupported allowReserved serialization", operation.ID, parameter.Name)
 		}
 		if !supportedStyle(parameter.In, parameter.Style) {
-			return view, fmt.Errorf("gosdk: operation %q parameter %q uses unsupported %s style %q", operation.ID, parameter.Name, parameter.In, parameter.Style)
+			return view, nil, fmt.Errorf("gosdk: operation %q parameter %q uses unsupported %s style %q", operation.ID, parameter.Name, parameter.In, parameter.Style)
 		}
 		typeName, err := e.describedType(parameter.Schema, base+modelgen.PublicName(parameter.Name), "The "+parameter.Name+" parameter of "+method+".")
 		if err != nil {
-			return view, fmt.Errorf("gosdk: operation %q parameter %q: %w", operation.ID, parameter.Name, err)
+			return view, nil, fmt.Errorf("gosdk: operation %q parameter %q: %w", operation.ID, parameter.Name, err)
 		}
 		if !parameter.Required {
 			typeName = "*" + typeName
 		}
 		encoder, array, err := e.parameterEncoder(parameter.Schema)
 		if err != nil {
-			return view, fmt.Errorf("gosdk: operation %q parameter %q: %w", operation.ID, parameter.Name, err)
+			return view, nil, fmt.Errorf("gosdk: operation %q parameter %q: %w", operation.ID, parameter.Name, err)
 		}
 		view.Parameters = append(view.Parameters, parameterView{
 			Name: parameter.Name, Type: typeName, In: parameter.In,
@@ -417,22 +435,11 @@ func (e *emitter) prepareOperation(operation *sdk.Operation, resource resourceVi
 	var reserved []string
 	if operation.RequestBody != nil {
 		reserved = append(reserved, "Body")
-		mediaType, schema, err := requireJSONMedia(operation.RequestBody.Content)
+		body, err := e.prepareRequestBody(operation, base, method)
 		if err != nil {
-			return view, fmt.Errorf("gosdk: operation %q request body: %w", operation.ID, err)
+			return view, nil, fmt.Errorf("gosdk: operation %q request body: %w", operation.ID, err)
 		}
-		if schema == nil {
-			return view, fmt.Errorf("gosdk: operation %q request body has no schema", operation.ID)
-		}
-		typeName, err := e.describedType(schema, base+"Request", "The request body of "+method+".")
-		if err != nil {
-			return view, fmt.Errorf("gosdk: operation %q request body: %w", operation.ID, err)
-		}
-		fieldType := typeName
-		if !operation.RequestBody.Required {
-			fieldType = "*" + fieldType
-		}
-		view.Body = &bodyView{Type: typeName, FieldType: fieldType, Required: operation.RequestBody.Required, ContentType: mediaType, Description: operation.RequestBody.Description}
+		view.Body = body
 	}
 	for index, fieldName := range modelgen.FieldNames(sources, reserved...) {
 		view.Parameters[index].FieldName = fieldName
@@ -448,10 +455,7 @@ func (e *emitter) prepareOperation(operation *sdk.Operation, resource resourceVi
 		view.Fields[index].Spaced = index > 0 && view.Fields[index].Comment != ""
 	}
 	view.HasParameters = len(view.Fields) > 0
-	if err := e.prepareResponses(operation, base, method, &view); err != nil {
-		return view, err
-	}
-	view.Comment = methodComment(view, operation.Summary)
+	view.Summary = operation.Summary
 	for _, alternative := range operation.Security {
 		if alternative == nil {
 			view.Security = append(view.Security, nil)
@@ -465,7 +469,11 @@ func (e *emitter) prepareOperation(operation *sdk.Operation, resource resourceVi
 		}
 		view.Security = append(view.Security, prepared)
 	}
-	return view, nil
+	stream, err := e.prepareResponses(operation, base, method, &view)
+	if err != nil {
+		return view, nil, err
+	}
+	return view, stream, nil
 }
 
 func (e *emitter) prepareWorkflow(workflow *sdk.Workflow, operations map[string]*operationView) (workflowView, error) {
@@ -645,92 +653,6 @@ func generatedField(types map[string]*modelgen.GeneratedType, generatedType *mod
 	return modelgen.GeneratedField{}, false
 }
 
-// prepareResponses names and classifies an operation's responses. Every 2xx
-// response shares one success type. Each other response with a JSON body is
-// decoded into its own type, named for its status (PeopleMatchBadRequest);
-// a response with any other body keeps it raw in APIError.Body.
-func (e *emitter) prepareResponses(operation *sdk.Operation, base, method string, view *operationView) error {
-	var selectedType string
-	var decodedSuccesses []string
-	var errorCases []errorResponseView
-	for _, response := range operation.Responses {
-		if response == nil {
-			continue
-		}
-		status := normalizeStatus(response.Status)
-		isSuccess := statusIsSuccess(status)
-		var schema *highbase.SchemaProxy
-		var err error
-		if isSuccess {
-			_, schema, err = requireJSONMedia(response.Content)
-		} else {
-			_, schema, err = jsonMedia(response.Content)
-		}
-		if err != nil {
-			return fmt.Errorf("gosdk: operation %q response %s: %w", operation.ID, status, err)
-		}
-		typeName := ""
-		if schema != nil {
-			hint := base + "Response"
-			if !isSuccess {
-				hint = base + statusTypeName(status)
-			}
-			// Every model declared while typing a response body is only decoded.
-			declared := len(e.inlineRoots)
-			typeName, err = e.describedType(schema, hint, "The "+status+" response body of "+method+".")
-			if err != nil {
-				return fmt.Errorf("gosdk: operation %q response %s: %w", operation.ID, status, err)
-			}
-			e.responseRoots = append(e.responseRoots, e.inlineRoots[declared:]...)
-		}
-		if isSuccess {
-			view.SuccessStatuses = append(view.SuccessStatuses, status)
-			if typeName != "" {
-				decodedSuccesses = append(decodedSuccesses, status)
-				if selectedType != "" && selectedType != typeName {
-					return fmt.Errorf("gosdk: operation %q has incompatible success response types %s and %s", operation.ID, selectedType, typeName)
-				}
-				selectedType = typeName
-			}
-			continue
-		}
-		if _, err := statusCondition([]string{status}); err != nil {
-			return fmt.Errorf("gosdk: operation %q error response %s: %w", operation.ID, status, err)
-		}
-		// Untyped responses still override a typed range or default response.
-		errorCases = append(errorCases, errorResponseView{Statuses: []string{status}, Type: typeName})
-	}
-	if len(view.SuccessStatuses) == 0 {
-		return fmt.Errorf("gosdk: operation %q has no declared 2xx response", operation.ID)
-	}
-	var err error
-	view.ResponseType = "struct{}"
-	if selectedType != "" {
-		view.ResponseType = selectedType
-		view.DecodeCondition, err = decodeStatusCondition(decodedSuccesses, view.SuccessStatuses)
-		if err != nil {
-			return fmt.Errorf("gosdk: operation %q JSON success responses: %w", operation.ID, err)
-		}
-	}
-	view.SuccessCondition, err = statusCondition(view.SuccessStatuses)
-	if err != nil {
-		return fmt.Errorf("gosdk: operation %q success responses: %w", operation.ID, err)
-	}
-	view.DecodeAll = view.DecodeCondition == view.SuccessCondition
-	view.ErrorCases, view.ErrorSwitch = errorSwitch(errorCases)
-	for _, errorCase := range view.ErrorCases {
-		if errorCase.Type == "" {
-			continue
-		}
-		statuses := strings.Join(errorCase.Statuses, ", ")
-		if errorCase.Default {
-			statuses = "default"
-		}
-		view.ErrorDoc = append(view.ErrorDoc, "*"+errorCase.Type+" ("+statuses+")")
-	}
-	return nil
-}
-
 // errorSwitch orders typed error responses the way OpenAPI resolves them:
 // exact codes, then ranges, then default. Codes and ranges sharing a type
 // share a case, and cases list their statuses in ascending order. With no
@@ -794,6 +716,8 @@ func statusTypeName(status string) string {
 	switch status {
 	case "default":
 		return "Error"
+	case "2XX":
+		return "Success"
 	case "1XX":
 		return "Informational"
 	case "3XX":
@@ -822,14 +746,18 @@ func (e *emitter) schemaType(proxy *highbase.SchemaProxy, hint string) (string, 
 			}
 			return e.typeNames[name], nil
 		}
-		if strings.HasPrefix(ref, "#/") {
-			return "", fmt.Errorf("schema reference %q is not a components/schemas reference", ref)
+		if err := pointerReferenceSupported(ref); err != nil {
+			return "", err
 		}
-		return "", fmt.Errorf("external schema reference %q is not supported by SDK generation", ref)
+		// A local JSON Pointer into a schema is that schema at its point of use.
 	}
 	schema := proxy.Schema()
 	if schema == nil {
 		return "", errors.New("schema could not be resolved")
+	}
+	// A schema that only wraps a reference is that reference.
+	if reference, wrapped := modelgen.WrappedReference(schema); wrapped {
+		return e.schemaType(reference, hint)
 	}
 	types := make([]string, 0, len(schema.Type))
 	for _, schemaType := range schema.Type {
@@ -860,13 +788,10 @@ func (e *emitter) schemaType(proxy *highbase.SchemaProxy, hint string) (string, 
 			return e.addInlineSchema(hint, proxy), nil
 		}
 	}
-	name := e.addInlineSchema(hint, proxy)
-	if len(schema.OneOf) > 0 || len(schema.AnyOf) > 0 {
-		name += "Union"
-	}
-	// Anything else, including a schema that leaves its JSON undescribed, is
-	// a model too, so the model generator decides its Go shape.
-	return name, nil
+	// Anything else, including a union or a schema that leaves its JSON
+	// undescribed, is a model too, so the model generator decides its Go shape
+	// and the name that refers to it.
+	return e.addInlineSchema(hint, proxy), nil
 }
 
 // describedType returns the Go type for one of an operation's schemas. role
@@ -931,14 +856,14 @@ func (e *emitter) collectSchema(proxy *highbase.SchemaProxy) {
 			if err := e.ensureComponent(name); err != nil && e.collectErr == nil {
 				e.collectErr = fmt.Errorf("gosdk: %w", err)
 			}
-		} else if e.collectErr == nil {
-			if strings.HasPrefix(ref, "#/") {
-				e.collectErr = fmt.Errorf("gosdk: schema reference %q is not a components/schemas reference", ref)
-			} else {
-				e.collectErr = fmt.Errorf("gosdk: external schema reference %q is not supported by SDK generation", ref)
-			}
+			return
 		}
-		return
+		if err := pointerReferenceSupported(ref); err != nil {
+			if e.collectErr == nil {
+				e.collectErr = fmt.Errorf("gosdk: %w", err)
+			}
+			return
+		}
 	}
 	schema := proxy.Schema()
 	if schema == nil {
@@ -955,11 +880,14 @@ func forEachShapeChild(schema *highbase.Schema, visit func(*highbase.SchemaProxy
 	for _, child := range schema.AllOf {
 		visit(child)
 	}
-	for _, child := range schema.OneOf {
-		visit(child)
-	}
-	for _, child := range schema.AnyOf {
-		visit(child)
+	// Members that only constrain declared properties are validation.
+	if !modelgen.CompositionConstrainsOnly(schema) {
+		for _, child := range schema.OneOf {
+			visit(child)
+		}
+		for _, child := range schema.AnyOf {
+			visit(child)
+		}
 	}
 	if schema.Items != nil && schema.Items.IsA() {
 		visit(schema.Items.A)
@@ -992,21 +920,6 @@ func jsonMedia(content *orderedmap.Map[string, *highv3.MediaType]) (string, *hig
 		}
 	}
 	return "", nil, nil
-}
-
-// requireJSONMedia is jsonMedia for bodies the SDK must encode or decode:
-// content that declares only other media types is unsupported.
-func requireJSONMedia(content *orderedmap.Map[string, *highv3.MediaType]) (string, *highbase.SchemaProxy, error) {
-	mediaType, schema, err := jsonMedia(content)
-	if err != nil || mediaType != "" || content == nil || content.Len() == 0 {
-		return mediaType, schema, err
-	}
-	keys := make([]string, 0, content.Len())
-	for mediaType := range content.FromOldest() {
-		keys = append(keys, mediaType)
-	}
-	sort.Strings(keys)
-	return "", nil, fmt.Errorf("unsupported media types %s", strings.Join(keys, ", "))
 }
 
 func supportedStyle(location, style string) bool {
@@ -1210,6 +1123,14 @@ func methodComment(view operationView, summary string) string {
 	if summary := gocomment.Lines(summary); summary != nil {
 		lines = append(append(lines, ""), summary...)
 	}
+	switch {
+	case view.Kind == responseBinary:
+		lines = append(append(lines, ""), gocomment.Lines("Value is the response body as the server sends it. The caller must close it.")...)
+	case view.Kind == responseStream:
+		lines = append(append(lines, ""), gocomment.Lines("It asks for "+eventStreamMedia+" and Value reads its events. The caller must close it.")...)
+	case len(view.SuccessCases) > 0:
+		lines = append(append(lines, ""), gocomment.Lines("The success statuses have different types, so Value has a field for each.")...)
+	}
 	if len(view.ErrorDoc) > 0 {
 		values := view.ErrorDoc[0]
 		if count := len(view.ErrorDoc); count > 1 {
@@ -1246,6 +1167,22 @@ func recordUses(uses map[string]bool, operation operationView) {
 		}
 	}
 	uses["replacePathParameter"] = uses["replacePathParameter"] || operation.HasPathParams
-	uses["decodeResponse"] = uses["decodeResponse"] || operation.ResponseType != "struct{}"
+	switch operation.Kind {
+	case responseBinary:
+		uses["io"] = true
+	case responseStream:
+		uses["eventStream"] = true
+	default:
+		uses["decodeResponse"] = uses["decodeResponse"] || (operation.ResponseType != "struct{}" && len(operation.SuccessCases) == 0)
+		uses["decodeValue"] = uses["decodeValue"] || len(operation.SuccessCases) > 0
+	}
+	if body := operation.Body; body != nil && body.Encoding != bodyJSON {
+		uses["requestContent"] = true
+		uses["io"] = uses["io"] || body.Encoding == bodyBinary
+		uses["multipart"] = uses["multipart"] || body.Encoding == bodyMultipart
+		for _, field := range body.Fields {
+			uses[field.Encoder] = uses[field.Encoder] || field.Encoder != ""
+		}
+	}
 	uses["decodeErrorValue"] = uses["decodeErrorValue"] || len(operation.ErrorCases) > 0
 }

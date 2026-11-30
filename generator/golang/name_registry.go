@@ -3,6 +3,11 @@
 
 package golang
 
+import (
+	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
+	"github.com/pb33f/libopenapi/orderedmap"
+)
+
 const conflictNameDelimiter = "__"
 
 // NameRegistry allocates deterministic, collision-free Go names.
@@ -117,6 +122,36 @@ func (r *NameRegistry) next(candidate string) string {
 		next := candidate + r.separator + intString(suffix)
 		if _, exists := r.used[next]; !exists {
 			return next
+		}
+	}
+}
+
+// claimNamingSchemas builds the configured naming schemas in order, so they
+// claim their nested type names before the rendered schemas build theirs. A
+// naming schema that is not rendered first claims its own name, which its
+// nested names start with, and then drops the diagnostics it reported. A
+// rendered one keeps its built schema in the cache, so RenderSchemas renders
+// the same names and reports its diagnostics once.
+func (g *Generator) claimNamingSchemas(rendered *orderedmap.Map[string, *highbase.SchemaProxy]) {
+	if g.namingSchemas == nil {
+		return
+	}
+	for name := range g.namingSchemas.FromOldest() {
+		if _, ok := rendered.Get(name); !ok {
+			g.componentTypeNames[name], _ = g.typeNames.ResolveFirst(name, g.componentTypeName(name))
+		}
+	}
+	for name, proxy := range g.namingSchemas.FromOldest() {
+		if proxy == nil {
+			continue
+		}
+		recorded := len(g.diagnostics)
+		_, g.inlineRoot = g.inlineRoots[name]
+		// A schema that cannot be built claims nothing more. RenderSchemas
+		// reports the error when it renders that schema.
+		_, _ = g.irFromOpenAPI(name, proxy, name)
+		if _, ok := rendered.Get(name); !ok {
+			g.diagnostics = g.diagnostics[:recorded]
 		}
 	}
 }

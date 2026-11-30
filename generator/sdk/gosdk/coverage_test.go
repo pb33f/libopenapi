@@ -166,7 +166,7 @@ func TestPrepareOperationRejectsUnsupportedParametersAndBodies(t *testing.T) {
 	mediaWithoutSchema := orderedmap.New[string, *highv3.MediaType]()
 	mediaWithoutSchema.Set("application/json", &highv3.MediaType{})
 	unsupportedMedia := orderedmap.New[string, *highv3.MediaType]()
-	unsupportedMedia.Set("text/plain", &highv3.MediaType{Schema: stringSchema})
+	unsupportedMedia.Set("application/x-www-form-urlencoded", &highv3.MediaType{Schema: objectSchema})
 
 	tests := []struct {
 		name      string
@@ -191,7 +191,7 @@ func TestPrepareOperationRejectsUnsupportedParametersAndBodies(t *testing.T) {
 			}
 			operation.RequestBody = test.body
 			emitter := newTestEmitter(contractWith(operation), "client", nil)
-			_, err := emitter.prepareOperation(operation, things, "Probe")
+			_, _, err := emitter.prepareOperation(operation, things, "Probe")
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("expected error containing %q, got %v", test.want, err)
 			}
@@ -207,7 +207,7 @@ func TestPrepareOperationCoversOptionalAndSchemaFailureBranches(t *testing.T) {
 	}
 	operation.RequestBody = &sdk.RequestBody{Required: false, Content: jsonContent(schema("string", ""))}
 	emitter := newTestEmitter(contractWith(operation), "client", nil)
-	view, err := emitter.prepareOperation(operation, things, "Probe")
+	view, _, err := emitter.prepareOperation(operation, things, "Probe")
 	if err != nil || view.Parameters[0].Type != "*string" || view.Body.FieldType != "*string" {
 		t.Fatalf("unexpected optional types: %#v, %v", view, err)
 	}
@@ -221,7 +221,7 @@ func TestPrepareOperationCoversOptionalAndSchemaFailureBranches(t *testing.T) {
 		{Name: "id", In: "query", Style: "form", Schema: schema("string", "")},
 	}
 	duplicate.RequestBody = jsonBody(schema("string", ""))
-	view, err = newTestEmitter(contractWith(duplicate), "client", nil).prepareOperation(duplicate, things, "Duplicate")
+	view, _, err = newTestEmitter(contractWith(duplicate), "client", nil).prepareOperation(duplicate, things, "Duplicate")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestPrepareOperationCoversOptionalAndSchemaFailureBranches(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			operation := operationWithSuccess("broken")
 			test.set(operation)
-			_, err := newTestEmitter(contractWith(operation), "client", nil).prepareOperation(operation, things, "Broken")
+			_, _, err := newTestEmitter(contractWith(operation), "client", nil).prepareOperation(operation, things, "Broken")
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("expected error containing %q, got %v", test.want, err)
 			}
@@ -297,7 +297,7 @@ func TestPrepareOperationCoversScalarArrayAndInlineTypes(t *testing.T) {
 	if got, err := emitter.schemaType(object, "Payload"); err != nil || got != "Payload" {
 		t.Fatalf("object type = %q, %v", got, err)
 	}
-	if got, err := emitter.schemaType(union, "Choice"); err != nil || got != "ChoiceUnion" {
+	if got, err := emitter.schemaType(union, "Choice"); err != nil || got != "Choice" {
 		t.Fatalf("union type = %q, %v", got, err)
 	}
 }
@@ -312,17 +312,17 @@ func TestPrepareResponsesContracts(t *testing.T) {
 		want      string
 	}{
 		{name: "no success", responses: []*sdk.Response{{Status: "400"}}, want: "no declared 2xx"},
-		{name: "incompatible success bodies", responses: []*sdk.Response{
+		{name: "binary and JSON success bodies", responses: []*sdk.Response{
 			{Status: "200", Content: jsonContent(schema("string", ""))},
-			{Status: "201", Content: jsonContent(schema("integer", ""))},
-		}, want: "incompatible success response types"},
-		{name: "unsupported response media", responses: []*sdk.Response{{Status: "200", Content: media("text/plain", schema("string", ""))}}, want: "unsupported media types"},
+			{Status: "201", Content: media("image/png", schema("string", "binary"))},
+		}, want: "mixes binary success responses"},
+		{name: "invalid success status", responses: []*sdk.Response{{Status: "299X"}}, want: "unsupported response status"},
 		{name: "undefined error media", responses: []*sdk.Response{{Status: "200"}, {Status: "400", Content: undefinedMedia}}, want: "has no definition"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			operation := &sdk.Operation{ID: "read", Responses: test.responses}
-			err := emitter.prepareResponses(operation, "Read", "[ThingsResource.Read]", &operationView{})
+			_, err := emitter.prepareResponses(operation, "Read", "[ThingsResource.Read]", &operationView{})
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("expected error containing %q, got %v", test.want, err)
 			}
@@ -330,7 +330,7 @@ func TestPrepareResponsesContracts(t *testing.T) {
 	}
 
 	var view operationView
-	err := emitter.prepareResponses(&sdk.Operation{ID: "read", Responses: []*sdk.Response{
+	_, err := emitter.prepareResponses(&sdk.Operation{ID: "read", Responses: []*sdk.Response{
 		nil,
 		{Status: "200", Content: jsonContent(schema("string", ""))},
 		{Status: "401", Content: media("text/plain", schema("string", ""))},
@@ -342,7 +342,7 @@ func TestPrepareResponsesContracts(t *testing.T) {
 		t.Fatalf("unexpected prepared responses: %#v %v", view, err)
 	}
 	view = operationView{}
-	err = emitter.prepareResponses(&sdk.Operation{ID: "wildcard", Responses: []*sdk.Response{{Status: "2xx"}}}, "Wildcard", "[ThingsResource.Wildcard]", &view)
+	_, err = emitter.prepareResponses(&sdk.Operation{ID: "wildcard", Responses: []*sdk.Response{{Status: "2xx"}}}, "Wildcard", "[ThingsResource.Wildcard]", &view)
 	if err != nil || !reflect.DeepEqual(view.SuccessStatuses, []string{"2XX"}) || view.ResponseType != "struct{}" {
 		t.Fatalf("lowercase wildcard was not normalized: %#v, %v", view, err)
 	}
@@ -745,9 +745,6 @@ func TestHelpersCoverEdgeContracts(t *testing.T) {
 			t.Fatalf("supportedStyle(%q, %q) = %t", test.location, test.style, got)
 		}
 	}
-	if _, _, err := requireJSONMedia(nil); err != nil {
-		t.Fatalf("absent content is not unsupported media: %v", err)
-	}
 	registry := modelgen.NewNameRegistry("Value", "Thing", "ThingModel", "Thing__2")
 	if got := registry.Claim("", ""); got != "Value__2" {
 		t.Fatalf("empty preferred claim = %q", got)
@@ -803,13 +800,12 @@ func TestPrepareOperationRejectsInvalidResponseStatuses(t *testing.T) {
 		want      string
 	}{
 		{name: "success", responses: []*sdk.Response{{Status: "2a0"}}, want: "success responses"},
-		{name: "JSON success", responses: []*sdk.Response{{Status: "2a0", Content: jsonContent(schema("string", ""))}}, want: "JSON success responses"},
 		{name: "error", responses: []*sdk.Response{{Status: "204"}, {Status: "oops"}}, want: "error response"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			operation := operationWithSuccess("read")
 			operation.Responses = test.responses
-			_, err := newTestEmitter(contractWith(operation), "client", nil).prepareOperation(operation, things, "Read")
+			_, _, err := newTestEmitter(contractWith(operation), "client", nil).prepareOperation(operation, things, "Read")
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("expected %q error, got %v", test.want, err)
 			}

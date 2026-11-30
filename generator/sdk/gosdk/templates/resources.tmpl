@@ -5,6 +5,9 @@ package {{.PackageName}}
 import (
 	"context"
 	"errors"
+{{- if .Uses.io}}
+	"io"
+{{- end}}
 {{- if .HasQueryParams}}
 	"net/url"
 {{- end}}
@@ -16,7 +19,7 @@ type {{.TypeName}} struct {
 	client *Client
 }
 {{range .Operations}}
-{{- if .HasParameters}}
+{{- if and .Declares .HasParameters}}
 // {{.ParamsType}} holds the parameters for [{{.ResourceType}}.{{.MethodName}}].
 type {{.ParamsType}} struct {
 {{- range .Fields}}
@@ -25,6 +28,66 @@ type {{.ParamsType}} struct {
 {{- end}}
 }
 {{end}}
+{{- if .Declares}}
+{{- with .Body}}
+{{- if eq .Encoding "multipart"}}
+{{.Comment}}type {{.Type}} struct {
+{{- range .Fields}}
+{{.Comment}}	{{.Field}} {{.Type}}
+{{- end}}
+}
+
+func (body *{{.Type}}) multipart() (requestContent, error) {
+	form := newMultipartForm()
+{{- range .Fields}}
+{{- if eq .Part "file"}}
+{{- if .Required}}
+	form.file({{quote .Name}}, body.{{.Field}})
+{{- else}}
+	if body.{{.Field}} != nil {
+		form.file({{quote .Name}}, *body.{{.Field}})
+	}
+{{- end}}
+{{- else if eq .Part "files"}}
+	for _, file := range body.{{.Field}} {
+		form.file({{quote .Name}}, file)
+	}
+{{- else if eq .Part "texts"}}
+	for _, value := range body.{{.Field}} {
+		form.field({{quote .Name}}, {{.Encoder}}(value))
+	}
+{{- else if eq .Part "text"}}
+{{- if .Required}}
+	form.field({{quote .Name}}, {{.Encoder}}(body.{{.Field}}))
+{{- else}}
+	if body.{{.Field}} != nil {
+		form.field({{quote .Name}}, {{.Encoder}}(*body.{{.Field}}))
+	}
+{{- end}}
+{{- else}}
+{{- if .Required}}
+	form.json({{quote .Name}}, body.{{.Field}})
+{{- else}}
+	if body.{{.Field}} != nil {
+		form.json({{quote .Name}}, body.{{.Field}})
+	}
+{{- end}}
+{{- end}}
+{{- end}}
+	return form.content()
+}
+{{end}}
+{{- end}}
+{{- if .SuccessCases}}
+// {{.ResponseType}} is the success response body of [{{.ResourceType}}.{{.MethodName}}]. Only the field for the received status is set.
+type {{.ResponseType}} struct {
+{{- range .SuccessCases}}
+	// {{.Field}} is the {{.Status}} response body.
+	{{.Field}} *{{.Type}}
+{{- end}}
+}
+{{end}}
+{{- end}}
 {{- if .Security}}
 var security{{$resource.Name}}{{.MethodName}} = [][]securityRequirement{
 {{- range .Security}}
@@ -67,17 +130,42 @@ var security{{$resource.Name}}{{.MethodName}} = [][]securityRequirement{
 {{- end}}
 {{- end}}
 {{- with .Body}}
-{{- if not .Required}}
+{{- if eq .Encoding "binary"}}
+	var body any
+	if input.Body != nil {
+		body = requestContent{reader: input.Body}
+	}
+{{- else if eq .Encoding "multipart"}}
+	var body any
+{{- if .Required}}
+	content, err := input.Body.multipart()
+	if err != nil {
+		return nil, err
+	}
+	body = content
+{{- else}}
+	if input.Body != nil {
+		content, err := input.Body.multipart()
+		if err != nil {
+			return nil, err
+		}
+		body = content
+	}
+{{- end}}
+{{- else if not .Required}}
 	var body any
 	if input.Body != nil {
 		body = input.Body
 	}
 {{- end}}
 {{- end}}
-	request, err := resource.client.newRequest(ctx, {{quote .HTTPMethod}}, {{if .HasPathParams}}path{{else}}{{quote .Path}}{{end}}, {{if .HasQueryParams}}query{{else}}nil{{end}}, {{with .Body}}{{if .Required}}input.Body{{else}}body{{end}}, {{quote .ContentType}}{{else}}nil, ""{{end}})
+	request, err := resource.client.newRequest(ctx, {{quote .HTTPMethod}}, {{if .HasPathParams}}path{{else}}{{quote .Path}}{{end}}, {{if .HasQueryParams}}query{{else}}nil{{end}}, {{with .Body}}{{if and (eq .Encoding "json") .Required}}input.Body{{else}}body{{end}}, {{quote .ContentType}}{{else}}nil, ""{{end}})
 	if err != nil {
 		return nil, err
 	}
+{{- if .Accept}}
+	request.Header.Set("Accept", {{quote .Accept}})
+{{- end}}
 	if err := applyRequestOptions(request, requestOptions); err != nil {
 		return nil, err
 	}
@@ -92,13 +180,27 @@ var security{{$resource.Name}}{{.MethodName}} = [][]securityRequirement{
 {{- end}}
 {{- end}}
 {{- end}}
+{{- if eq .Kind "json"}}
 	response, payload, err := resource.client.do(request, {{if .Security}}security{{$resource.Name}}{{.MethodName}}{{else}}nil{{end}})
 	if err != nil {
 		return nil, err
 	}
 	header := response.Header.Clone()
 	if {{.SuccessCondition}} {
-{{- if .DecodeAll}}
+{{- if .SuccessCases}}
+		result := &Response[{{.ResponseType}}]{StatusCode: response.StatusCode, Header: header}
+		switch {
+{{- range .SuccessCases}}
+		case {{.Case}}:
+			value, err := decodeValue[{{.Type}}](response.StatusCode, header, payload)
+			if err != nil {
+				return nil, err
+			}
+			result.Value.{{.Field}} = value
+{{- end}}
+		}
+		return result, nil
+{{- else if .DecodeAll}}
 		return decodeResponse[{{.ResponseType}}](response.StatusCode, header, payload)
 {{- else}}
 {{- if .DecodeCondition}}
@@ -109,6 +211,20 @@ var security{{$resource.Name}}{{.MethodName}} = [][]securityRequirement{
 		return &Response[{{.ResponseType}}]{StatusCode: response.StatusCode, Header: header}, nil
 {{- end}}
 	}
+{{- else}}
+	response, err := resource.client.send(request, {{if .Security}}security{{$resource.Name}}{{.MethodName}}{{else}}nil{{end}})
+	if err != nil {
+		return nil, err
+	}
+	header := response.Header.Clone()
+	if {{.SuccessCondition}} {
+		return &Response[{{.ResponseType}}]{StatusCode: response.StatusCode, Header: header, Value: {{if eq .Kind "stream"}}newEventStream(response.Body){{else}}response.Body{{end}}}, nil
+	}
+	payload, err := resource.client.read(response)
+	if err != nil {
+		return nil, err
+	}
+{{- end}}
 	apiError := &APIError{StatusCode: response.StatusCode, Header: header, Body: payload}
 {{- if .ErrorCases}}
 	switch {{.ErrorSwitch}} {

@@ -46,7 +46,10 @@ operationId. For `people-enrichment` named `People.Match`:
 
 - parameters: `PeopleMatchParams`;
 - request body: `PeopleMatchRequest`;
-- success body: `PeopleMatchResponse`;
+- success body: `PeopleMatchResponse`; when the success statuses have
+  different types, `PeopleMatchResult` has one field for each status (`OK`,
+  `Created`, `Accepted`, `Success` for `2XX`), and the client sets the field
+  for the status it receives;
 - error bodies: the HTTP status text, such as `PeopleMatchBadRequest` and
   `PeopleMatchTooManyRequests`; ranges are `ClientError`, `ServerError`,
   `Redirect`, and `Informational`; the default response is `PeopleMatchError`.
@@ -57,6 +60,20 @@ and are qualified by their parent otherwise. Inline schemas inside components
 are always qualified by their parent (`AccountStatus`). Names never contain
 underscores, and parameter fields that collide are told apart readably
 (`_id` is `UnderscoreID`). Enums declare a constant for each value.
+
+A property that only wraps a reference, such as `allOf: [$ref: Grant]` with a
+description or `anyOf: [$ref: Grant, {type: null}]`, is the referenced type
+(`Grant`, or `*Grant` when nullable). A local reference into a schema, such as
+`#/components/schemas/Installation/properties/state`, is that schema at its
+point of use. An object whose `oneOf` or `anyOf` members only require or
+narrow its own properties is the declared struct; the members are validation
+that the server enforces.
+
+Nested type names do not change when the selected operations change. Every
+component claims its nested names in document order, also components that
+the SDK does not write. When two schemas want one name, the one in the
+component declared first keeps it and the other takes a numeric suffix
+(`JobOriginKind2`), with a `typeNameCollision` diagnostic.
 
 Schema descriptions become Go doc comments: Markdown and inline HTML become
 plain text and paragraphs wrap. Types that the SDK names get a comment saying
@@ -87,15 +104,37 @@ response without following it. This also prevents 307 and 308 redirects from
 replaying request bodies to another origin. A caller-supplied HTTP client owns
 its redirect and TLS policy.
 
-The initial wire surface supports JSON request and response bodies, scalar and
-array path/query/header parameters using their standard styles, explicit 2xx
+The wire surface supports JSON request and response bodies, scalar and array
+path/query/header parameters using their standard styles, explicit 2xx
 statuses, declared errors, cancellation, and bounded response buffering. A
 declared error with a JSON body is decoded into `APIError.Value`; a declared
 error with any other body, such as `text/plain`, keeps it raw in
-`APIError.Body`. Cookie parameters, object/deep-object parameters,
-`allowReserved`, form and multipart bodies, non-JSON success bodies, binary
-downloads, and streaming produce generation errors until their dedicated
-runtime paths land.
+`APIError.Body`.
+
+Bodies that are not JSON:
+
+- A request body whose media is not JSON and whose schema is absent or a string
+  is `Body io.Reader`. The client sends it as it is, with the first declared
+  media type as `Content-Type`.
+- A `multipart/form-data` request body is a generated struct
+  (`PeopleMatchRequest`). A `format: binary` property is a `File` (`Name`,
+  `ContentType`, `Content io.Reader`), an array of them is `[]File`, a scalar
+  or an array of scalars is one text part for each value, and any other
+  property is a JSON part. The client buffers the form, so the request has a
+  length.
+- A success response whose media is not JSON returns `Response[io.ReadCloser]`.
+  The body is not buffered and has no size limit, and the caller must close
+  it. `Accept` lists the declared media types.
+- A `text/event-stream` success response returns `Response[*EventStream]`.
+  Call `Next` until it returns false, read each `Event` (`ID`, `Event`, `Data`,
+  `Retry`), then check `Err`, and close the stream. When an operation also has
+  JSON success responses, its method stays JSON and a second method,
+  `<Method>Stream`, sends `Accept: text/event-stream`. Each method returns an
+  `APIError` for a success status of the other method.
+
+Cookie parameters, object/deep-object parameters, `allowReserved`,
+`application/x-www-form-urlencoded` bodies, and binary success responses beside
+other success media produce generation errors.
 
 Optional nullable fields of models that requests encode use a double-pointer
 shape:
@@ -128,8 +167,8 @@ OpenAPI remains the HTTP and schema contract. Arazzo remains the finite workflow
 contract. Stable runtime code is emitted once per SDK from standard-library
 templates; templates receive prepared values and contain no schema traversal.
 
-The next Go increments are form/multipart, binary and streaming responses,
-explicit pagination mappings, and consumer observation adapters. TypeScript
+The next Go increments are URL-encoded forms, explicit pagination mappings, and
+consumer observation adapters. TypeScript
 models are available from `generator/typescript`; a TypeScript SDK should reuse
 the prepared contract and behavior fixtures after the Go surface is proven.
 External SDK repositories and publication remain consumer concerns.

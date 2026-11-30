@@ -32,6 +32,9 @@ func (g *Generator) renderFile(irs []*SchemaIR) (*GeneratedFile, error) {
 		_, g.decodeOnly = g.decodeOnlyNames[ir.Name]
 		fields := g.renderDecl(ir)
 		generatedType := &GeneratedType{Name: ir.Name, Kind: ir.Kind, Fields: fields}
+		if ir.Kind == KindRef && !g.referencesItself(ir) {
+			generatedType.Embedded = []string{g.aliasTarget(ir)}
+		}
 		for _, embedded := range ir.AllOf {
 			if embedded != nil && embedded.Kind == KindRef {
 				generatedType.Embedded = append(generatedType.Embedded, g.goType(embedded, true, false))
@@ -159,17 +162,47 @@ func (g *Generator) renderDecl(ir *SchemaIR) []GeneratedField {
 }
 
 func (g *Generator) renderReferenceAliasDecl(ir *SchemaIR) {
-	if ir == nil || !g.rememberDecl(ir.Name) {
+	// A root that only refers to the type of its own name declares nothing and
+	// must leave that name to the root that declares it.
+	if ir == nil || g.referencesItself(ir) || !g.rememberDecl(ir.Name) {
 		return
 	}
+	target := g.aliasTarget(ir)
+	if target == "" {
+		return
+	}
+	var b strings.Builder
+	writeIRComments(&b, ir)
+	b.WriteString("type " + ir.Name + " = " + target + "\n")
+	g.decls = append(g.decls, b.String())
+}
+
+// aliasTarget returns the Go type that a reference root aliases: the
+// referenced type, or its union wrapper when that type is a union.
+func (g *Generator) aliasTarget(ir *SchemaIR) string {
 	target := g.refTypeName(ir.Ref)
-	if target == "" || target == ir.Name {
-		return
-	}
 	if g.componentKinds[target] == KindUnion {
 		target += "Union"
 	}
-	g.decls = append(g.decls, "type "+ir.Name+" = "+target+"\n")
+	return target
+}
+
+// referencesItself reports whether a root is only a reference to a type of the
+// same name, as a nullable anyOf wrapper of a reference is. Such a root
+// declares nothing.
+func (g *Generator) referencesItself(ir *SchemaIR) bool {
+	return ir.Kind == KindRef && g.refTypeName(ir.Ref) == ir.Name
+}
+
+// referenceType returns the Go type that refers to a rendered root.
+func (g *Generator) referenceType(ir *SchemaIR) string {
+	switch {
+	case ir.Kind == KindUnion:
+		return ir.Name + "Union"
+	case g.referencesItself(ir):
+		return g.goType(ir, true, false)
+	}
+	return ir.Name
 }
 
 func (g *Generator) rememberDecl(name string) bool {
