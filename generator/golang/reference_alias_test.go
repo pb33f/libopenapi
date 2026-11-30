@@ -72,12 +72,11 @@ components:
 }
 
 // TestRenderSchemasReportsReferenceTypes covers the Go type an emitter uses to
-// refer to each rendered key. A root that only wraps a reference is an alias.
-// A root that collapses to the referenced type, as a nullable anyOf with
-// sibling properties does, declares nothing, so it must not take the
-// referenced name or hide that type's kind from the roots rendered after it.
+// refer to each rendered key. A root that only wraps a reference, or a
+// nullable anyOf of a reference with sibling properties, is an alias with its
+// own name. A union is referred to by its NameUnion wrapper.
 func TestRenderSchemasReportsReferenceTypes(t *testing.T) {
-	document, err := libopenapi.NewDocument([]byte(`openapi: 3.1.0
+	generated := renderSpec(t, `openapi: 3.1.0
 info: {title: references, version: 1.0.0}
 paths: {}
 components:
@@ -93,23 +92,11 @@ components:
     LaterChoice:
       anyOf: [{$ref: "#/components/schemas/Choice"}, {type: "null"}]
       properties: {note: {type: string}}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	model, err := document.BuildV3Model()
-	if err != nil {
-		t.Fatal(err)
-	}
-	generated, err := NewGenerator().RenderSchemas(model.Model.Components.Schemas)
-	if err != nil {
-		t.Fatal(err)
-	}
+`)
 	want := map[string]string{
-		"LaterChoice": "ChoiceUnion",
-		"Choice":      "ChoiceUnion",
+		"Choice": "ChoiceUnion",
 		// A key referred to by its own name has no entry.
-		"MaybeChoice": "", "MaybePet": "", "Pet": "", "Public": "",
+		"MaybeChoice": "", "MaybePet": "", "Pet": "", "Public": "", "LaterChoice": "",
 	}
 	for key, reference := range want {
 		if got, present := generated.References[key]; got != reference || present != (reference != "") {
@@ -117,12 +104,9 @@ components:
 		}
 	}
 	source := string(generated.Source)
-	for _, expected := range []string{"type Pet struct", "Choice *ChoiceUnion", "type MaybePet = Pet", "type MaybeChoice = ChoiceUnion"} {
+	for _, expected := range []string{"type Pet struct", "Choice *ChoiceUnion", "type MaybePet = Pet", "type MaybeChoice = ChoiceUnion", "type LaterChoice = ChoiceUnion"} {
 		if !strings.Contains(source, expected) {
 			t.Fatalf("source does not contain %q:\n%s", expected, source)
 		}
-	}
-	if strings.Contains(source, "LaterChoice") {
-		t.Fatalf("a root that collapses to its reference declared a type:\n%s", source)
 	}
 }

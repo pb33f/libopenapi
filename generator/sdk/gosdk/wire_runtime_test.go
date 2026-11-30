@@ -4,37 +4,10 @@
 package gosdk
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 
 	"github.com/pb33f/libopenapi/generator/sdk"
 )
-
-// runGeneratedTests writes a generated SDK and a test file into a module and
-// runs the test against the generated code.
-func runGeneratedTests(t *testing.T, files []sdk.File, testSource string) {
-	t.Helper()
-	directory := t.TempDir()
-	for _, file := range files {
-		if err := os.WriteFile(filepath.Join(directory, file.Path), file.Content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(directory, "go.mod"), []byte("module generated.example/wire\n\ngo 1.25.0\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(directory, "wire_test.go"), []byte(testSource), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	command := exec.Command("go", "test", "./...")
-	command.Dir = directory
-	command.Env = append(os.Environ(), "GOWORK=off")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("generated SDK test failed: %v\n%s", err, output)
-	}
-}
 
 const wireSpec = `openapi: 3.1.0
 info: {title: wire, version: 1.0.0}
@@ -179,7 +152,7 @@ components:
 func TestGeneratedWireRuntime(t *testing.T) {
 	result := generateSpec(t, wireSpec)
 	requireNoDiagnostics(t, result)
-	runGeneratedTests(t, result.Files, wireRuntimeTest)
+	compileGeneratedFiles(t, result.Files, sdk.File{Path: "wire_test.go", Content: []byte(wireRuntimeTest)})
 }
 
 const wireRuntimeTest = `package wire
@@ -423,6 +396,23 @@ func TestEventStreams(t *testing.T) {
 	broken := newEventStream(io.NopCloser(failingReader{errors.New("dropped")}))
 	if broken.Next() || broken.Err() == nil || broken.Next() {
 		t.Fatalf("a read error did not stop the stream")
+	}
+}
+func TestEventStreamLongLinesAndAllocations(t *testing.T) {
+	long := strings.Repeat("x", 10000)
+	stream := newEventStream(io.NopCloser(strings.NewReader("data: " + long + "\n\n")))
+	if !stream.Next() || stream.Event().Data != long {
+		t.Fatalf("a line longer than the read buffer was not read")
+	}
+	payload := strings.Repeat("event: tick\ndata: a\ndata: b\n\n", 1000)
+	allocations := testing.AllocsPerRun(10, func() {
+		events := newEventStream(io.NopCloser(strings.NewReader(payload)))
+		for events.Next() {
+		}
+	})
+	// Two strings for each event, Event and Data, plus the reader.
+	if allocations > 2*1000+10 {
+		t.Fatalf("allocations for 1000 events = %v", allocations)
 	}
 }
 `

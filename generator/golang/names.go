@@ -49,7 +49,20 @@ func (g *Generator) publicName(name string) string {
 			return resolved
 		}
 	}
-	return toPublicName(name)
+	if !g.cachePublicNames {
+		return toPublicName(name)
+	}
+	if g.publicNames == nil {
+		g.publicNames = make(map[string]string)
+	}
+	// Property and schema names repeat across a document, so a run converts
+	// each one once.
+	public, ok := g.publicNames[name]
+	if !ok {
+		public = toPublicName(name)
+		g.publicNames[name] = public
+	}
+	return public
 }
 
 func (g *Generator) fieldName(name string) string {

@@ -70,14 +70,19 @@ type Generator struct {
 	componentKinds     map[string]Kind
 	currentComponent   string
 	inlineRoot         bool
-	// property is set while a property schema is built, so the schema knows it
-	// renders as a struct field.
-	property bool
 	// inlinePointers builds a local JSON Pointer reference into a schema at its
 	// point of use. Go rendering sets it because Go cannot name a type inside
-	// another type. SchemaIRs leaves it unset and keeps such a reference, so an
-	// emitter that can name it, such as TypeScript, resolves it.
+	// another type. SchemaIRs leaves it unset and keeps the reference, and the
+	// TypeScript emitter renders it through the referenced component's IR.
 	inlinePointers bool
+	// publicNames caches toPublicName for one run. componentIRs turns the
+	// cache on, because a document repeats property names; the map is made on
+	// first use.
+	publicNames      map[string]string
+	cachePublicNames bool
+	// muteDiagnostics drops diagnostics while a schema that is not rendered
+	// claims its names.
+	muteDiagnostics bool
 	// pointerTargets holds the local JSON Pointer references being built, so a
 	// reference that leads back to itself stops.
 	pointerTargets  map[string]struct{}
@@ -209,6 +214,9 @@ func (g *Generator) run() *Generator {
 	r.currentComponent = ""
 	r.inlineRoot = false
 	r.pointerTargets = nil
+	r.publicNames = nil
+	r.cachePublicNames = false
+	r.muteDiagnostics = false
 	r.inlinePointers = false
 	r.decodeOnlyNames = nil
 	r.decodeOnly = false
@@ -334,6 +342,7 @@ func (g *Generator) SchemaIRs(schemas *orderedmap.Map[string, *highbase.SchemaPr
 }
 
 func (g *Generator) componentIRs(schemas *orderedmap.Map[string, *highbase.SchemaProxy]) ([]*SchemaIR, error) {
+	g.cachePublicNames = true
 	g.typeNames = g.newTypeRegistry()
 	g.componentTypeNames = g.resolveComponentTypeNames(schemas)
 	g.claimNamingSchemas(schemas)
@@ -507,6 +516,9 @@ func (g *Generator) rootProxy(ir *SchemaIR) *highbase.SchemaProxy {
 }
 
 func (g *Generator) addDiagnostic(code, path, message string) {
+	if g.muteDiagnostics {
+		return
+	}
 	g.diagnostics = append(g.diagnostics, Diagnostic{Code: code, Path: path, Message: message})
 }
 

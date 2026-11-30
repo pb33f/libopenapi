@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pb33f/libopenapi"
 	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
 	"github.com/pb33f/libopenapi/orderedmap"
 )
@@ -65,7 +64,7 @@ func TestReferenceWrapperMatchesOnlySingleReferences(t *testing.T) {
 // that annotate a reference. A nested wrapper is the referenced type with the
 // wrapper's annotations. A component wrapper is an alias with its own name.
 func TestReferenceWrapperRendersAsTheReferencedType(t *testing.T) {
-	document, err := libopenapi.NewDocument([]byte(`openapi: 3.0.3
+	schemas := componentsFromSpec(t, `openapi: 3.0.3
 info: {title: wrappers, version: 1.0.0}
 paths: {}
 components:
@@ -90,15 +89,7 @@ components:
     Person:
       type: object
       properties: {name: {type: string}}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	model, err := document.BuildV3Model()
-	if err != nil {
-		t.Fatal(err)
-	}
-	schemas := model.Model.Components.Schemas
+`)
 	generated, err := NewGenerator().RenderSchemas(schemas)
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +127,7 @@ components:
 // document order, so the subset does not change them. A component that is
 // not rendered writes nothing and reports nothing.
 func TestNamingSchemasClaimNestedNamesInDocumentOrder(t *testing.T) {
-	document, err := libopenapi.NewDocument([]byte(`openapi: 3.1.0
+	components := componentsFromSpec(t, `openapi: 3.1.0
 info: {title: naming, version: 1.0.0}
 paths: {}
 components:
@@ -149,15 +140,7 @@ components:
       type: object
       properties:
         kind: {type: string, enum: [manual, api, coach]}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	model, err := document.BuildV3Model()
-	if err != nil {
-		t.Fatal(err)
-	}
-	components := model.Model.Components.Schemas
+`)
 	jobOrigin, _ := components.Get("JobOrigin")
 	naming := orderedmap.New[string, *highbase.SchemaProxy]()
 	naming.Set("Missing", nil)

@@ -23,6 +23,8 @@ type nameSeed struct {
 	leaf       string
 	short      bool
 	candidates []string
+	// field reports that the schema renders as a struct field.
+	field bool
 }
 
 func (g *Generator) irFromOpenAPI(name string, proxy *highbase.SchemaProxy, path string) (*SchemaIR, error) {
@@ -122,8 +124,6 @@ func (g *Generator) idiomaticSeed(owner, leaf string, short bool) nameSeed {
 }
 
 func (g *Generator) irFromSchema(seed nameSeed, schema *highbase.Schema, path string) *SchemaIR {
-	property := g.property
-	g.property = false
 	g.collectShapeDiagnostics(path, schema)
 	if schema.DynamicRef != "" && schemaHasOnlyDynamicRefShape(schema) {
 		nullable := schema.Nullable != nil && *schema.Nullable
@@ -219,7 +219,7 @@ func (g *Generator) irFromSchema(seed nameSeed, schema *highbase.Schema, path st
 		// the Go value cannot hold null.
 		if shape.nullable {
 			ir.Nullable = true
-			if !property || !g.nullableAsPointer {
+			if !seed.field || !g.nullableAsPointer {
 				g.addDiagnostic(DiagnosticNullEnum, path, "enum contains null, but the generated Go value cannot hold null")
 			}
 		}
@@ -345,10 +345,9 @@ func (g *Generator) populateObjectMembers(ir *SchemaIR, schema *highbase.Schema,
 	ir.Properties = orderedProperties()
 	if schema.Properties != nil {
 		for propName, propSchema := range schema.Properties.FromOldest() {
-			g.property = true
-			child := g.childIR(g.childSeed(ir, propName, g.publicName(propName), true), propSchema, path+"."+propName)
-			g.property = false
-			ir.Properties.Set(propName, child)
+			seed := g.childSeed(ir, propName, g.publicName(propName), true)
+			seed.field = true
+			ir.Properties.Set(propName, g.childIR(seed, propSchema, path+"."+propName))
 		}
 	}
 	if schema.PatternProperties != nil && schema.PatternProperties.Len() > 0 {
@@ -446,7 +445,12 @@ func (g *Generator) populateUnion(ir *SchemaIR, schema *highbase.Schema, path st
 	}
 	nonNull := nonNullVariants(variants)
 	if len(nonNull) == 1 && len(nonNull) != len(variants) {
+		// A root keeps its own name as an alias of the reference.
+		name, root := ir.Name, !ir.seed.nested && nonNull[0].Kind == KindRef
 		*ir = *nonNull[0]
+		if root {
+			ir.Name = name
+		}
 		ir.Nullable = true
 		return
 	}

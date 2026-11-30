@@ -129,9 +129,9 @@ func (r *NameRegistry) next(candidate string) string {
 // claimNamingSchemas builds the configured naming schemas in order, so they
 // claim their nested type names before the rendered schemas build theirs. A
 // naming schema that is not rendered first claims its own name, which its
-// nested names start with, and then drops the diagnostics it reported. A
-// rendered one keeps its built schema in the cache, so RenderSchemas renders
-// the same names and reports its diagnostics once.
+// nested names start with, and reports no diagnostics. A rendered one keeps
+// its built schema in the cache, so RenderSchemas renders the same names and
+// reports its diagnostics once.
 func (g *Generator) claimNamingSchemas(rendered *orderedmap.Map[string, *highbase.SchemaProxy]) {
 	if g.namingSchemas == nil {
 		return
@@ -145,13 +145,12 @@ func (g *Generator) claimNamingSchemas(rendered *orderedmap.Map[string, *highbas
 		if proxy == nil {
 			continue
 		}
-		recorded := len(g.diagnostics)
+		_, shown := rendered.Get(name)
 		_, g.inlineRoot = g.inlineRoots[name]
+		g.muteDiagnostics = !shown
 		// A schema that cannot be built claims nothing more. RenderSchemas
 		// reports the error when it renders that schema.
 		_, _ = g.irFromOpenAPI(name, proxy, name)
-		if _, ok := rendered.Get(name); !ok {
-			g.diagnostics = g.diagnostics[:recorded]
-		}
 	}
+	g.muteDiagnostics = false
 }

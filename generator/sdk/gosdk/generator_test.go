@@ -206,10 +206,12 @@ properties: {name: {type: string}}`), SuccessStatuses: []string{"204"},
 	compileGeneratedFiles(t, result.Files)
 }
 
-func compileGeneratedFiles(t *testing.T, files []sdk.File) {
+// compileGeneratedFiles writes generated files, and any extra files such as
+// tests, into a module and runs go test there.
+func compileGeneratedFiles(t *testing.T, files []sdk.File, extra ...sdk.File) {
 	t.Helper()
 	directory := t.TempDir()
-	for _, file := range files {
+	for _, file := range append(append([]sdk.File(nil), files...), extra...) {
 		if err := os.WriteFile(filepath.Join(directory, file.Path), file.Content, 0o600); err != nil {
 			t.Fatal(err)
 		}

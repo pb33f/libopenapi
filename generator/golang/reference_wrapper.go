@@ -64,11 +64,7 @@ func singleReference(members []*highbase.SchemaProxy) (*highbase.SchemaProxy, bo
 }
 
 func isNullSchemaProxy(proxy *highbase.SchemaProxy) bool {
-	if proxy == nil || proxy.IsReference() {
-		return false
-	}
-	schema := proxy.Schema()
-	return schema != nil && len(schema.Type) == 1 && schema.Type[0] == "null"
+	return proxy != nil && !proxy.IsReference() && schemaOnlyAllowsNull(proxy.Schema())
 }
 
 // referenceWrapperIR builds a schema that only wraps reference. A nested

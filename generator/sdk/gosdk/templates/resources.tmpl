@@ -19,7 +19,8 @@ type {{.TypeName}} struct {
 	client *Client
 }
 {{range .Operations}}
-{{- if and .Declares .HasParameters}}
+{{- if .Declares}}
+{{- if .HasParameters}}
 // {{.ParamsType}} holds the parameters for [{{.ResourceType}}.{{.MethodName}}].
 type {{.ParamsType}} struct {
 {{- range .Fields}}
@@ -28,7 +29,6 @@ type {{.ParamsType}} struct {
 {{- end}}
 }
 {{end}}
-{{- if .Declares}}
 {{- with .Body}}
 {{- if eq .Encoding "multipart"}}
 {{.Comment}}type {{.Type}} struct {

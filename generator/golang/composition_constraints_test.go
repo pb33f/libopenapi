@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pb33f/libopenapi"
 	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
 	"github.com/pb33f/libopenapi/orderedmap"
 )
@@ -59,7 +58,7 @@ func TestCompositionConstrainsOnlyMatchesDeclaredPropertyGroups(t *testing.T) {
 // fields" pattern. The object renders as its declared struct, and its members
 // report only that their validation is not enforced.
 func TestConstrainedObjectRendersDeclaredStruct(t *testing.T) {
-	generated := renderTestComponents(t, `
+	generated := renderSpec(t, componentsSpec(`
     Change:
       type: object
       properties:
@@ -70,7 +69,7 @@ func TestConstrainedObjectRendersDeclaredStruct(t *testing.T) {
           properties: {settings: {minItems: 1}}
         - required: [deleteId]
           not: {required: [settings]}
-`)
+`))
 	source := string(generated.Source)
 	if !strings.Contains(source, "type Change struct") || strings.Contains(source, "ChangeUnion") {
 		t.Fatalf("constrained object was not rendered as its struct:\n%s", source)
@@ -103,28 +102,16 @@ func TestNullEnumReportsOnlyLossyShapes(t *testing.T) {
 		}
 		return found
 	}
-	if got := strings.Join(paths(renderTestComponents(t, components)), ","); got != "Account.sources.items,Tier" {
+	if got := strings.Join(paths(renderSpec(t, componentsSpec(components))), ","); got != "Account.sources.items,Tier" {
 		t.Fatalf("nullEnum paths with nullable pointers = %q", got)
 	}
-	got := strings.Join(paths(renderTestComponents(t, components, WithNullableAsPointer(false))), ",")
+	got := strings.Join(paths(renderSpec(t, componentsSpec(components), WithNullableAsPointer(false))), ",")
 	if got != "Account.source,Account.sources.items,Tier" {
 		t.Fatalf("nullEnum paths without nullable pointers = %q", got)
 	}
 }
 
-func renderTestComponents(t *testing.T, components string, options ...Option) *GeneratedFile {
-	t.Helper()
-	document, err := libopenapi.NewDocument([]byte("openapi: 3.1.0\ninfo: {title: test, version: 1.0.0}\npaths: {}\ncomponents:\n  schemas:" + components))
-	if err != nil {
-		t.Fatal(err)
-	}
-	model, err := document.BuildV3Model()
-	if err != nil {
-		t.Fatal(err)
-	}
-	generated, err := NewGenerator(options...).RenderSchemas(model.Model.Components.Schemas)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return generated
+// componentsSpec wraps component schemas in an OpenAPI 3.1 document.
+func componentsSpec(components string) string {
+	return "openapi: 3.1.0\ninfo: {title: test, version: 1.0.0}\npaths: {}\ncomponents:\n  schemas:" + components
 }
