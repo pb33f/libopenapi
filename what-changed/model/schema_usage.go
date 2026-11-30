@@ -170,13 +170,27 @@ func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
 }
 
 func usageFields(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
+	return mappingFields(node, true)
+}
+
+// keywordFields yields the keywords of a schema the way the schema model finds them, by the text of the key. An alias
+// used as a key is not the keyword it points to, unlike for usageFields.
+func keywordFields(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
+	return mappingFields(node, false)
+}
+
+func mappingFields(node *yaml.Node, resolveKeys bool) iter.Seq2[string, *yaml.Node] {
 	return func(yield func(string, *yaml.Node) bool) {
 		node = utils.ResolveMergeNodes(node)
 		if node == nil || node.Kind != yaml.MappingNode {
 			return
 		}
 		for i := 0; i+1 < len(node.Content); i += 2 {
-			if !yield(utils.NodeAlias(node.Content[i]).Value, node.Content[i+1]) {
+			key := node.Content[i]
+			if resolveKeys {
+				key = utils.NodeAlias(key)
+			}
+			if !yield(key.Value, node.Content[i+1]) {
 				return
 			}
 		}
@@ -397,7 +411,7 @@ func (w *usageWalker) instanceTypes(node *yaml.Node) (map[string]bool, bool) {
 		var declared *yaml.Node
 		ref := ""
 		nullable := false
-		for key, value := range usageFields(node) {
+		for key, value := range keywordFields(node) {
 			switch key {
 			case v3.TypeLabel:
 				declared = utils.NodeAlias(value)

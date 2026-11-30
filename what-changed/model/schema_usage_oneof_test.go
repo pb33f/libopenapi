@@ -125,6 +125,31 @@ func TestRequiredOneOfBranchesAfterRendering(t *testing.T) {
 	}
 }
 
+// The schema model finds a keyword by the text of its key, so an alias used as a key is not the keyword it points to.
+// The branches are then not exclusive, before and after rendering and reading the document back.
+func TestRequiredOneOfBranchWithAnAliasAsKeyword(t *testing.T) {
+	const widget = "{$ref: '#/components/schemas/Widget'}"
+	for _, tc := range []struct{ name, branch, extra string }{
+		{"type", "{$ref: '#/components/schemas/Other'}", "\n    Other: {*kind: string}"},
+		{"reference", "{*ref: '#/components/schemas/Text'}", "\n    Text: {type: string}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := strings.Replace(usageResponseOnly, widget, "{oneOf: [{type: array, items: "+widget+"}, "+tc.branch+"]}", 1)
+			build := func(required string) string {
+				spec := usageSpec(op, usageWidget(required)+tc.extra)
+				return strings.Replace(spec, "\npaths:", "\nx-label: &kind type\nx-ref: &ref $ref\npaths:", 1)
+			}
+			requireEntryBreaking(t, build("name"), build("name, id"), true)
+			render := func(spec string) string {
+				rendered, err := highv3.NewDocument(buildUsageDocument(t, spec)).Render()
+				require.NoError(t, err)
+				return string(rendered)
+			}
+			requireEntryBreaking(t, render(build("name")), render(build("name, id")), true)
+		})
+	}
+}
+
 func TestRequiredOneOfBranchesKeepTheirDirection(t *testing.T) {
 	const widget = "{$ref: '#/components/schemas/Widget'}"
 	union := "oneOf: [{type: array, items: " + widget + "}, {type: object, properties: {widgets: {type: array, items: " + widget + "}}}]"
