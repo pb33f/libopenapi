@@ -49,7 +49,7 @@ func (g *Generator) irFromOpenAPIName(seed nameSeed, proxy *highbase.SchemaProxy
 	}
 	if proxy.IsReference() {
 		ref := proxy.GetReference()
-		if g.inlinePointers && !TypeReference(ref) {
+		if g.goShapes && !TypeReference(ref) {
 			return g.pointerTargetIR(seed, proxy, ref, path)
 		}
 		typeName := g.refTypeName(ref)
@@ -191,7 +191,7 @@ func (g *Generator) irFromSchema(seed nameSeed, schema *highbase.Schema, path st
 		return ir
 	}
 
-	if CompositionConstrainsOnly(schema) {
+	if g.goShapes && CompositionConstrainsOnly(schema) {
 		g.addDiagnostic(DiagnosticValidationKeyword, path, "oneOf/anyOf only constrains the declared properties and is not enforced; the generated Go model is the declared object")
 		g.populateObject(ir, schema, path)
 		return ir

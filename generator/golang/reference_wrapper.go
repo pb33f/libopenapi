@@ -8,11 +8,11 @@ import highbase "github.com/pb33f/libopenapi/datamodel/high/base"
 // referenceWrapper returns the reference that schema only wraps: an allOf with
 // one $ref member, or a oneOf or anyOf whose members are one $ref and any
 // number of null schemas. The second result reports whether a null member
-// makes the wrapper nullable. Annotations and validation keywords beside the
-// wrapper do not change its Go shape, so they do not stop the match. OpenAPI
-// 3.0 documents use such a wrapper to annotate a reference.
+// makes the wrapper nullable. Annotations beside the wrapper do not stop the
+// match; required does, because it changes which fields the reference needs.
+// OpenAPI 3.0 documents use such a wrapper to annotate a reference.
 func referenceWrapper(schema *highbase.Schema) (*highbase.SchemaProxy, bool, bool) {
-	if len(nonNullTypes(schema.Type)) > 0 || len(schema.Enum) > 0 ||
+	if len(nonNullTypes(schema.Type)) > 0 || len(schema.Required) > 0 || len(schema.Enum) > 0 ||
 		schema.Const != nil || schema.Discriminator != nil || schema.Items != nil || len(schema.PrefixItems) > 0 ||
 		schema.AdditionalProperties != nil || (schema.Properties != nil && schema.Properties.Len() > 0) ||
 		(schema.PatternProperties != nil && schema.PatternProperties.Len() > 0) {
@@ -35,13 +35,13 @@ func referenceWrapper(schema *highbase.Schema) (*highbase.SchemaProxy, bool, boo
 // WrappedReference returns the reference that schema only wraps, as an allOf
 // with one $ref member or a oneOf or anyOf of one $ref and null members do.
 // The generator renders such a nested schema as the referenced type, so an
-// emitter can use that type directly.
-func WrappedReference(schema *highbase.Schema) (*highbase.SchemaProxy, bool) {
+// emitter can use that type directly. The second result reports whether a
+// null member makes the wrapper nullable.
+func WrappedReference(schema *highbase.Schema) (*highbase.SchemaProxy, bool, bool) {
 	if schema == nil {
-		return nil, false
+		return nil, false, false
 	}
-	reference, _, ok := referenceWrapper(schema)
-	return reference, ok
+	return referenceWrapper(schema)
 }
 
 func singleReference(members []*highbase.SchemaProxy) (*highbase.SchemaProxy, bool, bool) {

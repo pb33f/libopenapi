@@ -5,6 +5,9 @@ package {{.PackageName}}
 import (
 	"context"
 	"fmt"
+{{- if .WorkflowsUseIO}}
+	"io"
+{{- end}}
 )
 
 {{range .Workflows}}
@@ -38,6 +41,9 @@ import (
 		return nil, err
 	}
 	if !({{.SuccessCondition}}) {
+{{- if .Closes}}
+		_ = response.Value.Close()
+{{- end}}
 		return nil, fmt.Errorf("workflow {{.ID}} rejected status %d", response.StatusCode)
 	}
 	return response, nil

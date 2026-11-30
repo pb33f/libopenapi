@@ -1037,10 +1037,10 @@ func TestInlineSchemaReachedTwiceIsOneModel(t *testing.T) {
 	properties.Set("id", schema("string", ""))
 	shared := highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{"object"}, Properties: properties})
 	operation := operationWithSuccess("upsert")
-	operation.Responses = []*sdk.Response{
-		{Status: "200", Content: jsonContent(shared)},
-		{Status: "201", Content: jsonContent(shared)},
-	}
+	operation.Responses = []*sdk.Response{{Status: "200", Content: jsonContent(shared)}}
+	// A success body and an error body that share one schema, as a YAML
+	// anchor makes them, are one model.
+	operation.Responses = append(operation.Responses, &sdk.Response{Status: "400", Content: jsonContent(shared)})
 	result, err := GenerateContract(contractWith(operation), Options{PackageName: "anchors"})
 	if err != nil {
 		t.Fatal(err)

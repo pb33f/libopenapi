@@ -39,6 +39,7 @@ const (
 	partFile  = "file"
 	partFiles = "files"
 	partJSON  = "json"
+	partJSONs = "jsons"
 )
 
 const (
@@ -55,6 +56,7 @@ func (e *emitter) prepareRequestBody(operation *sdk.Operation, base, method stri
 	body := operation.RequestBody
 	view := &bodyView{Required: body.Required, Description: body.Description, Encoding: bodyJSON}
 	mediaType, schema, err := jsonMedia(body.Content)
+	var encoding *orderedmap.Map[string, *highv3.Encoding]
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +66,7 @@ func (e *emitter) prepareRequestBody(operation *sdk.Operation, base, method stri
 				return nil, fmt.Errorf("media type %q has no definition", candidate)
 			}
 			if strings.EqualFold(candidate, multipartMedia) {
-				mediaType, schema, view.Encoding = candidate, definition.Schema, bodyMultipart
+				mediaType, schema, view.Encoding, encoding = candidate, definition.Schema, bodyMultipart, definition.Encoding
 				break
 			}
 			if rawSchema(definition.Schema) {
@@ -81,7 +83,7 @@ func (e *emitter) prepareRequestBody(operation *sdk.Operation, base, method stri
 	case bodyBinary:
 		view.Type = "io.Reader"
 	case bodyMultipart:
-		if err := e.prepareMultipart(view, schema, base, method); err != nil {
+		if err := e.prepareMultipart(view, schema, encoding, base, method); err != nil {
 			return nil, err
 		}
 	default:
@@ -139,27 +141,32 @@ func unsupportedMedia(content *orderedmap.Map[string, *highv3.MediaType]) error 
 }
 
 // prepareMultipart declares the struct a multipart/form-data body is written
-// from. A binary property is a File, an array of them is a []File, a scalar or
-// an array of scalars is a text part for each value, and anything else is a
-// JSON part.
-func (e *emitter) prepareMultipart(view *bodyView, proxy *highbase.SchemaProxy, base, method string) error {
-	var schema *highbase.Schema
+// from, with the properties and required names the schema declares or takes
+// through allOf. A binary property is a File, an array of them is a []File, a
+// scalar or an array of scalars is a text part for each value, an array of
+// anything else is a JSON part for each item, and any other property is a JSON
+// part. encoding gives a part its declared content type.
+func (e *emitter) prepareMultipart(view *bodyView, proxy *highbase.SchemaProxy, encoding *orderedmap.Map[string, *highv3.Encoding], base, method string) error {
+	properties := orderedmap.New[string, *highbase.SchemaProxy]()
+	required := make(map[string]struct{})
 	if proxy != nil {
-		schema = proxy.Schema()
+		collectMembers(proxy.Schema(), properties, required, make(map[*highbase.Schema]struct{}))
 	}
-	if schema == nil || schema.Properties == nil || schema.Properties.Len() == 0 {
+	if properties.Len() == 0 {
 		return errors.New("multipart/form-data request body must be an object schema with properties")
 	}
 	view.Type = e.claim(base + "Request")
 	view.Comment = goComment("", gocomment.Lines(view.Type+" is the multipart/form-data request body of "+method+"."))
-	required := make(map[string]struct{}, len(schema.Required))
-	for _, name := range schema.Required {
-		required[name] = struct{}{}
-	}
 	var sources []string
-	for name, property := range schema.Properties.FromOldest() {
+	for name, property := range properties.FromOldest() {
 		field := multipartFieldView{Name: name}
 		_, field.Required = required[name]
+		if encoding != nil {
+			if declared, ok := encoding.Get(name); ok && declared != nil {
+				// A list of content types allows any of them; the first is sent.
+				field.ContentType = strings.TrimSpace(strings.Split(declared.ContentType, ",")[0])
+			}
+		}
 		if err := e.prepareMultipartField(&field, property, view.Type+modelgen.PublicName(name), method); err != nil {
 			return fmt.Errorf("multipart property %q: %w", name, err)
 		}
@@ -172,6 +179,32 @@ func (e *emitter) prepareMultipart(view *bodyView, proxy *highbase.SchemaProxy, 
 	return nil
 }
 
+// collectMembers adds the properties and required names of schema and of the
+// schemas it takes through allOf, members first, as Go struct embedding
+// orders them.
+func collectMembers(schema *highbase.Schema, properties *orderedmap.Map[string, *highbase.SchemaProxy], required map[string]struct{}, seen map[*highbase.Schema]struct{}) {
+	if schema == nil {
+		return
+	}
+	if _, visited := seen[schema]; visited {
+		return
+	}
+	seen[schema] = struct{}{}
+	for _, member := range schema.AllOf {
+		if member != nil {
+			collectMembers(member.Schema(), properties, required, seen)
+		}
+	}
+	if schema.Properties != nil {
+		for name, property := range schema.Properties.FromOldest() {
+			properties.Set(name, property)
+		}
+	}
+	for _, name := range schema.Required {
+		required[name] = struct{}{}
+	}
+}
+
 func (e *emitter) prepareMultipartField(field *multipartFieldView, proxy *highbase.SchemaProxy, hint, method string) error {
 	schema := proxy.Schema()
 	if schema == nil {
@@ -182,11 +215,15 @@ func (e *emitter) prepareMultipartField(field *multipartFieldView, proxy *highba
 	if !field.Required {
 		optional = "*"
 	}
+	var items *highbase.SchemaProxy
+	if singleType(schema) == "array" && schema.Items != nil && schema.Items.IsA() {
+		items = schema.Items.A
+	}
 	switch {
 	case fileSchema(schema):
 		field.Part, field.Type = partFile, optional+"File"
 		return nil
-	case singleType(schema) == "array" && schema.Items != nil && schema.Items.IsA() && fileSchema(schema.Items.A.Schema()):
+	case items != nil && fileSchema(items.Schema()):
 		field.Part, field.Type = partFiles, "[]File"
 		return nil
 	}
@@ -194,22 +231,28 @@ func (e *emitter) prepareMultipartField(field *multipartFieldView, proxy *highba
 	if err != nil {
 		return err
 	}
-	field.Part = partJSON
-	if parameterSchemaSupported(proxy) {
-		encoder, array, err := e.parameterEncoder(proxy)
-		if err != nil {
-			return err
-		}
-		field.Part, field.Encoder = partText, encoder
-		if array {
-			field.Part = partTexts
-		}
-	}
-	if field.Part != partTexts && !strings.HasPrefix(typeName, "[]") {
+	switch {
+	case items != nil && textSchema(items):
+		field.Part = partTexts
+		field.Encoder, _, err = e.parameterEncoder(items)
+	case items != nil:
+		field.Part = partJSONs
+	case textSchema(proxy):
+		field.Part = partText
+		field.Encoder, _, err = e.parameterEncoder(proxy)
+		typeName = optional + typeName
+	default:
+		field.Part = partJSON
 		typeName = optional + typeName
 	}
 	field.Type = typeName
-	return nil
+	return err
+}
+
+// textSchema reports whether a multipart value is written as text: a scalar,
+// or an enum without a type.
+func textSchema(proxy *highbase.SchemaProxy) bool {
+	return parameterSchemaSupported(proxy) && singleType(proxy.Schema()) != "array"
 }
 
 // fileSchema reports whether a multipart property is a file: a binary string,
@@ -218,33 +261,34 @@ func fileSchema(schema *highbase.Schema) bool {
 	return schema != nil && ((singleType(schema) == "string" && schema.Format == "binary") || schema.ContentMediaType != "")
 }
 
-// successResponse is one declared 2xx response of an operation.
+// successResponse is one declared 2xx response of an operation. kinds lists
+// the ways a method can read it; a response without content suits every kind.
 type successResponse struct {
 	status string
-	kind   string
+	kinds  []string
 	media  []string
 	typ    string
 }
 
-// successKind classifies a success response by its content. JSON media is
-// decoded; text/event-stream is read as events; any other media is returned as
-// bytes. A response without content suits every kind and returns "".
-func successKind(content *orderedmap.Map[string, *highv3.MediaType]) (string, []string) {
+// successKinds classifies a success response by its content. JSON media is
+// decoded and text/event-stream is read as events; one response can offer
+// both. A response with neither is returned as bytes, and media lists its
+// media types.
+func successKinds(content *orderedmap.Map[string, *highv3.MediaType]) ([]string, []string) {
 	if content == nil || content.Len() == 0 {
-		return "", nil
+		return nil, nil
 	}
+	var kinds []string
 	if mediaType, _, _ := jsonMedia(content); mediaType != "" {
-		return responseJSON, nil
+		kinds = append(kinds, responseJSON)
 	}
-	kind := responseBinary
-	media := make([]string, 0, content.Len())
-	for mediaType := range content.KeysFromOldest() {
-		media = append(media, mediaType)
-		if strings.EqualFold(mediaType, eventStreamMedia) {
-			kind = responseStream
-		}
+	if _, stream := content.Get(eventStreamMedia); stream {
+		kinds = append(kinds, responseStream)
 	}
-	return kind, media
+	if len(kinds) > 0 {
+		return kinds, nil
+	}
+	return []string{responseBinary}, slices.Collect(content.KeysFromOldest())
 }
 
 // prepareResponses types an operation's responses and sets how its method reads
@@ -254,16 +298,19 @@ func (e *emitter) prepareResponses(operation *sdk.Operation, base, method string
 	var successes []successResponse
 	var errorCases []errorResponseView
 	kinds := make(map[string]bool)
-	// Success bodies are compared by hash only when there are two or more.
-	var typesByHash map[uint64]string
-	successCount := 0
+	// Success bodies are compared only when there are two or more.
+	var typesBySchema map[string]string
+	var successStatuses []string
 	for _, response := range operation.Responses {
 		if response != nil && statusIsSuccess(normalizeStatus(response.Status)) {
-			successCount++
+			successStatuses = append(successStatuses, normalizeStatus(response.Status))
 		}
 	}
-	if successCount > 1 {
-		typesByHash = make(map[uint64]string)
+	if _, err := statusCondition(successStatuses); err != nil {
+		return nil, fmt.Errorf("gosdk: operation %q success responses: %w", operation.ID, err)
+	}
+	if len(successStatuses) > 1 {
+		typesBySchema = make(map[string]string)
 	}
 	for _, response := range operation.Responses {
 		if response == nil {
@@ -287,11 +334,11 @@ func (e *emitter) prepareResponses(operation *sdk.Operation, base, method string
 			continue
 		}
 		success := successResponse{status: status}
-		success.kind, success.media = successKind(response.Content)
-		if success.kind != "" {
-			kinds[success.kind] = true
+		success.kinds, success.media = successKinds(response.Content)
+		for _, kind := range success.kinds {
+			kinds[kind] = true
 		}
-		success.typ, err = e.responseType(schema, base+"Response", "The "+status+" response body of "+method+".", typesByHash)
+		success.typ, err = e.responseType(schema, base+"Response", "The "+status+" response body of "+method+".", typesBySchema)
 		if err != nil {
 			return nil, fmt.Errorf("gosdk: operation %q response %s: %w", operation.ID, status, err)
 		}
@@ -322,24 +369,22 @@ func (e *emitter) prepareResponses(operation *sdk.Operation, base, method string
 		methods = append(methods, stream)
 	}
 	for _, method := range methods {
-		if err := e.prepareSuccess(method, successes, base); err != nil {
-			return nil, fmt.Errorf("gosdk: operation %q %w", operation.ID, err)
-		}
+		e.prepareSuccess(method, successes, base)
 	}
 	return stream, nil
 }
 
-// responseType types a response body. Success bodies with the same schema
-// share one type.
-func (e *emitter) responseType(schema *highbase.SchemaProxy, hint, role string, typesByHash map[uint64]string) (string, error) {
+// responseType types a response body. Success bodies with the same schema, as
+// the document now renders it, share one type.
+func (e *emitter) responseType(schema *highbase.SchemaProxy, hint, role string, typesBySchema map[string]string) (string, error) {
 	if schema == nil {
 		return "", nil
 	}
-	var hash uint64
-	if typesByHash != nil && !schema.IsReference() {
-		if built := schema.Schema(); built != nil && built.GoLow() != nil {
-			hash = built.GoLow().Hash()
-			if typeName, ok := typesByHash[hash]; ok {
+	var rendered string
+	if typesBySchema != nil && !schema.IsReference() {
+		if source, err := schema.Render(); err == nil {
+			rendered = string(source)
+			if typeName, ok := typesBySchema[rendered]; ok {
 				return typeName, nil
 			}
 		}
@@ -351,65 +396,66 @@ func (e *emitter) responseType(schema *highbase.SchemaProxy, hint, role string, 
 		return "", err
 	}
 	e.responseRoots = append(e.responseRoots, e.inlineRoots[declared:]...)
-	if hash != 0 {
-		typesByHash[hash] = typeName
+	if rendered != "" {
+		typesBySchema[rendered] = typeName
 	}
 	return typeName, nil
 }
 
 // prepareSuccess sets how a method of view.Kind reads its success statuses:
-// those of its kind and those without content.
-func (e *emitter) prepareSuccess(view *operationView, successes []successResponse, base string) error {
-	var decoded []successResponse
+// those of its kind and those without content. Its conditions leave out the
+// exact statuses that only another method reads, and a status range never
+// decodes an exact status that has no body. prepareResponses has checked
+// every status, so the conditions cannot fail.
+func (e *emitter) prepareSuccess(view *operationView, successes []successResponse, base string) {
+	var decoded, others, undecoded []string
+	var types []string
 	var media []string
 	for _, success := range successes {
-		if success.kind != "" && success.kind != view.Kind {
+		if success.kinds != nil && !slices.Contains(success.kinds, view.Kind) {
+			others = append(others, success.status)
 			continue
 		}
 		view.SuccessStatuses = append(view.SuccessStatuses, success.status)
 		media = appendUnique(media, success.media...)
 		if success.typ != "" && view.Kind == responseJSON {
-			decoded = append(decoded, success)
+			decoded = append(decoded, success.status)
+			types = appendUnique(types, success.typ)
+		} else {
+			undecoded = append(undecoded, success.status)
 		}
 	}
-	var err error
-	if view.SuccessCondition, err = statusCondition(view.SuccessStatuses); err != nil {
-		return fmt.Errorf("success responses: %w", err)
-	}
+	view.SuccessCondition, _ = decodeStatusCondition(view.SuccessStatuses, others)
 	switch view.Kind {
 	case responseBinary:
 		view.ResponseType, view.Accept = "io.ReadCloser", strings.Join(media, ", ")
-		return nil
+		return
 	case responseStream:
 		view.ResponseType, view.Accept = "*EventStream", eventStreamMedia
-		return nil
+		return
 	}
 	view.ResponseType = "struct{}"
-	if len(decoded) == 0 {
-		return nil
-	}
-	statuses := make([]string, 0, len(decoded))
-	distinct := false
-	for _, success := range decoded {
-		statuses = append(statuses, success.status)
-		distinct = distinct || success.typ != decoded[0].typ
-	}
-	if !distinct {
-		view.ResponseType = decoded[0].typ
-		// The success statuses are checked above.
-		view.DecodeCondition, _ = decodeStatusCondition(statuses, view.SuccessStatuses)
+	switch len(types) {
+	case 0:
+		return
+	case 1:
+		view.ResponseType = types[0]
+		view.DecodeCondition, _ = decodeStatusCondition(decoded, append(undecoded, others...))
 		view.DecodeAll = view.DecodeCondition == view.SuccessCondition
-		return nil
+		return
 	}
 	view.ResponseType = e.claim(base + "Result")
-	for _, success := range successOrder(decoded) {
-		// prepareSuccess has already checked every status.
+	for _, success := range successOrder(successes) {
+		if !slices.Contains(view.SuccessStatuses, success.status) || (success.typ == "" && strings.HasSuffix(success.status, "XX")) {
+			continue
+		}
 		condition, _ := statusCondition([]string{success.status})
-		view.SuccessCases = append(view.SuccessCases, successCaseView{
-			Status: success.status, Case: condition, Field: statusTypeName(success.status), Type: success.typ,
-		})
+		successCase := successCaseView{Status: success.status, Case: condition, Type: success.typ}
+		if success.typ != "" {
+			successCase.Field = statusTypeName(success.status)
+		}
+		view.SuccessCases = append(view.SuccessCases, successCase)
 	}
-	return nil
 }
 
 // successOrder puts exact statuses before ranges, as OpenAPI resolves them.

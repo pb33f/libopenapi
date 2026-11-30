@@ -177,6 +177,9 @@ func newEmitter(contract *sdk.Contract, packageName string, workflows []*sdk.Wor
 		"Option", "RequestOption", "Response", "ResponseDecodeError", "SecurityScheme",
 		"WithCredential", "WithDefaultHeader", "WithHTTPClient", "WithMaxResponseBody", "WithRequestHeader", "WithTimeout",
 	}
+	if usesEventStream(contract) {
+		reserved = append(reserved, "Event", "EventStream")
+	}
 	names := modelgen.NewIdiomaticNameRegistry(reserved...)
 	components := contract.Schemas
 	if components == nil {
@@ -193,10 +196,16 @@ func newEmitter(contract *sdk.Contract, packageName string, workflows []*sdk.Wor
 		workflows:       workflows, scalars: scalars,
 	}
 	emitter.findReachableComponents()
+	// Every component takes its name in document order, so its name does not
+	// depend on the selected operations. Only reachable components reserve
+	// their names against the SDK's other declarations.
+	componentNames := modelgen.NewIdiomaticNameRegistry(reserved...)
 	for name := range components.FromOldest() {
+		typeName := componentNames.Claim(modelgen.PublicName(name), "Model")
 		if _, reachable := emitter.reachableComponents[name]; reachable {
-			emitter.typeNames[name] = emitter.names.Claim(modelgen.PublicName(name), "Model")
+			typeName = emitter.names.ClaimFirst(typeName)
 		}
+		emitter.typeNames[name] = typeName
 	}
 	return emitter
 }
@@ -370,6 +379,7 @@ func (e *emitter) prepareView() (*clientView, error) {
 			return nil, err
 		}
 		view.Workflows = append(view.Workflows, prepared)
+		view.WorkflowsUseIO = view.WorkflowsUseIO || prepared.ResponseType == "io.ReadCloser"
 	}
 	if e.collectErr != nil {
 		return nil, e.collectErr
@@ -496,7 +506,7 @@ func (e *emitter) prepareWorkflow(workflow *sdk.Workflow, operations map[string]
 		InputType:    e.names.ClaimFirst(modelgen.PublicName(workflow.ID) + "Input"),
 		ResourceName: operation.ResourceName, OperationMethod: operation.MethodName,
 		OperationParams: operation.ParamsType, HasParameters: operation.HasParameters,
-		ResponseType: operation.ResponseType,
+		ResponseType: operation.ResponseType, Closes: operation.Kind != responseJSON,
 	}
 	inputSchema, inputShape, err := workflowInputSchema(workflow.Inputs)
 	if err != nil {
@@ -770,8 +780,13 @@ func (e *emitter) schemaType(proxy *highbase.SchemaProxy, hint string) (string, 
 	// A schema that only wraps a reference is that reference. A pointer target
 	// that is not a scalar is a model, so the model generator, which stops
 	// pointers that lead back to themselves, decides its shape.
-	if reference, wrapped := modelgen.WrappedReference(schema); wrapped && !pointer {
-		return e.schemaType(reference, hint)
+	if reference, nullable, wrapped := modelgen.WrappedReference(schema); wrapped && !pointer {
+		typeName, err := e.schemaType(reference, hint)
+		// A nullable wrapper keeps a pointer, so JSON null stays nil.
+		if nullable && err == nil {
+			typeName = "*" + typeName
+		}
+		return typeName, err
 	}
 	types := make([]string, 0, len(schema.Type))
 	for _, schemaType := range schema.Type {
@@ -848,8 +863,10 @@ func (e *emitter) ensureComponent(name string) error {
 		return fmt.Errorf("schema reference %q is not defined in components", name)
 	}
 	e.collectedComponents[name] = struct{}{}
-	if e.typeNames[name] == "" {
-		e.typeNames[name] = e.names.Claim(modelgen.PublicName(name), "Model")
+	if _, reachable := e.reachableComponents[name]; !reachable {
+		// A workflow input can reach a component that no operation reaches.
+		e.reachableComponents[name] = struct{}{}
+		e.typeNames[name] = e.names.ClaimFirst(e.typeNames[name])
 	}
 	e.schemas.Set(name, proxy)
 	e.collectSchema(proxy)

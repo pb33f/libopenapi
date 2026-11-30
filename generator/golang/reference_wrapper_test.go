@@ -27,7 +27,8 @@ func TestReferenceWrapperMatchesOnlySingleReferences(t *testing.T) {
 		matches  bool
 		nullable bool
 	}{
-		{"allOf reference", &highbase.Schema{AllOf: []*highbase.SchemaProxy{ref()}, Required: []string{"id"}}, true, false},
+		{"allOf reference", &highbase.Schema{AllOf: []*highbase.SchemaProxy{ref()}}, true, false},
+		{"allOf reference that requires a field", &highbase.Schema{AllOf: []*highbase.SchemaProxy{ref()}, Required: []string{"phone"}}, false, false},
 		{"allOf inline", &highbase.Schema{AllOf: []*highbase.SchemaProxy{inline()}}, false, false},
 		{"allOf two members", &highbase.Schema{AllOf: []*highbase.SchemaProxy{ref(), ref()}}, false, false},
 		{"oneOf reference and null", &highbase.Schema{OneOf: []*highbase.SchemaProxy{ref(), null()}}, true, true},
@@ -47,12 +48,12 @@ func TestReferenceWrapperMatchesOnlySingleReferences(t *testing.T) {
 			if ok != test.matches || nullable != test.nullable || (ok && reference == nil) {
 				t.Fatalf("referenceWrapper = %v, %v, %v; want match %v nullable %v", reference, nullable, ok, test.matches, test.nullable)
 			}
-			if wrapped, ok := WrappedReference(test.schema); ok != test.matches || (ok && wrapped != reference) {
-				t.Fatalf("WrappedReference = %v, %v", wrapped, ok)
+			if wrapped, wrappedNullable, ok := WrappedReference(test.schema); ok != test.matches || (ok && (wrapped != reference || wrappedNullable != nullable)) {
+				t.Fatalf("WrappedReference = %v, %v, %v", wrapped, wrappedNullable, ok)
 			}
 		})
 	}
-	if _, ok := WrappedReference(nil); ok {
+	if _, _, ok := WrappedReference(nil); ok {
 		t.Fatal("a nil schema wraps a reference")
 	}
 	if isNullSchemaProxy(nil) || isNullSchemaProxy(ref()) {

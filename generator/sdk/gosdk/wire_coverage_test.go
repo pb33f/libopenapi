@@ -133,7 +133,7 @@ func TestUnionReferencesUseTheModelDeclaration(t *testing.T) {
 	for _, expected := range []string{
 		"Body TaskCreateUnion",
 		"Body ReplaceTaskRequestUnion",
-		"(*Response[Task], error)",
+		"(*Response[*Task], error)",
 		"(*Response[ReplaceTaskResponse], error)",
 	} {
 		if !strings.Contains(resources, expected) {

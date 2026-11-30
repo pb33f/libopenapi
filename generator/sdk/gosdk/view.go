@@ -10,6 +10,8 @@ type clientView struct {
 	Resources       []resourceView
 	Workflows       []workflowView
 	HasQueryParams  bool
+	// WorkflowsUseIO reports that a workflow returns a binary body.
+	WorkflowsUseIO bool
 	// Uses names the runtime helpers that generated code calls, so the client
 	// declares only those.
 	Uses map[string]bool
@@ -94,6 +96,9 @@ type workflowView struct {
 	BodyFields       []workflowAssignmentView
 	ResponseType     string
 	SuccessCondition string
+	// Closes reports that the response value is a body the workflow must
+	// close when it rejects the status.
+	Closes bool
 }
 
 type workflowAssignmentView struct {
@@ -143,7 +148,7 @@ type bodyView struct {
 
 // multipartFieldView is one property of a multipart/form-data body. Part is
 // how it is written: partText and partTexts use Encoder, partFile and
-// partFiles write File values, and partJSON writes JSON.
+// partFiles write File values, and partJSON and partJSONs write JSON.
 type multipartFieldView struct {
 	Name     string
 	Field    string
@@ -152,6 +157,9 @@ type multipartFieldView struct {
 	Part     string
 	Encoder  string
 	Comment  string
+	// ContentType is the part's declared content type, from the media type's
+	// encoding.
+	ContentType string
 }
 
 // errorResponseView is one case of the switch that decodes typed error
