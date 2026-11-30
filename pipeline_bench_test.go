@@ -154,6 +154,9 @@ func BenchmarkPipeline_Compare_Stripe(b *testing.B) {
 	// mutate a slice of the spec so the comparison has real changes to report, not just an identity walk.
 	right := bytes.Replace(left, []byte("type: string"), []byte("type: integer"), 200)
 	right = bytes.Replace(right, []byte("nullable: true"), []byte("nullable: false"), 300)
+	// a required entry takes the usage walk over the schemas of the document to tell what its change breaks.
+	right = bytes.Replace(right, []byte("      required:\n        - id\n        - object\n"),
+		[]byte("      required:\n        - id\n        - object\n        - livemode\n"), 100)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

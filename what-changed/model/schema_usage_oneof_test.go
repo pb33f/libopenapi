@@ -476,3 +476,23 @@ func TestSchemaUsageOneOfBranches(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkBuildSchemaUsageOneOfProperties(b *testing.B) {
+	var properties strings.Builder
+	for i := 0; i < 128; i++ {
+		fmt.Fprintf(&properties, "\n        p%d: {oneOf: [{$ref: '#/components/schemas/Text'}, {$ref: '#/components/schemas/Count'}]}", i)
+	}
+	spec := usageSpec(strings.Replace(usageResponseOnly, "Widget", "Page", 1),
+		"    Page:\n      type: object\n      properties:"+properties.String()+"\n    Text: {type: string}\n    Count: {type: integer}")
+	info, err := datamodel.ExtractSpecInfo([]byte(spec))
+	require.NoError(b, err)
+	doc, err := v3.CreateDocumentFromConfig(info, datamodel.NewDocumentConfiguration())
+	require.NoError(b, err)
+	idx := doc.Index
+	require.NotNil(b, buildSchemaUsage(idx))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		buildSchemaUsage(idx)
+	}
+}

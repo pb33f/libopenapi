@@ -364,25 +364,50 @@ func (w *usageWalker) exclusiveBranches(branches *yaml.Node) bool {
 	if len(branches.Content) == 1 {
 		return true
 	}
-	seen := make(map[string]bool)
+	var seen typeSet
 	for _, branch := range branches.Content {
 		types, ok := w.instanceTypes(branch)
-		if !ok {
+		if !ok || seen&types != 0 {
 			return false
 		}
-		for t := range types {
-			if seen[t] {
-				return false
-			}
-			seen[t] = true
-		}
+		seen |= types
 	}
 	return true
 }
 
-// jsonTypes are the instance types of JSON Schema. A type name outside this list cannot be compared with another one.
-var jsonTypes = map[string]bool{
-	"null": true, "boolean": true, "object": true, "array": true, "number": true, "string": true, "integer": true,
+// typeSet is a set of the instance types of JSON Schema, one bit for each.
+type typeSet uint8
+
+const (
+	nullType typeSet = 1 << iota
+	booleanType
+	objectType
+	arrayType
+	stringType
+	integerType
+	// numberType includes integerType: every integer is a number, so the two overlap.
+	numberType = 1<<iota | integerType
+)
+
+// typeBit returns the set of a type name. A type name outside the types of JSON Schema cannot be compared with another one.
+func typeBit(name string) (typeSet, bool) {
+	switch name {
+	case "null":
+		return nullType, true
+	case "boolean":
+		return booleanType, true
+	case "object":
+		return objectType, true
+	case "array":
+		return arrayType, true
+	case "string":
+		return stringType, true
+	case "integer":
+		return integerType, true
+	case "number":
+		return numberType, true
+	}
+	return 0, false
 }
 
 // instanceTypes returns an upper bound of the JSON types a schema accepts. OpenAPI 3.0 ignores the siblings of $ref, so
@@ -392,8 +417,9 @@ var jsonTypes = map[string]bool{
 // It reports false when it cannot tell: no type along the references, a type that cannot be read, a reference that
 // cannot be resolved, a cycle of references, or types along the references that have nothing in common, which is more
 // likely a mistake than a schema that accepts nothing. The same goes for the boolean schema false.
-func (w *usageWalker) instanceTypes(node *yaml.Node) (map[string]bool, bool) {
-	var bound map[string]bool
+func (w *usageWalker) instanceTypes(node *yaml.Node) (typeSet, bool) {
+	var bound typeSet
+	bounded := false
 	followed := make([]*yaml.Node, 0, 8)
 	aliased := node != nil && node.Kind == yaml.AliasNode
 	for {
@@ -401,11 +427,11 @@ func (w *usageWalker) instanceTypes(node *yaml.Node) (map[string]bool, bool) {
 		// The boolean schema true accepts every instance, like {}, so it narrows nothing.
 		if utils.IsNodeBoolValue(node) {
 			if accepts, _ := strconv.ParseBool(node.Value); accepts {
-				return bound, len(bound) > 0
+				return bound, bounded && bound != 0
 			}
 		}
 		if node.Kind != yaml.MappingNode || slices.Contains(followed, node) {
-			return nil, false
+			return 0, false
 		}
 		followed = append(followed, node)
 		var declared *yaml.Node
@@ -418,7 +444,7 @@ func (w *usageWalker) instanceTypes(node *yaml.Node) (map[string]bool, bool) {
 			case v3.RefLabel:
 				// The model does not resolve a $ref whose value is an alias.
 				if value.Kind == yaml.AliasNode {
-					return nil, false
+					return 0, false
 				}
 				ref = utils.NodeAlias(value).Value
 			case v3.NullableLabel:
@@ -431,63 +457,51 @@ func (w *usageWalker) instanceTypes(node *yaml.Node) (map[string]bool, bool) {
 		if declared != nil && (ref == "" || (w.siblings && len(followed) == 1 && !aliased)) {
 			types, ok := w.declaredTypes(declared, nullable)
 			if !ok {
-				return nil, false
+				return 0, false
 			}
-			bound = intersectTypes(bound, types)
+			// Nothing restricts the types before the first declaration.
+			if bounded {
+				bound &= types
+			} else {
+				bound, bounded = types, true
+			}
 		}
 		if ref == "" {
-			return bound, len(bound) > 0
+			return bound, bounded && bound != 0
 		}
 		if node = w.localTarget(ref); node == nil {
-			return nil, false
+			return 0, false
 		}
 	}
 }
 
 // declaredTypes returns the JSON types of a type declaration, or false when it cannot be read.
-func (w *usageWalker) declaredTypes(declared *yaml.Node, nullable bool) (map[string]bool, bool) {
-	var names []string
+func (w *usageWalker) declaredTypes(declared *yaml.Node, nullable bool) (typeSet, bool) {
+	var types typeSet
 	switch {
 	// The schema model only reads a single type from a YAML string, so `type: null` declares no type at all.
 	case utils.IsNodeStringValue(declared):
-		names = []string{declared.Value}
-	case declared.Kind == yaml.SequenceNode:
-		for _, item := range declared.Content {
-			names = append(names, utils.NodeAlias(item).Value)
+		bit, ok := typeBit(declared.Value)
+		if !ok {
+			return 0, false
 		}
-	}
-	if len(names) == 0 {
-		return nil, false
+		types = bit
+	case declared.Kind == yaml.SequenceNode && len(declared.Content) > 0:
+		for _, item := range declared.Content {
+			bit, ok := typeBit(utils.NodeAlias(item).Value)
+			if !ok {
+				return 0, false
+			}
+			types |= bit
+		}
+	default:
+		return 0, false
 	}
 	// OpenAPI 3.0 adds null with nullable. In 3.1 nullable means nothing.
 	if nullable && w.nullable {
-		names = append(names, "null")
-	}
-	types := make(map[string]bool)
-	for _, name := range names {
-		if !jsonTypes[name] {
-			return nil, false
-		}
-		types[name] = true
-		// Every integer is a number, so the two overlap.
-		if name == "number" {
-			types["integer"] = true
-		}
+		types |= nullType
 	}
 	return types, true
-}
-
-// intersectTypes narrows bound to the types it shares with types. A nil bound does not restrict anything yet.
-func intersectTypes(bound, types map[string]bool) map[string]bool {
-	if bound == nil {
-		return types
-	}
-	for t := range bound {
-		if !types[t] {
-			delete(bound, t)
-		}
-	}
-	return bound
 }
 
 // usageField returns the value of one field of a mapping, or nil when the mapping does not have it.
