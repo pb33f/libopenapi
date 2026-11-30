@@ -118,9 +118,11 @@ type usageWalker struct {
 	siblings bool
 	// dropped counts the keywords being walked that the model drops next to a $ref.
 	dropped int
-	// throughDropped is set once the walk reaches a schema through keywords the model drops next to a $ref, or through
-	// a $ref the model does not resolve, and madeExclusive once it keeps the direction of the branches of a oneOf.
-	throughDropped, madeExclusive bool
+	// throughDropped is set once the walk reaches a schema through keywords the model drops next to a $ref, and
+	// madeExclusive once it keeps the direction of the branches of a oneOf. unreadRef is set at a $ref whose value is an
+	// alias, which the model does not resolve: it fails to build the operation that has one, so it is not known what else
+	// it leaves out.
+	throughDropped, madeExclusive, unreadRef bool
 	// sharedUnions shares the branches of every oneOf, as before.
 	sharedUnions bool
 	// inPlaceRefs and droppedRefs hold the directions in which a schema with a $ref was walked where the model reads the
@@ -168,21 +170,31 @@ func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
 	if w.unknown {
 		return nil
 	}
-	usage := w.visited[schemaObject]
-	for node, dir := range w.droppedVisited[schemaObject] {
-		usage[node] |= dir
-	}
+	usage := w.usage()
 	// The walk follows the keywords the model drops next to a $ref, as it did before. That did not matter while every
 	// oneOf was shared. A schema reached through them must still keep the direction it had then, so when both happen the
 	// document is walked again with every oneOf shared, and only what that reaches through those keywords is added.
-	if w.madeExclusive && w.throughDropped {
+	// Nothing tells what the model leaves out around a $ref whose value is an alias, so there all of that walk counts.
+	if w.madeExclusive && (w.throughDropped || w.unreadRef) {
 		shared := walk(true)
 		if shared.unknown {
 			return nil
 		}
+		if w.unreadRef {
+			return shared.usage()
+		}
 		for node, dir := range shared.droppedVisited[schemaObject] {
 			usage[node] |= dir
 		}
+	}
+	return usage
+}
+
+// usage returns the direction of each schema that was walked.
+func (w *usageWalker) usage() schemaUsage {
+	usage := w.visited[schemaObject]
+	for node, dir := range w.droppedVisited[schemaObject] {
+		usage[node] |= dir
 	}
 	return usage
 }
@@ -310,18 +322,11 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 		if key == v3.RefLabel {
 			ref := utils.NodeAlias(value).Value
 			// The model does not resolve a $ref whose value is an alias, so the walk reaches what the model does not.
-			unread := value.Kind == yaml.AliasNode
-			if unread {
-				w.throughDropped = true
+			if value.Kind == yaml.AliasNode {
+				w.unreadRef = true
 			}
 			if target := w.localTarget(ref); target != nil {
-				if unread {
-					w.dropped++
-				}
 				w.walkReached(target, object, sameInstance, true)
-				if unread {
-					w.dropped--
-				}
 				continue
 			}
 			w.unknown = true
