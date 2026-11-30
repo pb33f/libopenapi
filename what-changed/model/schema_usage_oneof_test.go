@@ -385,7 +385,8 @@ func TestRequiredOneOfBranchesInARequest(t *testing.T) {
 // result is false when the usage of the document is unknown.
 func TestSchemaUsageOneOfBranchesWithAReferenceThatIsAnAlias(t *testing.T) {
 	// The model does not resolve a $ref whose value is an alias, so it cannot tell what such a branch accepts, and
-	// the walk following such a $ref elsewhere reaches what the model does not. Both keep the union shared, as before.
+	// the walk following such a $ref reaches what the model does not. A branch that is such a reference, and a union
+	// that leads to one, keep the union shared, as before. Such a reference elsewhere does not change a union.
 	const widget = "{$ref: '#/components/schemas/Widget'}"
 	const others = "\n  /others: {get: {responses: {'200': {description: ok, content: {application/json: {schema: {$ref: *other}}}}}}}"
 	for _, tc := range []struct {
@@ -393,7 +394,8 @@ func TestSchemaUsageOneOfBranchesWithAReferenceThatIsAnAlias(t *testing.T) {
 		direction           schemaDirection
 	}{
 		{"branch that is such a reference", "{oneOf: [" + widget + ", {$ref: *text}]}", "", sharedSchema},
-		{"such a reference elsewhere", "{oneOf: [" + widget + ", {type: string}]}", others, sharedSchema},
+		{"such a reference in an exclusive branch", "{oneOf: [{type: object, properties: {item: {$ref: *other}}}, {type: string}]}", "", sharedSchema},
+		{"such a reference elsewhere", "{oneOf: [" + widget + ", {type: string}]}", others, responseSchema},
 		{"no such reference", "{oneOf: [" + widget + ", {type: string}]}", "", responseSchema},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -406,7 +408,7 @@ components:
   schemas:
     Widget: {type: object}
     Text: {type: string}
-    Other: {type: object}`), &root))
+    Other: {type: object, properties: {w: {$ref: '#/components/schemas/Widget'}}}`), &root))
 			idx := index.NewSpecIndexWithConfig(&root, index.CreateClosedAPIIndexConfig())
 			usage := buildSchemaUsage(idx)
 			require.NotNil(t, usage)
@@ -549,6 +551,52 @@ func TestRequiredOneOfBranchesReachedInPlaceAndThroughAReference(t *testing.T) {
 				for _, ch := range changes.GetAllChanges() {
 					if ch.Property == v3.RequiredLabel {
 						assert.True(t, ch.Breaking)
+						return
+					}
+				}
+				t.Fatal("missing required change")
+			})
+		}
+	}
+}
+
+// Keywords the model drops only matter for the schemas they reach. A response that has some, and never reaches the
+// schema that changes, must not share the unions elsewhere in the document.
+func TestRequiredOneOfBranchesAwayFromKeywordsTheModelDrops(t *testing.T) {
+	const union = "{oneOf: [{type: object, properties: {item: {$ref: '#/components/schemas/Widget'}}}, {type: string}]}"
+	const notes = `
+  /notes:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: %s`
+	for _, tc := range []struct{ name, schema, extra string }{
+		{"keywords next to a reference written in place", "{$ref: '#/components/schemas/Other', properties: {note: {type: string}}}", ""},
+		{"keywords next to a reference reached through a reference", "{$ref: '#/components/schemas/Notes'}",
+			"\n    Notes: {$ref: '#/components/schemas/Other', properties: {note: {type: string}}}"},
+	} {
+		for _, transform := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, TransformSiblingRefs %v", tc.name, transform), func(t *testing.T) {
+				build := func(required string) *v3.Document {
+					spec := usageSpec(strings.Replace(usageResponseOnly, "{$ref: '#/components/schemas/Widget'}", union, 1),
+						usageWidget(required)+"\n    Other: {type: object}"+tc.extra)
+					spec = strings.Replace(spec, "\ncomponents:", fmt.Sprintf(notes, tc.schema)+"\ncomponents:", 1)
+					info, err := datamodel.ExtractSpecInfo([]byte(spec))
+					require.NoError(t, err)
+					config := datamodel.NewDocumentConfiguration()
+					config.TransformSiblingRefs = transform
+					doc, err := v3.CreateDocumentFromConfig(info, config)
+					require.NoError(t, err)
+					return doc
+				}
+				changes := CompareDocuments(build("name"), build("name, id"))
+				require.NotNil(t, changes)
+				for _, ch := range changes.GetAllChanges() {
+					if ch.Property == v3.RequiredLabel {
+						assert.False(t, ch.Breaking)
 						return
 					}
 				}
