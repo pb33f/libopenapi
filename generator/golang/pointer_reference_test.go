@@ -59,7 +59,7 @@ func TestPointerReferencesRenderAtThePointOfUse(t *testing.T) {
 		t.Fatalf("an unresolved pointer target rendered:\n%s", single)
 	}
 	generator := NewGenerator().run()
-	generator.inlinePointers = true
+	generator.goShapes = true
 	if ir, err := generator.irFromOpenAPI("Lost", highbase.CreateSchemaProxyRef("#/components/schemas/Gone/properties/name"), "Lost"); err == nil || ir != nil {
 		t.Fatalf("unresolved pointer = %+v, %v", ir, err)
 	}

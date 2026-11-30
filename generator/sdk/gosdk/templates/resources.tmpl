@@ -37,39 +37,43 @@ type {{.ParamsType}} struct {
 {{- end}}
 }
 
-func (body *{{.Type}}) multipart() (requestContent, error) {
-	form := newMultipartForm()
+func (body *{{.Type}}) multipart(ctx context.Context) (requestContent, error) {
+	form := newMultipartForm(ctx)
 {{- range .Fields}}
 {{- if eq .Part "file"}}
 {{- if .Required}}
-	form.file({{quote .Name}}, body.{{.Field}})
+	form.file({{quote .Name}}, {{quote .ContentType}}, body.{{.Field}})
 {{- else}}
 	if body.{{.Field}} != nil {
-		form.file({{quote .Name}}, *body.{{.Field}})
+		form.file({{quote .Name}}, {{quote .ContentType}}, *body.{{.Field}})
 	}
 {{- end}}
 {{- else if eq .Part "files"}}
 	for _, file := range body.{{.Field}} {
-		form.file({{quote .Name}}, file)
+		form.file({{quote .Name}}, {{quote .ContentType}}, file)
 	}
 {{- else if eq .Part "texts"}}
 	for _, value := range body.{{.Field}} {
-		form.field({{quote .Name}}, {{.Encoder}}(value))
+		form.field({{quote .Name}}, {{quote .ContentType}}, {{.Encoder}}(value))
+	}
+{{- else if eq .Part "jsons"}}
+	for _, value := range body.{{.Field}} {
+		form.json({{quote .Name}}, {{quote .ContentType}}, value)
 	}
 {{- else if eq .Part "text"}}
 {{- if .Required}}
-	form.field({{quote .Name}}, {{.Encoder}}(body.{{.Field}}))
+	form.field({{quote .Name}}, {{quote .ContentType}}, {{.Encoder}}(body.{{.Field}}))
 {{- else}}
 	if body.{{.Field}} != nil {
-		form.field({{quote .Name}}, {{.Encoder}}(*body.{{.Field}}))
+		form.field({{quote .Name}}, {{quote .ContentType}}, {{.Encoder}}(*body.{{.Field}}))
 	}
 {{- end}}
 {{- else}}
 {{- if .Required}}
-	form.json({{quote .Name}}, body.{{.Field}})
+	form.json({{quote .Name}}, {{quote .ContentType}}, body.{{.Field}})
 {{- else}}
 	if body.{{.Field}} != nil {
-		form.json({{quote .Name}}, body.{{.Field}})
+		form.json({{quote .Name}}, {{quote .ContentType}}, body.{{.Field}})
 	}
 {{- end}}
 {{- end}}
@@ -82,8 +86,10 @@ func (body *{{.Type}}) multipart() (requestContent, error) {
 // {{.ResponseType}} is the success response body of [{{.ResourceType}}.{{.MethodName}}]. Only the field for the received status is set.
 type {{.ResponseType}} struct {
 {{- range .SuccessCases}}
+{{- if .Type}}
 	// {{.Field}} is the {{.Status}} response body.
 	{{.Field}} *{{.Type}}
+{{- end}}
 {{- end}}
 }
 {{end}}
@@ -138,14 +144,14 @@ var security{{$resource.Name}}{{.MethodName}} = [][]securityRequirement{
 {{- else if eq .Encoding "multipart"}}
 	var body any
 {{- if .Required}}
-	content, err := input.Body.multipart()
+	content, err := input.Body.multipart(ctx)
 	if err != nil {
 		return nil, err
 	}
 	body = content
 {{- else}}
 	if input.Body != nil {
-		content, err := input.Body.multipart()
+		content, err := input.Body.multipart(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -192,11 +198,13 @@ var security{{$resource.Name}}{{.MethodName}} = [][]securityRequirement{
 		switch {
 {{- range .SuccessCases}}
 		case {{.Case}}:
+{{- if .Type}}
 			value, err := decodeValue[{{.Type}}](response.StatusCode, header, payload)
 			if err != nil {
 				return nil, err
 			}
 			result.Value.{{.Field}} = value
+{{- end}}
 {{- end}}
 		}
 		return result, nil

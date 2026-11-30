@@ -70,11 +70,12 @@ type Generator struct {
 	componentKinds     map[string]Kind
 	currentComponent   string
 	inlineRoot         bool
-	// inlinePointers builds a local JSON Pointer reference into a schema at its
-	// point of use. Go rendering sets it because Go cannot name a type inside
-	// another type. SchemaIRs leaves it unset and keeps the reference, and the
-	// TypeScript emitter renders it through the referenced component's IR.
-	inlinePointers bool
+	// goShapes simplifies the IR to the shapes Go renders. Go rendering sets it:
+	// a local JSON Pointer reference into a schema is built at its point of use,
+	// because Go cannot name a type inside another type, and an object whose
+	// oneOf or anyOf only constrains its properties is the object. SchemaIRs
+	// leaves it unset, so other emitters keep the reference and the members.
+	goShapes bool
 	// publicNames caches toPublicName for one run. componentIRs turns the
 	// cache on, because a document repeats property names; the map is made on
 	// first use.
@@ -217,7 +218,7 @@ func (g *Generator) run() *Generator {
 	r.publicNames = nil
 	r.cachePublicNames = false
 	r.muteDiagnostics = false
-	r.inlinePointers = false
+	r.goShapes = false
 	r.decodeOnlyNames = nil
 	r.decodeOnly = false
 	return &r
@@ -277,7 +278,7 @@ func (g *Generator) RenderSchema(name string, schema *highbase.SchemaProxy) ([]b
 		return nil, wrapPath(ErrNilSchema, name)
 	}
 	r := g.run()
-	r.inlinePointers = true
+	r.goShapes = true
 	r.typeNames = r.newTypeRegistry()
 	ir, err := r.irFromOpenAPI(name, schema, name)
 	if err != nil {
@@ -297,7 +298,7 @@ func (g *Generator) RenderSchemas(schemas *orderedmap.Map[string, *highbase.Sche
 		return nil, err
 	}
 	r := g.run()
-	r.inlinePointers = true
+	r.goShapes = true
 	if schemas == nil {
 		return r.renderFile(nil)
 	}

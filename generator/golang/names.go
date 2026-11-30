@@ -39,15 +39,8 @@ var irregularPlurals = map[string]string{
 }
 
 func (g *Generator) publicName(name string) string {
-	if g.typeNameResolver != nil {
-		if resolved := g.typeNameResolver(name); resolved != "" {
-			return resolved
-		}
-	}
-	if g.nameResolver != nil {
-		if resolved := g.nameResolver(name); resolved != "" {
-			return resolved
-		}
+	if resolved := g.resolverName(name); resolved != "" {
+		return resolved
 	}
 	if !g.cachePublicNames {
 		return toPublicName(name)
@@ -389,4 +382,25 @@ func interfaceKey(target any) reflect.Type {
 		return t.Elem()
 	}
 	return nil
+}
+
+// resolverName returns the name a configured resolver gives name, or "".
+func (g *Generator) resolverName(name string) string {
+	if g.typeNameResolver != nil {
+		if resolved := g.typeNameResolver(name); resolved != "" {
+			return resolved
+		}
+	}
+	if g.nameResolver != nil {
+		return g.nameResolver(name)
+	}
+	return ""
+}
+
+// resolvedName is publicName without the run cache, for names used once.
+func (g *Generator) resolvedName(name string) string {
+	if resolved := g.resolverName(name); resolved != "" {
+		return resolved
+	}
+	return toPublicName(name)
 }

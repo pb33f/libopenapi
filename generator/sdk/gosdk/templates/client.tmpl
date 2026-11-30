@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 {{- if .Uses.multipart}}
+	"mime"
 	"mime/multipart"
 {{- end}}
 	"net/http"
@@ -540,7 +541,7 @@ func decodeErrorValue[T any](apiError *APIError) {
 	apiError.Value = &value
 }
 {{- end}}
-{{- if or .Uses.decodeResponse .Uses.decodeErrorValue}}
+{{- if or .Uses.decodeResponse .Uses.decodeErrorValue .Uses.decodeValue}}
 
 func decodeJSON(body []byte, target any) error {
 	if len(body) == 0 {
@@ -655,40 +656,47 @@ type File struct {
 	Content io.Reader
 }
 
-var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
-
 // multipartForm buffers a multipart/form-data body, so the request has a
-// known length. The first error stops the form.
+// known length. The first error, including a canceled context, stops the
+// form.
 type multipartForm struct {
+	ctx    context.Context
 	buffer bytes.Buffer
 	writer *multipart.Writer
 	err    error
 }
 
-func newMultipartForm() *multipartForm {
-	form := &multipartForm{}
+func newMultipartForm(ctx context.Context) *multipartForm {
+	form := &multipartForm{ctx: ctx}
 	form.writer = multipart.NewWriter(&form.buffer)
 	return form
 }
 
-func (form *multipartForm) field(name, value string) {
-	if form.err == nil {
-		form.err = form.writer.WriteField(name, value)
+// field writes a text part. contentType is the part's declared content type,
+// or empty for none.
+func (form *multipartForm) field(name, contentType, value string) {
+	if part := form.part(name, nil, contentType); part != nil {
+		_, form.err = io.WriteString(part, value)
 	}
 }
 
-func (form *multipartForm) file(name string, file File) {
-	contentType := file.ContentType
+// file writes a file part. Its content type is the file's, then the declared
+// one, then application/octet-stream.
+func (form *multipartForm) file(name, contentType string, file File) {
+	if file.ContentType != "" {
+		contentType = file.ContentType
+	}
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	part := form.part(name, `; filename="`+quoteEscaper.Replace(file.Name)+`"`, contentType)
-	if part != nil && file.Content != nil {
-		_, form.err = io.Copy(part, file.Content)
+	if part := form.part(name, &file.Name, contentType); part != nil && file.Content != nil {
+		_, form.err = io.Copy(part, contextReader{ctx: form.ctx, reader: file.Content})
 	}
 }
 
-func (form *multipartForm) json(name string, value any) {
+// json writes a JSON part, as application/json unless another content type
+// is declared.
+func (form *multipartForm) json(name, contentType string, value any) {
 	if form.err != nil {
 		return
 	}
@@ -697,21 +705,54 @@ func (form *multipartForm) json(name string, value any) {
 		form.err = err
 		return
 	}
-	if part := form.part(name, "", "application/json"); part != nil {
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	if part := form.part(name, nil, contentType); part != nil {
 		_, form.err = part.Write(encoded)
 	}
 }
 
-func (form *multipartForm) part(name, disposition, contentType string) io.Writer {
+// part starts a part. The standard library formats its disposition, so a name
+// or file name cannot change the part's headers, and a content type with a
+// line break is refused.
+func (form *multipartForm) part(name string, filename *string, contentType string) io.Writer {
+	if form.err == nil {
+		form.err = form.ctx.Err()
+	}
 	if form.err != nil {
 		return nil
 	}
+	parameters := map[string]string{"name": name}
+	if filename != nil {
+		parameters["filename"] = *filename
+	}
+	disposition := mime.FormatMediaType("form-data", parameters)
+	if disposition == "" || strings.ContainsAny(contentType, "\r\n") {
+		form.err = fmt.Errorf("multipart part %q has an invalid header", name)
+		return nil
+	}
 	header := make(textproto.MIMEHeader)
-	header.Set("Content-Disposition", `form-data; name="`+quoteEscaper.Replace(name)+`"`+disposition)
-	header.Set("Content-Type", contentType)
+	header.Set("Content-Disposition", disposition)
+	if contentType != "" {
+		header.Set("Content-Type", contentType)
+	}
 	part, err := form.writer.CreatePart(header)
 	form.err = err
 	return part
+}
+
+// contextReader stops a file copy once its context is done.
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (reader contextReader) Read(buffer []byte) (int, error) {
+	if err := reader.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return reader.reader.Read(buffer)
 }
 
 func (form *multipartForm) content() (requestContent, error) {
@@ -749,6 +790,9 @@ type EventStream struct {
 	lastID string
 	event  Event
 	err    error
+	// skipLF drops the LF of a CRLF whose CR ended the last line.
+	skipLF bool
+	started bool
 }
 
 func newEventStream(body io.ReadCloser) *EventStream {
@@ -771,12 +815,6 @@ func (stream *EventStream) Next() bool {
 				stream.err = err
 			}
 			return false
-		}
-		if n := len(line); n > 0 && line[n-1] == '\n' {
-			line = line[:n-1]
-		}
-		if n := len(line); n > 0 && line[n-1] == '\r' {
-			line = line[:n-1]
 		}
 		if len(line) == 0 {
 			if !hasData {
@@ -816,19 +854,37 @@ func (stream *EventStream) Next() bool {
 	}
 }
 
-// readLine returns the next line with its line ending. The line is valid until
-// the next call; a line longer than the read buffer is joined in stream.line.
+// readLine returns the next line without its ending, which is CRLF, LF or
+// CR. A leading byte order mark is dropped. The line is valid until the next
+// call. A line that the stream ends before ending is returned with io.EOF.
 func (stream *EventStream) readLine() ([]byte, error) {
-	line, err := stream.reader.ReadSlice('\n')
-	if err != bufio.ErrBufferFull {
-		return line, err
+	stream.line = stream.line[:0]
+	if stream.skipLF {
+		stream.skipLF = false
+		if next, err := stream.reader.Peek(1); err == nil && next[0] == '\n' {
+			_, _ = stream.reader.Discard(1)
+		}
 	}
-	stream.line = append(stream.line[:0], line...)
-	for err == bufio.ErrBufferFull {
-		line, err = stream.reader.ReadSlice('\n')
-		stream.line = append(stream.line, line...)
+	for {
+		if _, err := stream.reader.Peek(1); err != nil {
+			return stream.line, err
+		}
+		chunk, _ := stream.reader.Peek(stream.reader.Buffered())
+		end := bytes.IndexAny(chunk, "\r\n")
+		if end < 0 {
+			stream.line = append(stream.line, chunk...)
+			_, _ = stream.reader.Discard(len(chunk))
+			continue
+		}
+		stream.line = append(stream.line, chunk[:end]...)
+		stream.skipLF = chunk[end] == '\r'
+		_, _ = stream.reader.Discard(end + 1)
+		if !stream.started {
+			stream.started = true
+			stream.line = bytes.TrimPrefix(stream.line, []byte("\uFEFF"))
+		}
+		return stream.line, nil
 	}
-	return stream.line, err
 }
 
 // Event returns the event that the last call to Next read.

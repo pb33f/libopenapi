@@ -39,6 +39,7 @@ func TestCompositionConstrainsOnlyMatchesDeclaredPropertyGroups(t *testing.T) {
 		{"nil member", parent(nil), false},
 		{"unresolved member", parent(highbase.CreateSchemaProxy(nil)), false},
 		{"new property", parent(member(&highbase.Schema{Properties: props("c")})), false},
+		{"new required property", parent(member(&highbase.Schema{Required: []string{"email"}})), false},
 		{"typed member", parent(member(&highbase.Schema{Type: []string{"string"}})), false},
 		{"nested member", parent(member(&highbase.Schema{OneOf: []*highbase.SchemaProxy{member(&highbase.Schema{})}})), false},
 		{"items member", parent(member(&highbase.Schema{Items: &highbase.DynamicValue[*highbase.SchemaProxy, bool]{N: 1, B: true}})), false},
@@ -114,4 +115,22 @@ func TestNullEnumReportsOnlyLossyShapes(t *testing.T) {
 // componentsSpec wraps component schemas in an OpenAPI 3.1 document.
 func componentsSpec(components string) string {
 	return "openapi: 3.1.0\ninfo: {title: test, version: 1.0.0}\npaths: {}\ncomponents:\n  schemas:" + components
+}
+
+// TestSchemaIRsKeepConstraintMembers covers emitters other than Go. They can
+// express "one of these groups of fields", so SchemaIRs keeps the members.
+func TestSchemaIRsKeepConstraintMembers(t *testing.T) {
+	irs, _, err := NewGenerator().SchemaIRs(componentsFromSpec(t, componentsSpec(`
+    Contact:
+      type: object
+      properties:
+        email: {type: string}
+        phone: {type: string}
+      oneOf:
+        - required: [email]
+        - required: [phone]
+`)))
+	if err != nil || len(irs) != 1 || irs[0].Kind != KindUnion {
+		t.Fatalf("SchemaIRs dropped the constraint members: %+v, %v", irs, err)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
+	"github.com/pb33f/libopenapi/generator/sdk"
 )
 
 // resolveModelTypes rewrites each model type in view to the Go type that the
@@ -117,4 +118,24 @@ func followPointer(seen map[string]struct{}, proxy *highbase.SchemaProxy) bool {
 	}
 	seen[ref] = struct{}{}
 	return true
+}
+
+// usesEventStream reports whether any operation can return a
+// text/event-stream success response, so the SDK declares Event and
+// EventStream.
+func usesEventStream(contract *sdk.Contract) bool {
+	for _, operation := range contract.Operations {
+		if operation == nil {
+			continue
+		}
+		for _, response := range operation.Responses {
+			if response == nil || response.Content == nil || !statusIsSuccess(normalizeStatus(response.Status)) {
+				continue
+			}
+			if _, stream := response.Content.Get(eventStreamMedia); stream {
+				return true
+			}
+		}
+	}
+	return false
 }

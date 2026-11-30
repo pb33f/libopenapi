@@ -8,10 +8,10 @@ import highbase "github.com/pb33f/libopenapi/datamodel/high/base"
 // CompositionConstrainsOnly reports whether the oneOf and anyOf members of an
 // object schema only constrain the properties the object declares, as in
 // "send exactly one of these groups of fields". Each member is then an inline
-// object schema that uses no property the parent does not declare and adds no
-// shape of its own: it can set required, not, and validation keywords, and it
-// can narrow a declared property. The generator renders such a schema as the
-// declared object and does not walk its members for shape.
+// object schema that names no property the parent does not declare, in
+// properties or required, and adds no shape of its own: it can set not and
+// validation keywords and narrow a declared property. Go rendering renders
+// such a schema as the declared object and does not walk its members.
 func CompositionConstrainsOnly(schema *highbase.Schema) bool {
 	if schema == nil || len(schema.AllOf) > 0 || (len(schema.OneOf) == 0 && len(schema.AnyOf) == 0) ||
 		schema.Properties == nil || schema.Properties.Len() == 0 || !objectOrUntyped(schema) {
@@ -43,6 +43,11 @@ func constrainsDeclaredProperties(member *highbase.SchemaProxy, parent *highbase
 			if _, declared := parent.Properties.Get(name); !declared {
 				return false
 			}
+		}
+	}
+	for _, name := range schema.Required {
+		if _, declared := parent.Properties.Get(name); !declared {
+			return false
 		}
 	}
 	return true
