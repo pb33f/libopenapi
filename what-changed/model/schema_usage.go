@@ -176,10 +176,8 @@ func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
 	// document is walked again with every oneOf shared, and only what that reaches through those keywords is added.
 	// Nothing tells what the model leaves out around a $ref whose value is an alias, so there all of that walk counts.
 	if w.madeExclusive && (w.throughDropped || w.unreadRef) {
+		// The walk reaches the same schemas whichever unions it shares, and the first one found the document known.
 		shared := walk(true)
-		if shared.unknown {
-			return nil
-		}
 		if w.unreadRef {
 			return shared.usage()
 		}
