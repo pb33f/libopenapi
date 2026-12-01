@@ -467,3 +467,30 @@ func TestClosedResponseNewPropertyHonoursConfiguredRules(t *testing.T) {
 		assert.Equal(t, 1, ch.TotalBreakingChanges(), restriction)
 	}
 }
+
+// A property that a patternProperties entry already admitted is not new to an old client.
+func TestClosedResponseNewPropertyAdmittedByPattern(t *testing.T) {
+	const declared = "\n        extra: {type: string}"
+	closed := func(pattern string) string {
+		return "additionalProperties: false\n      patternProperties: {" + pattern + "}"
+	}
+	for _, tc := range []struct {
+		name     string
+		pattern  string
+		breaking int
+	}{
+		{"same schema", "'^ex': {type: string}", 0},
+		{"different schema", "'^ex': {type: integer}", 1},
+		{"name not matched", "'^zz': {type: string}", 1},
+		{"invalid pattern", "'[': {type: string}", 1},
+		{"one of two matches differs", "'^ex': {type: string}, 'tra$': {type: integer}", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := compareUsageDocuments(t,
+				usageSpec(usageResponseOnly, closedWidget("", closed(tc.pattern))),
+				usageSpec(usageResponseOnly, closedWidget(declared, closed(tc.pattern))))
+			require.NotNil(t, ch)
+			assert.Equal(t, tc.breaking, ch.TotalBreakingChanges())
+		})
+	}
+}

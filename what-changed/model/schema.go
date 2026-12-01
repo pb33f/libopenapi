@@ -667,13 +667,15 @@ func checkSchemaXML(lSchema *base.Schema, rSchema *base.Schema, changes *[]*Chan
 }
 
 // mappedAdditionRule keeps the rule for properties on the other keywords that map names to schemas.
-func mappedAdditionRule() bool { return BreakingAdded(CompSchema, PropProperties) }
+func mappedAdditionRule(string, *base.SchemaProxy) bool {
+	return BreakingAdded(CompSchema, PropProperties)
+}
 
 func (c *schemaComparison) checkMappedSchemaOfASchema(
 	lSchema,
 	rSchema *orderedmap.Map[low.KeyReference[string], low.ValueReference[*base.SchemaProxy]],
 	changes *[]*Change,
-	addedBreaking func() bool,
+	addedBreaking func(name string, added *base.SchemaProxy) bool,
 ) map[string]*SchemaChanges {
 	if orderedmap.Len(lSchema) == 0 && orderedmap.Len(rSchema) == 0 {
 		return nil
@@ -705,7 +707,7 @@ func (c *schemaComparison) checkMappedSchemaOfASchema(
 
 func (c *schemaComparison) buildProperty(lProps, rProps []string, lEntities, rEntities map[string]*base.SchemaProxy,
 	propChanges map[string]*SchemaChanges, changes *[]*Change, rKeyNodes, lKeyNodes map[string]*yaml.Node,
-	addedBreaking func() bool,
+	addedBreaking func(name string, added *base.SchemaProxy) bool,
 ) {
 	type propertyTask struct {
 		key         string
@@ -741,7 +743,7 @@ func (c *schemaComparison) buildProperty(lProps, rProps []string, lEntities, rEn
 				if !slices.Contains(lProps, rProps[w]) {
 					// new property added.
 					CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
-						nil, rKeyNodes[rProps[w]], addedBreaking(), nil, rEntities[rProps[w]])
+						nil, rKeyNodes[rProps[w]], addedBreaking(rProps[w], rEntities[rProps[w]]), nil, rEntities[rProps[w]])
 				}
 				if !slices.Contains(rProps, lProps[w]) {
 					CreateChange(changes, ObjectRemoved, v3.PropertiesLabel,
@@ -772,7 +774,7 @@ func (c *schemaComparison) buildProperty(lProps, rProps []string, lEntities, rEn
 				checkProperty(rProps[w], lEntities[rProps[w]], rEntities[rProps[w]])
 			} else {
 				CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
-					nil, rKeyNodes[rProps[w]], addedBreaking(), nil, rEntities[rProps[w]])
+					nil, rKeyNodes[rProps[w]], addedBreaking(rProps[w], rEntities[rProps[w]]), nil, rEntities[rProps[w]])
 			}
 		}
 	}
@@ -784,7 +786,7 @@ func (c *schemaComparison) buildProperty(lProps, rProps []string, lEntities, rEn
 				checkProperty(propName, lEntities[propName], rEntities[propName])
 			} else {
 				CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
-					nil, rKeyNodes[propName], addedBreaking(), nil, rEntities[propName])
+					nil, rKeyNodes[propName], addedBreaking(propName, rEntities[propName]), nil, rEntities[propName])
 			}
 		}
 		for _, propName := range lProps {

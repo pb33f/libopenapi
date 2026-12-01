@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"iter"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel/low/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/libopenapi/index"
+	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
 )
 
@@ -50,20 +52,42 @@ func (d documentComparison) exclusively(l, r *base.SchemaProxy, direction schema
 		d.left().direction(l) == direction && d.right().direction(r) == direction
 }
 
-func reportsBreaking() bool    { return true }
-func reportsNonBreaking() bool { return false }
+func reportsBreaking(string, *base.SchemaProxy) bool    { return true }
+func reportsNonBreaking(string, *base.SchemaProxy) bool { return false }
 
 // propertyAdditionRule decides whether a new property is breaking. An old client that validates a
 // closed response strictly rejects every response that carries the property, required or not.
 // Only a schema that closes its properties pays for the usage lookup.
-func (d documentComparison) propertyAdditionRule(l, r *base.SchemaProxy, old *base.Schema) func() bool {
+func (d documentComparison) propertyAdditionRule(l, r *base.SchemaProxy, old *base.Schema) func(string, *base.SchemaProxy) bool {
 	if BreakingAdded(CompSchema, PropProperties) {
 		return reportsBreaking
 	}
 	if old == nil || (!restrictsProperties(old.AdditionalProperties.Value) && !restrictsProperties(old.UnevaluatedProperties.Value)) {
 		return reportsNonBreaking
 	}
-	return func() bool { return d.exclusively(l, r, responseSchema) }
+	return func(name string, added *base.SchemaProxy) bool {
+		return d.exclusively(l, r, responseSchema) && !patternPropertiesAccept(old, name, added)
+	}
+}
+
+// patternPropertiesAccept reports whether the old schema already admitted the property through its
+// patternProperties, so old clients accept it. Only an identical schema is proof of that.
+func patternPropertiesAccept(old *base.Schema, name string, added *base.SchemaProxy) bool {
+	if added == nil || orderedmap.Len(old.PatternProperties.Value) == 0 {
+		return false
+	}
+	matched := false
+	for key, value := range old.PatternProperties.Value.FromOldest() {
+		re, err := regexp.Compile(key.Value)
+		if err != nil || !re.MatchString(name) {
+			continue
+		}
+		if value.Value == nil || value.Value.Hash() != added.Hash() {
+			return false
+		}
+		matched = true
+	}
+	return matched
 }
 
 // requiredAdditionRule checks a closed response's declared names once, even when many become required.
