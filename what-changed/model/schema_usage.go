@@ -50,6 +50,22 @@ func (d documentComparison) exclusively(l, r *base.SchemaProxy, direction schema
 		d.left().direction(l) == direction && d.right().direction(r) == direction
 }
 
+func reportsBreaking() bool    { return true }
+func reportsNonBreaking() bool { return false }
+
+// propertyAdditionRule decides whether a new property is breaking. An old client that validates a
+// closed response strictly rejects every response that carries the property, required or not.
+// Only a schema that closes its properties pays for the usage lookup.
+func (d documentComparison) propertyAdditionRule(l, r *base.SchemaProxy, old *base.Schema) func() bool {
+	if BreakingAdded(CompSchema, PropProperties) {
+		return reportsBreaking
+	}
+	if old == nil || (!restrictsProperties(old.AdditionalProperties.Value) && !restrictsProperties(old.UnevaluatedProperties.Value)) {
+		return reportsNonBreaking
+	}
+	return func() bool { return d.exclusively(l, r, responseSchema) }
+}
+
 // requiredAdditionRule checks a closed response's declared names once, even when many become required.
 func (d documentComparison) requiredAdditionRule(l, r *base.SchemaProxy, old, next *base.Schema) func(string) bool {
 	breaking := BreakingAdded(CompSchema, PropRequired)
@@ -70,7 +86,16 @@ func (d documentComparison) requiredAdditionRule(l, r *base.SchemaProxy, old, ne
 		view.Required = next.Required
 		return view.Hash() != next.Hash()
 	})
-	return func(name string) bool { return !declared[name] && otherChanges() }
+	// A new property is reported as breaking on its own, so requiring it does not count twice.
+	introduced := func(name string) bool {
+		for key := range next.Properties.Value.KeysFromOldest() {
+			if key.Value == name {
+				return true
+			}
+		}
+		return false
+	}
+	return func(name string) bool { return !declared[name] && !introduced(name) && otherChanges() }
 }
 
 func restrictsProperties(rule *base.SchemaDynamicValue[*base.SchemaProxy, bool]) bool {
