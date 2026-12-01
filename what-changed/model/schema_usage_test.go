@@ -257,7 +257,17 @@ func TestRequiredClosedResponse(t *testing.T) {
 			next := strings.Replace(old, "required: [name]", "required: [name, id]", 1)
 			requireEntryBreaking(t, old, next, false)
 			// Property names are case sensitive. An old validator still rejects lowercase id.
-			requireEntryBreaking(t, strings.Replace(old, "id: {", "ID: {", 1), next, true)
+			// The new property is the breaking change, so requiring it does not count again.
+			ch := compareUsageDocuments(t, strings.Replace(old, "id: {", "ID: {", 1), next)
+			require.NotNil(t, ch)
+			for _, c := range ch.GetAllChanges() {
+				switch {
+				case c.Property == v3.RequiredLabel:
+					assert.False(t, c.Breaking)
+				case c.ChangeType == ObjectAdded:
+					assert.True(t, c.Breaking)
+				}
+			}
 		})
 	}
 }
@@ -382,4 +392,105 @@ func TestRequiredNewPatternInClosedResponse(t *testing.T) {
 	old := usageSpec(usageResponseOnly, `    Widget: {type: object, additionalProperties: false, properties: {name: {type: string}}, required: [name]}`)
 	next := strings.Replace(old, "required: [name]", "patternProperties: {'^id$': {type: string}}, required: [name, id]", 1)
 	requireEntryBreaking(t, old, next, true)
+}
+
+const usageClosedWidget = `    Widget:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}%s
+      %s`
+
+func closedWidget(extra, restriction string) string {
+	return fmt.Sprintf(usageClosedWidget, extra, restriction)
+}
+
+func TestClosedResponseNewProperty(t *testing.T) {
+	const declared = "\n        extra: {type: string}"
+	const closed = "additionalProperties: false"
+	for _, tc := range []struct {
+		name        string
+		left, right string
+		changes     int
+		breaking    int
+	}{
+		{"optional property", closedWidget("", closed), closedWidget(declared, closed), 1, 1},
+		{"required property", closedWidget("", closed),
+			strings.Replace(closedWidget(declared, closed), "required: [name]", "required: [name, extra]", 1), 2, 1},
+		{"existing property made required", closedWidget(declared, closed),
+			strings.Replace(closedWidget(declared, closed), "required: [name]", "required: [name, extra]", 1), 1, 0},
+		{"unevaluatedProperties", closedWidget("", "unevaluatedProperties: false"), closedWidget(declared, "unevaluatedProperties: false"), 1, 1},
+		{"dictionary value", closedWidget("", "additionalProperties: {type: string}"), closedWidget(declared, "additionalProperties: {type: string}"), 1, 1},
+		{"open schema", closedWidget("", "additionalProperties: true"), closedWidget(declared, "additionalProperties: true"), 1, 0},
+		{"unspecified additionalProperties", closedWidget("", ""), closedWidget(declared, ""), 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := compareUsageDocuments(t, usageSpec(usageResponseOnly, tc.left), usageSpec(usageResponseOnly, tc.right))
+			require.NotNil(t, ch)
+			assert.Equal(t, tc.changes, ch.TotalChanges())
+			assert.Equal(t, tc.breaking, ch.TotalBreakingChanges())
+		})
+	}
+}
+
+// A closed schema that a request also uses is not covered by the response rule.
+func TestClosedNewPropertyNeedsExclusiveResponseUse(t *testing.T) {
+	const declared = "\n        extra: {type: string}"
+	left, right := closedWidget("", "additionalProperties: false"), closedWidget(declared, "additionalProperties: false")
+	for _, op := range []string{usageRequestOnly, usageShared, usageUnused, usageCallback} {
+		ch := compareUsageDocuments(t, usageSpec(op, left), usageSpec(op, right))
+		require.NotNil(t, ch)
+		assert.Equal(t, 1, ch.TotalChanges())
+		assert.Zero(t, ch.TotalBreakingChanges())
+	}
+	// Both documents must agree that only responses use the schema.
+	for _, tc := range []struct{ left, right string }{{usageShared, usageResponseOnly}, {usageResponseOnly, usageShared}} {
+		ch := compareUsageDocuments(t, usageSpec(tc.left, left), usageSpec(tc.right, right))
+		require.NotNil(t, ch)
+		for _, c := range ch.GetAllChanges() {
+			if c.Property == v3.PropertiesLabel {
+				assert.False(t, c.Breaking)
+			}
+		}
+	}
+}
+
+func TestClosedResponseNewPropertyHonoursConfiguredRules(t *testing.T) {
+	defer ResetActiveBreakingRulesConfig()
+	SetActiveBreakingRulesConfig(&BreakingRulesConfig{Schema: &SchemaRules{Properties: rule(true, false, true)}})
+	const declared = "\n        extra: {type: string}"
+	for _, restriction := range []string{"additionalProperties: true", "additionalProperties: false"} {
+		ch := compareUsageDocuments(t,
+			usageSpec(usageResponseOnly, closedWidget("", restriction)),
+			usageSpec(usageResponseOnly, closedWidget(declared, restriction)))
+		require.NotNil(t, ch)
+		assert.Equal(t, 1, ch.TotalBreakingChanges(), restriction)
+	}
+}
+
+// A property that a patternProperties entry already admitted is not new to an old client.
+func TestClosedResponseNewPropertyAdmittedByPattern(t *testing.T) {
+	const declared = "\n        extra: {type: string}"
+	closed := func(pattern string) string {
+		return "additionalProperties: false\n      patternProperties: {" + pattern + "}"
+	}
+	for _, tc := range []struct {
+		name     string
+		pattern  string
+		breaking int
+	}{
+		{"same schema", "'^ex': {type: string}", 0},
+		{"different schema", "'^ex': {type: integer}", 1},
+		{"name not matched", "'^zz': {type: string}", 1},
+		{"invalid pattern", "'[': {type: string}", 1},
+		{"one of two matches differs", "'^ex': {type: string}, 'tra$': {type: integer}", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := compareUsageDocuments(t,
+				usageSpec(usageResponseOnly, closedWidget("", closed(tc.pattern))),
+				usageSpec(usageResponseOnly, closedWidget(declared, closed(tc.pattern))))
+			require.NotNil(t, ch)
+			assert.Equal(t, tc.breaking, ch.TotalBreakingChanges())
+		})
+	}
 }
