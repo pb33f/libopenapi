@@ -98,8 +98,11 @@ func (h *Header) Hash() uint64 {
 			hsh.WriteString(h.Style.Value)
 			hsh.WriteByte(low.HASH_PIPE)
 		}
-		low.HashBool(hsh, h.Explode.Value)
-		hsh.WriteByte(low.HASH_PIPE)
+		// explode's default depends on style, so an explicit value is hashed apart from an absent one.
+		if !h.Explode.IsEmpty() {
+			low.HashBool(hsh, h.Explode.Value)
+			hsh.WriteByte(low.HASH_PIPE)
+		}
 		low.HashBool(hsh, h.AllowReserved.Value)
 		hsh.WriteByte(low.HASH_PIPE)
 		if h.Schema.Value != nil {
