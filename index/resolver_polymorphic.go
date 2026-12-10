@@ -21,14 +21,14 @@ func (resolver *Resolver) extractPolymorphicRelatives(
 		if k, v := utils.FindKeyNodeTop("items", node.Content[index+1].Content); v != nil {
 			if utils.IsNodeMap(v) {
 				if d, _, l := utils.IsNodeRefValue(v); d {
-					resolver.visitPolymorphicReference(ref, keywordNode.Value, k, l, state, index)
+					resolver.visitPolymorphicReference(ref, keywordNode.Value, k, l, utils.GetRefValueNode(v), state, index)
 				}
 			}
 		} else {
 			v := node.Content[index+1]
 			if utils.IsNodeMap(v) {
 				if d, _, l := utils.IsNodeRefValue(v); d {
-					resolver.visitPolymorphicReference(ref, keywordNode.Value, node.Content[index], l, state, index)
+					resolver.visitPolymorphicReference(ref, keywordNode.Value, node.Content[index], l, utils.GetRefValueNode(v), state, index)
 				}
 			}
 		}
@@ -39,7 +39,7 @@ func (resolver *Resolver) extractPolymorphicRelatives(
 			v := node.Content[index+1].Content[q]
 			if utils.IsNodeMap(v) {
 				if d, _, l := utils.IsNodeRefValue(v); d {
-					resolver.visitPolymorphicReference(ref, keywordNode.Value, node.Content[index], l, state, index)
+					resolver.visitPolymorphicReference(ref, keywordNode.Value, node.Content[index], l, utils.GetRefValueNode(v), state, index)
 				} else {
 					found = append(found, resolver.extractRelativesWithState(ref, v, keywordNode, state.descend(), walkPath)...)
 				}
@@ -54,10 +54,11 @@ func (resolver *Resolver) visitPolymorphicReference(
 	polymorphicType string,
 	parentNode *yaml.Node,
 	lookup string,
+	lookupNode *yaml.Node,
 	state relativeWalkState,
 	loopIndex int,
 ) {
-	def := resolver.buildDefPathWithSchemaBase(ref, lookup, state.schemaIDBase)
+	def := resolver.buildDefPathWithSchemaBase(resolver.baseReferenceForNode(ref, lookupNode), lookup, state.schemaIDBase)
 	mappedRefs, _ := resolver.specIndex.SearchIndexForReference(def)
 	if mappedRefs == nil || mappedRefs.Circular {
 		return

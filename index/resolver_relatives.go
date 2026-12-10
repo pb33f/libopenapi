@@ -181,7 +181,8 @@ func (resolver *Resolver) extractRelativeReference(
 		return nil, true, true
 	}
 
-	definition, fullDef := resolver.buildRelativeLookupDefinitions(ref, value, state.schemaIDBase)
+	base := resolver.baseReferenceForNode(ref, node.Content[keyIndex+1])
+	definition, fullDef := resolver.buildRelativeLookupDefinitions(base, value, state.schemaIDBase)
 	searchRef := &Reference{
 		Definition:     definition,
 		FullDefinition: fullDef,
