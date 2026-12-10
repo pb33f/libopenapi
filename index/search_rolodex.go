@@ -205,3 +205,44 @@ func checkOrigin(check originCheck) (*NodeOrigin, bool) {
 	}
 	return nil, false
 }
+
+// indexHoldingNode returns the index whose own parse placed node at its line and column, checking the index for the
+// file at hint first. It returns nil when no index holds that exact node, for example when a parent node shares the
+// node's position.
+func (r *Rolodex) indexHoldingNode(node *yaml.Node, hint string) *SpecIndex {
+	if node == nil {
+		return nil
+	}
+	root := r.GetRootIndex()
+	if hint != "" {
+		hinted := root
+		if root == nil || root.specAbsolutePath != hint {
+			r.indexLock.Lock()
+			hinted = r.indexMap[hint]
+			r.indexLock.Unlock()
+		}
+		if hinted.holdsNode(node) {
+			return hinted
+		}
+	}
+	if root.holdsNode(node) {
+		return root
+	}
+	for _, idx := range r.GetIndexes() {
+		if idx.holdsNode(node) {
+			return idx
+		}
+	}
+	return nil
+}
+
+// holdsNode reports whether node is the node this index's own parse placed at its line and column.
+func (index *SpecIndex) holdsNode(node *yaml.Node) bool {
+	if index == nil || node == nil {
+		return false
+	}
+	index.awaitNodeMap()
+	index.nodeMapLock.RLock()
+	defer index.nodeMapLock.RUnlock()
+	return lookupNodeLines(index.nodeLines, node.Line, node.Column) == node
+}
