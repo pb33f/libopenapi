@@ -12,6 +12,7 @@ import (
 	"github.com/pb33f/libopenapi/index"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/testify/assert"
+	"github.com/pb33f/testify/require"
 )
 
 func TestResponse_Build_Schema(t *testing.T) {
@@ -106,5 +107,37 @@ headers:
 
 	// hash
 	assert.Equal(t, n.Hash(), n2.Hash())
+	assert.Equal(t, 1, orderedmap.Len(n.GetExtensions()))
+}
+
+// every key under a Swagger 2 response's headers is a header name, so x- headers are kept.
+func TestResponse_Build_AllowXPrefixHeader(t *testing.T) {
+	yml := `description: ok
+headers:
+  x-rate-limit:
+    type: integer
+  X-Request-Id:
+    type: string
+  heady:
+    type: boolean
+x-herbs: missing`
+
+	var idxNode yaml.Node
+	_ = yaml.Unmarshal([]byte(yml), &idxNode)
+	idx := index.NewSpecIndex(&idxNode)
+
+	var n Response
+	err := low.BuildModel(idxNode.Content[0], &n)
+	assert.NoError(t, err)
+
+	err = n.Build(context.Background(), nil, idxNode.Content[0], idx)
+	assert.NoError(t, err)
+
+	assert.Equal(t, 3, orderedmap.Len(n.Headers.Value))
+	for name, typ := range map[string]string{"x-rate-limit": "integer", "X-Request-Id": "string", "heady": "boolean"} {
+		header := n.FindHeader(name)
+		require.NotNil(t, header, name)
+		assert.Equal(t, typ, header.Value.Type.Value)
+	}
 	assert.Equal(t, 1, orderedmap.Len(n.GetExtensions()))
 }
