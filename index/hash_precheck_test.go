@@ -30,26 +30,57 @@ func TestCheckHash_RootFieldsDecideBeforeHashing(t *testing.T) {
 	}
 }
 
-// A visited map grown by a large subtree is not returned to the pool; small hashes after it are unchanged.
-func TestHashNode_LargeVisitedMapIsNotPooled(t *testing.T) {
-	small := &yaml.Node{Kind: yaml.MappingNode, Line: 1, Column: 1}
-	for i := 0; i < 40; i++ {
-		small.Content = append(small.Content,
-			&yaml.Node{Kind: yaml.ScalarNode, Value: "k" + strconv.Itoa(i), Line: i + 2, Column: 1},
-			&yaml.Node{Kind: yaml.ScalarNode, Value: "v", Line: i + 2, Column: 5})
+// The admission decision: a map holding at most maxPooledVisited nodes goes back to visitedPool, a larger one to
+// largeVisitedPool, so a small hash never clears a large map.
+func TestVisitedPoolFor_SizeBoundary(t *testing.T) {
+	assert.Same(t, &visitedPool, visitedPoolFor(0))
+	assert.Same(t, &visitedPool, visitedPoolFor(maxPooledVisited))
+	assert.Same(t, &largeVisitedPool, visitedPoolFor(maxPooledVisited+1))
+}
+
+func TestGrowVisited_KeepsEveryEntry(t *testing.T) {
+	small := make(map[*yaml.Node]struct{}, maxPooledVisited+1)
+	nodes := make([]*yaml.Node, maxPooledVisited+1)
+	for i := range nodes {
+		nodes[i] = &yaml.Node{Kind: yaml.ScalarNode, Value: strconv.Itoa(i)}
+		small[nodes[i]] = struct{}{}
 	}
+	large := growVisited(small)
+	assert.Empty(t, small, "the small map is emptied before it is pooled")
+	assert.Len(t, large, len(nodes))
+	for _, node := range nodes {
+		assert.Contains(t, large, node)
+	}
+	clear(large)
+	largeVisitedPool.Put(large)
+}
+
+// hashChain returns a chain of n mappings, each holding a key and the next mapping, so a hash visits 2n-1 nodes.
+func hashChain(n int) *yaml.Node {
+	root := &yaml.Node{Kind: yaml.MappingNode, Line: 1, Column: 1}
+	current := root
+	for i := 1; i < n; i++ {
+		next := &yaml.Node{Kind: yaml.MappingNode, Line: i + 1, Column: 1}
+		current.Content = []*yaml.Node{{Kind: yaml.ScalarNode, Value: "k" + strconv.Itoa(i), Line: i + 1, Column: 1}, next}
+		current = next
+	}
+	return root
+}
+
+// Hashes on either side of the boundary, and small hashes after a large one, give the same result on every run.
+func TestHashNode_StableAcrossThePoolBoundary(t *testing.T) {
+	for _, size := range []int{maxPooledVisited / 2, maxPooledVisited, maxPooledVisited + 1, 4 * maxPooledVisited} {
+		ClearHashCache()
+		first := HashNode(hashChain(size))
+		ClearHashCache()
+		assert.Equal(t, first, HashNode(hashChain(size)), "chain of %d", size)
+	}
+
+	small := hashChain(40)
+	ClearHashCache()
 	before := HashNode(small)
 	ClearHashCache()
-
-	large := &yaml.Node{Kind: yaml.SequenceNode, Line: 1, Column: 1}
-	for i := 0; i < 3*maxPooledVisited; i++ {
-		large.Content = append(large.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "x", Line: i + 2, Column: 3})
-	}
-	HashNode(large)
+	HashNode(hashChain(4 * maxPooledVisited))
 	ClearHashCache()
-
 	assert.Equal(t, before, HashNode(small))
-	pooled := visitedPool.Get().(map[*yaml.Node]struct{})
-	assert.Empty(t, pooled)
-	visitedPool.Put(pooled)
 }

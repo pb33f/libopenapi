@@ -684,7 +684,8 @@ var stackPool = sync.Pool{
 	},
 }
 
-// maxPooledVisited is the largest visited map that HashNode returns to visitedPool.
+// maxPooledVisited is the most nodes a visited map from visitedPool holds. A hash that visits more nodes moves to a
+// map from largeVisitedPool.
 const maxPooledVisited = 1024
 
 // visitedPool pools visited maps for circular reference detection.
@@ -693,6 +694,34 @@ var visitedPool = sync.Pool{
 	New: func() interface{} {
 		return make(map[*yaml.Node]struct{}, 64)
 	},
+}
+
+// largeVisitedPool pools the visited maps of large hashes. clear is O(capacity), so a large map is reused only by
+// another large hash, which visits at least as many nodes as the clear costs; small hashes never receive one.
+var largeVisitedPool = sync.Pool{
+	New: func() interface{} {
+		return make(map[*yaml.Node]struct{}, 2*maxPooledVisited)
+	},
+}
+
+// visitedPoolFor returns the pool that a visited map holding size nodes belongs to.
+func visitedPoolFor(size int) *sync.Pool {
+	if size > maxPooledVisited {
+		return &largeVisitedPool
+	}
+	return &visitedPool
+}
+
+// growVisited moves the entries of a small visited map into a map from largeVisitedPool, and returns the small map
+// to visitedPool.
+func growVisited(small map[*yaml.Node]struct{}) map[*yaml.Node]struct{} {
+	large := largeVisitedPool.Get().(map[*yaml.Node]struct{})
+	for node := range small {
+		large[node] = struct{}{}
+	}
+	clear(small)
+	visitedPool.Put(small)
+	return large
 }
 
 // nodeHashCache caches hash results by node identity for repeated lookups. Its keys are weak, so it never keeps
@@ -779,10 +808,10 @@ func HashNode(n *yaml.Node) string {
 			*stackPtr = pooledStack[:0]
 			stackPool.Put(stackPtr)
 		}
-		// clear is O(capacity), so a map grown by one large subtree would slow every later small hash that reuses it.
-		if visited != nil && len(visited) <= maxPooledVisited {
+		if visited != nil {
+			pool := visitedPoolFor(len(visited))
 			clear(visited)
-			visitedPool.Put(visited)
+			pool.Put(visited)
 		}
 	}()
 
@@ -831,6 +860,9 @@ func HashNode(n *yaml.Node) string {
 				continue
 			}
 			visited[node] = struct{}{}
+			if len(visited) == maxPooledVisited+1 {
+				visited = growVisited(visited)
+			}
 		}
 
 		h.WriteString(node.Tag)
