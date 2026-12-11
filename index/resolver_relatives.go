@@ -281,7 +281,7 @@ func (resolver *Resolver) buildRelativeLookupDefinitions(ref *Reference, value, 
 			} else {
 				// Relative file path with a local parent — resolve against the parent's directory.
 				fileDef := strings.Split(ref.FullDefinition, "#/")
-				abs := resolver.resolveLocalRefPath(filepath.Dir(fileDef[0]), exp[0])
+				abs := resolver.resolveLocalRefPath(fileDef[0], filepath.Dir(fileDef[0]), exp[0])
 				fullDef = fmt.Sprintf("%s#/%s", abs, exp[1])
 			}
 		} else {
@@ -312,7 +312,7 @@ func (resolver *Resolver) buildRelativeLookupDefinitions(ref *Reference, value, 
 		if strings.HasPrefix(fileDef[0], "http") {
 			fullDef = resolveRefWithSchemaBase(value, fileDef[0])
 		} else {
-			fullDef = resolver.resolveLocalRefPath(filepath.Dir(fileDef[0]), exp[0])
+			fullDef = resolver.resolveLocalRefPath(fileDef[0], filepath.Dir(fileDef[0]), exp[0])
 		}
 	}
 
