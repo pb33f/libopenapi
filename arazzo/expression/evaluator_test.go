@@ -29,7 +29,7 @@ func fullContext(t *testing.T) *Context {
 	return &Context{
 		URL:        "https://api.example.com/pets",
 		Method:     "GET",
-		StatusCode: 200,
+		StatusCode: new(200),
 		RequestHeaders: map[string]string{
 			"X-Api-Key":    "abc123",
 			"Content-Type": "application/json",
@@ -959,4 +959,26 @@ func TestEvaluate_ResponseQuery_NotSupported(t *testing.T) {
 	_, err := Evaluate(Expression{Type: ResponseQuery, Property: "x"}, &Context{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "no response query parameters")
+}
+
+func TestEvaluate_StatusCodeWithoutAResponseIsNil(t *testing.T) {
+	val, err := Evaluate(Expression{Type: StatusCode}, &Context{})
+	assert.NoError(t, err)
+	assert.Nil(t, val)
+}
+
+func TestResolvePointer(t *testing.T) {
+	value := map[string]any{"a": []any{"x", "y"}}
+	got, err := ResolvePointer(value, "/a/1")
+	assert.NoError(t, err)
+	assert.Equal(t, "y", got)
+
+	_, err = ResolvePointer(value, "a")
+	assert.Error(t, err)
+}
+
+func TestNodeValue(t *testing.T) {
+	assert.Equal(t, int64(7), NodeValue(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "7"}))
+	sequence := &yaml.Node{Kind: yaml.SequenceNode}
+	assert.Same(t, sequence, NodeValue(sequence))
 }

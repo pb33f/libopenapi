@@ -588,7 +588,7 @@ func TestResolveYAMLNodeValue_ScalarNode(t *testing.T) {
 func TestResolveYAMLNodeValue_WithExpression(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 200}
+	exprCtx := &expression.Context{StatusCode: new(200)}
 
 	node := &yaml.Node{Kind: yaml.ScalarNode, Value: "$statusCode"}
 	val, err := engine.resolveYAMLNodeValue(node, exprCtx)
@@ -642,7 +642,7 @@ func TestResolveExpressionValues_PlainString(t *testing.T) {
 func TestResolveExpressionValues_ExpressionString(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 200}
+	exprCtx := &expression.Context{StatusCode: new(200)}
 
 	val, err := engine.resolveExpressionValues("$statusCode", exprCtx)
 	require.NoError(t, err)
@@ -652,7 +652,7 @@ func TestResolveExpressionValues_ExpressionString(t *testing.T) {
 func TestResolveExpressionValues_EmbeddedExpression(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 200}
+	exprCtx := &expression.Context{StatusCode: new(200)}
 
 	val, err := engine.resolveExpressionValues("Status is {$statusCode}", exprCtx)
 	require.NoError(t, err)
@@ -662,7 +662,7 @@ func TestResolveExpressionValues_EmbeddedExpression(t *testing.T) {
 func TestResolveExpressionValues_SliceWithExpressions(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 200}
+	exprCtx := &expression.Context{StatusCode: new(200)}
 
 	input := []any{"plain", "$statusCode", "another"}
 	val, err := engine.resolveExpressionValues(input, exprCtx)
@@ -687,7 +687,7 @@ func TestResolveExpressionValues_SliceWithError(t *testing.T) {
 func TestResolveExpressionValues_MapStringAny(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 200}
+	exprCtx := &expression.Context{StatusCode: new(200)}
 
 	input := map[string]any{
 		"code": "$statusCode",
@@ -716,7 +716,7 @@ func TestResolveExpressionValues_MapStringAny_WithError(t *testing.T) {
 func TestResolveExpressionValues_MapAnyAny(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 200}
+	exprCtx := &expression.Context{StatusCode: new(200)}
 
 	input := map[any]any{
 		"code": "$statusCode",
@@ -775,7 +775,7 @@ func TestResolveExpressionValues_NonStringPrimitives(t *testing.T) {
 func TestEvaluateStringValue_BareExpression(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 200}
+	exprCtx := &expression.Context{StatusCode: new(200)}
 
 	val, err := engine.evaluateStringValue("$statusCode", exprCtx)
 	require.NoError(t, err)
@@ -805,7 +805,7 @@ func TestEvaluateStringValue_BareExpressionEvalError(t *testing.T) {
 func TestEvaluateStringValue_EmbeddedSingleExpression(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 200}
+	exprCtx := &expression.Context{StatusCode: new(200)}
 
 	// Single embedded expression returns the raw value (not stringified)
 	val, err := engine.evaluateStringValue("{$statusCode}", exprCtx)
@@ -817,7 +817,7 @@ func TestEvaluateStringValue_EmbeddedMultipleExpressions(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
 	exprCtx := &expression.Context{
-		StatusCode: 200,
+		StatusCode: new(200),
 		URL:        "https://example.com",
 	}
 
@@ -829,7 +829,7 @@ func TestEvaluateStringValue_EmbeddedMultipleExpressions(t *testing.T) {
 func TestEvaluateStringValue_EmbeddedWithLiteralAndExpression(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 201}
+	exprCtx := &expression.Context{StatusCode: new(201)}
 
 	val, err := engine.evaluateStringValue("status: {$statusCode}!", exprCtx)
 	require.NoError(t, err)
@@ -921,7 +921,7 @@ func TestPopulateStepOutputs_ValidOutputs(t *testing.T) {
 	outputs.Set("statusResult", high.NewExpressionOutputValue("$statusCode"))
 	step := &high.Step{StepId: "s1", Outputs: outputs}
 	result := &StepResult{Outputs: make(map[string]any)}
-	exprCtx := &expression.Context{StatusCode: 201}
+	exprCtx := &expression.Context{StatusCode: new(201)}
 
 	err := engine.populateStepOutputs(step, nil, result, exprCtx)
 	require.NoError(t, err)
@@ -976,7 +976,7 @@ func TestPopulateWorkflowOutputs_ValidOutputs(t *testing.T) {
 	outputs.Set("finalStatus", high.NewExpressionOutputValue("$statusCode"))
 	wf := &high.Workflow{WorkflowId: "wf1", Outputs: outputs}
 	result := &WorkflowResult{Outputs: make(map[string]any)}
-	exprCtx := &expression.Context{StatusCode: 200, Outputs: make(map[string]any)}
+	exprCtx := &expression.Context{StatusCode: new(200), Outputs: make(map[string]any)}
 
 	err := engine.populateWorkflowOutputs(wf, result, exprCtx)
 	require.NoError(t, err)
@@ -2448,28 +2448,28 @@ func TestResolveFilePath_RelativeMultipleRoots(t *testing.T) {
 // ===========================================================================
 
 func TestEvaluateSimpleConditionString_GreaterThan(t *testing.T) {
-	ctx := &expression.Context{StatusCode: 300}
+	ctx := &expression.Context{StatusCode: new(300)}
 	ok, err := evaluateSimpleConditionString("$statusCode > 200", ctx, nil)
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
 
 func TestEvaluateSimpleConditionString_LessThan(t *testing.T) {
-	ctx := &expression.Context{StatusCode: 100}
+	ctx := &expression.Context{StatusCode: new(100)}
 	ok, err := evaluateSimpleConditionString("$statusCode < 200", ctx, nil)
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
 
 func TestEvaluateSimpleConditionString_GreaterEqual(t *testing.T) {
-	ctx := &expression.Context{StatusCode: 200}
+	ctx := &expression.Context{StatusCode: new(200)}
 	ok, err := evaluateSimpleConditionString("$statusCode >= 200", ctx, nil)
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
 
 func TestEvaluateSimpleConditionString_LessEqual(t *testing.T) {
-	ctx := &expression.Context{StatusCode: 200}
+	ctx := &expression.Context{StatusCode: new(200)}
 	ok, err := evaluateSimpleConditionString("$statusCode <= 200", ctx, nil)
 	require.NoError(t, err)
 	assert.True(t, ok)
@@ -2527,7 +2527,7 @@ func TestValidationResult_Error_MultipleErrors(t *testing.T) {
 func TestResolveExpressionValues_NestedMapAnyAny(t *testing.T) {
 	doc := &high.Arazzo{Arazzo: "1.0.1"}
 	engine := NewEngine(doc, nil, nil)
-	exprCtx := &expression.Context{StatusCode: 200}
+	exprCtx := &expression.Context{StatusCode: new(200)}
 
 	input := map[any]any{
 		"nested": map[string]any{

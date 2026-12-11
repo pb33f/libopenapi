@@ -329,7 +329,7 @@ func (e *Engine) preflightExecution(roots ...string) error {
 		}
 		if workflow.Outputs != nil {
 			for name, output := range workflow.Outputs.FromOldest() {
-				if output != nil && output.IsSelector() {
+				if selector, ok := output.GetSelector(); ok && !selectorSupported(selector) {
 					return &UnsupportedSelectorOutputError{
 						WorkflowId: workflowId,
 						OutputName: name,
@@ -353,7 +353,7 @@ func (e *Engine) preflightExecution(roots ...string) error {
 			}
 			if step.Outputs != nil {
 				for name, output := range step.Outputs.FromOldest() {
-					if output != nil && output.IsSelector() {
+					if selector, ok := output.GetSelector(); ok && !selectorSupported(selector) {
 						return &UnsupportedSelectorOutputError{
 							WorkflowId: workflowId,
 							StepId:     step.StepId,
@@ -369,8 +369,6 @@ func (e *Engine) preflightExecution(roots ...string) error {
 				return unsupported(workflowId, step.StepId, "action")
 			case step.CorrelationId != "":
 				return unsupported(workflowId, step.StepId, "correlationId")
-			case step.Timeout != nil:
-				return unsupported(workflowId, step.StepId, "timeout")
 			case len(step.DependsOn) > 0:
 				return unsupported(workflowId, step.StepId, "dependsOn")
 			case hasSelectorParameter(step.Parameters):

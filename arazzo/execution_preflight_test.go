@@ -21,8 +21,8 @@ func selectorOutputs(name string) *orderedmap.Map[string, *high.OutputValue] {
 	outputs := orderedmap.New[string, *high.OutputValue]()
 	outputs.Set(name, high.NewSelectorOutputValue(&high.Selector{
 		Context:  "$response.body",
-		Selector: "$.id",
-		Type:     "jsonpath",
+		Selector: "/order/id",
+		Type:     "xpath",
 	}))
 	return outputs
 }
@@ -65,7 +65,7 @@ func TestEngine_RunWorkflowPreflightsStepSelectorOutput(t *testing.T) {
 	assert.Equal(t, "call", typed.StepId)
 	assert.Equal(t, "selected", typed.OutputName)
 	assert.Equal(t,
-		`selector outputs are not supported by the execution engine: workflow "root" step "call" output "selected"`,
+		`selector output type is not supported by the execution engine: workflow "root" step "call" output "selected"`,
 		typed.Error())
 	assert.Empty(t, executor.operationIDs)
 }
@@ -83,7 +83,7 @@ func TestEngine_RunWorkflowPreflightsWorkflowSelectorOutput(t *testing.T) {
 	_, err := engine.RunWorkflow(context.Background(), "root", nil)
 	require.Error(t, err)
 	assert.Equal(t,
-		`selector outputs are not supported by the execution engine: workflow "root" output "selected"`,
+		`selector output type is not supported by the execution engine: workflow "root" output "selected"`,
 		err.Error())
 	assert.Empty(t, executor.operationIDs)
 }
@@ -284,7 +284,6 @@ func selectorValueNode() *yaml.Node {
 }
 
 func TestEngine_PreflightsDeferredExecutionFeaturesBeforeExecutor(t *testing.T) {
-	timeout := int64(1000)
 	tests := []struct {
 		name      string
 		field     string
@@ -301,9 +300,6 @@ func TestEngine_PreflightsDeferredExecutionFeaturesBeforeExecutor(t *testing.T) 
 		}},
 		{name: "correlation id", field: "correlationId", configure: func(_ *high.Workflow, step *high.Step) {
 			step.CorrelationId = "$message.header.X-Correlation-ID"
-		}},
-		{name: "timeout", field: "timeout", configure: func(_ *high.Workflow, step *high.Step) {
-			step.Timeout = &timeout
 		}},
 		{name: "step dependency", field: "dependsOn", configure: func(_ *high.Workflow, step *high.Step) {
 			step.DependsOn = []string{"earlier"}
@@ -429,7 +425,7 @@ func TestEngine_StepOutputsAreNotPartiallyPopulatedOnEvaluationFailure(t *testin
 		&high.Step{StepId: "step", Outputs: outputs},
 		&high.Workflow{WorkflowId: "workflow"},
 		stepResult,
-		&expression.Context{StatusCode: 200, Steps: map[string]*expression.StepContext{}},
+		&expression.Context{StatusCode: new(200), Steps: map[string]*expression.StepContext{}},
 	)
 	require.Error(t, err)
 	assert.Empty(t, stepResult.Outputs,
@@ -446,7 +442,7 @@ func TestEngine_WorkflowOutputsAreNotPartiallyPopulatedOnEvaluationFailure(t *te
 
 	workflowResult := &WorkflowResult{Outputs: make(map[string]any)}
 	exprCtx := &expression.Context{
-		StatusCode: 200,
+		StatusCode: new(200),
 		Steps:      map[string]*expression.StepContext{},
 		Outputs:    make(map[string]any),
 	}

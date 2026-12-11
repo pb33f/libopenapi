@@ -279,7 +279,7 @@ func TestGap_CriterionCachesAndHelpers(t *testing.T) {
 	caches.parseExpr = func(string) (expression.Expression, error) {
 		return expression.Expression{}, errors.New("parse failed")
 	}
-	_, err := evaluateExprString("$statusCode", &expression.Context{StatusCode: 200}, caches)
+	_, err := evaluateExprString("$statusCode", &expression.Context{StatusCode: new(200)}, caches)
 	require.Error(t, err)
 
 	assert.Equal(t, "7", sprintValue(int64(7)))
@@ -303,7 +303,7 @@ func TestGap_CriterionCachesAndHelpers(t *testing.T) {
 	_, err = evaluateJSONPathCriterion(&high.Criterion{
 		Condition: "$[",
 		Context:   "$statusCode",
-	}, &expression.Context{StatusCode: 200}, nil)
+	}, &expression.Context{StatusCode: new(200)}, nil)
 	require.Error(t, err)
 }
 

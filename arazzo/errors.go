@@ -4,9 +4,11 @@
 package arazzo
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Document errors
@@ -34,7 +36,8 @@ var (
 	ErrDuplicateStepId             = errors.New("duplicate stepId within workflow")
 	ErrStepMutualExclusion         = errors.New("step must have exactly one of operationId, operationPath, or workflowId")
 	ErrExecutorNotConfigured       = errors.New("executor is not configured")
-	ErrUnsupportedSelectorOutput   = errors.New("selector outputs are not supported by the execution engine")
+	ErrUnsupportedSelectorOutput   = errors.New("selector output type is not supported by the execution engine")
+	ErrStepTimeout                 = errors.New("step timed out")
 	ErrUnsupportedExecutionFeature = errors.New("Arazzo 1.1 execution feature is not supported by the execution engine")
 )
 
@@ -82,6 +85,22 @@ func (e *UnsupportedSelectorOutputError) Error() string {
 // Unwrap exposes ErrUnsupportedSelectorOutput for errors.Is.
 func (e *UnsupportedSelectorOutputError) Unwrap() error {
 	return ErrUnsupportedSelectorOutput
+}
+
+// StepTimeoutError identifies a step that failed to complete within its allotted timeout window.
+type StepTimeoutError struct {
+	StepId  string
+	Timeout time.Duration
+}
+
+// Error returns the step and its timeout.
+func (e *StepTimeoutError) Error() string {
+	return fmt.Sprintf("step %q did not complete within its timeout of %s", e.StepId, e.Timeout)
+}
+
+// Unwrap exposes ErrStepTimeout and context.DeadlineExceeded for errors.Is.
+func (e *StepTimeoutError) Unwrap() []error {
+	return []error{ErrStepTimeout, context.DeadlineExceeded}
 }
 
 // Parameter errors

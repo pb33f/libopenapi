@@ -18,11 +18,11 @@ func TestEvaluateCriterion_SimpleCondition_StatusCodeComparison(t *testing.T) {
 		Condition: "$statusCode == 200",
 	}
 
-	ok, err := EvaluateCriterion(criterion, &expression.Context{StatusCode: 200})
+	ok, err := EvaluateCriterion(criterion, &expression.Context{StatusCode: new(200)})
 	require.NoError(t, err)
 	assert.True(t, ok)
 
-	ok, err = EvaluateCriterion(criterion, &expression.Context{StatusCode: 500})
+	ok, err = EvaluateCriterion(criterion, &expression.Context{StatusCode: new(500)})
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -58,4 +58,36 @@ func TestEvaluateCriterion_SimpleCondition_NumberAndBooleanLiterals(t *testing.T
 		require.NoError(t, err, condition)
 		assert.Equal(t, want, ok, condition)
 	}
+}
+
+func TestEvaluateCriterion_SimpleCondition_Null(t *testing.T) {
+	tests := []struct {
+		condition  string
+		statusCode *int
+		want       bool
+	}{
+		{"$statusCode == null", nil, true},
+		{"$statusCode != null", nil, false},
+		{"$statusCode == 200", nil, false},
+		{"$statusCode != 200", nil, true},
+		{"$statusCode < 500", nil, false},
+		{"$statusCode > 500", nil, false},
+		{"$statusCode <= 500", nil, false},
+		{"$statusCode >= 500", nil, false},
+		{"null == $statusCode", nil, true},
+		{"$statusCode", nil, false},
+		{"$statusCode == null", new(200), false},
+	}
+	for _, test := range tests {
+		t.Run(test.condition, func(t *testing.T) {
+			ok, err := EvaluateCriterion(&high.Criterion{Condition: test.condition}, &expression.Context{StatusCode: test.statusCode})
+			require.NoError(t, err)
+			assert.Equal(t, test.want, ok)
+		})
+	}
+}
+
+func TestCompareSimpleValues_UnsupportedOperatorWithNull(t *testing.T) {
+	_, err := compareSimpleValues(nil, int64(1), "~=")
+	require.Error(t, err)
 }
