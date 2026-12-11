@@ -134,6 +134,17 @@ func TestResolver_BaseReferenceForNode(t *testing.T) {
 	assert.Nil(t, resolver.baseReferenceForNode(nil, recordValue))
 	assert.Nil(t, rolodex.indexHoldingNode(nil, response.GetSpecAbsolutePath()))
 	assert.False(t, (*SpecIndex)(nil).holdsNode(recordValue))
+
+	// a node in the root document is found even when the hinted file does not hold it
+	rootValue := utils.GetRefValueNode(findMappingWithRef(rolodex.GetRootIndex().GetRootNode(), "droplets/get_policy.yml"))
+	require.NotNil(t, rootValue)
+	assert.Same(t, rolodex.GetRootIndex(), rolodex.indexHoldingNode(rootValue, response.GetSpecAbsolutePath()))
+
+	// an index without a rolodex keeps the walked reference
+	var standalone yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("type: object\n"), &standalone))
+	loneResolver := NewResolver(NewSpecIndexWithConfig(&standalone, CreateClosedAPIIndexConfig()))
+	assert.Same(t, responseRef, loneResolver.baseReferenceForNode(responseRef, recordValue))
 }
 
 // findMappingWithRef returns the mapping node under node whose $ref is ref.
