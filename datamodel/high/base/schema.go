@@ -416,20 +416,20 @@ func NewSchema(schema *base.Schema) *Schema {
 		}
 	}
 
-	props := orderedmap.New[string, *SchemaProxy]()
 	if !schema.Properties.IsEmpty() {
+		props := orderedmap.New[string, *SchemaProxy]()
 		s.Properties = props
-	}
-	for name, schemaProxy := range schema.Properties.Value.FromOldest() {
-		buildProps(name, schemaProxy, props, 0)
+		for name, schemaProxy := range schema.Properties.Value.FromOldest() {
+			buildProps(name, schemaProxy, props, 0)
+		}
 	}
 
-	dependents := orderedmap.New[string, *SchemaProxy]()
 	if !schema.DependentSchemas.IsEmpty() {
+		dependents := orderedmap.New[string, *SchemaProxy]()
 		s.DependentSchemas = dependents
-	}
-	for name, schemaProxy := range schema.DependentSchemas.Value.FromOldest() {
-		buildProps(name, schemaProxy, dependents, 1)
+		for name, schemaProxy := range schema.DependentSchemas.Value.FromOldest() {
+			buildProps(name, schemaProxy, dependents, 1)
+		}
 	}
 
 	// Handle DependentRequired
@@ -441,12 +441,12 @@ func NewSchema(schema *base.Schema) *Schema {
 		s.DependentRequired = depRequired
 	}
 
-	patternProps := orderedmap.New[string, *SchemaProxy]()
 	if !schema.PatternProperties.IsEmpty() {
+		patternProps := orderedmap.New[string, *SchemaProxy]()
 		s.PatternProperties = patternProps
-	}
-	for name, schemaProxy := range schema.PatternProperties.Value.FromOldest() {
-		buildProps(name, schemaProxy, patternProps, 2)
+		for name, schemaProxy := range schema.PatternProperties.Value.FromOldest() {
+			buildProps(name, schemaProxy, patternProps, 2)
+		}
 	}
 
 	if !schema.Defs.IsEmpty() {
