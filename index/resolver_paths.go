@@ -80,13 +80,13 @@ func (resolver *Resolver) buildDefPath(ref *Reference, l string) string {
 // baseReferenceForNode returns the reference that a relative $ref read from valueNode resolves against. In-place
 // resolution copies a resolved target's content into the referring node, so a walk of one file can reach a $ref that
 // another file wrote. That $ref is relative to the file that wrote it. When another index holds valueNode, its file is
-// the base; otherwise ref is unchanged.
+// the base, whether it is a local path or a URL; otherwise ref is unchanged.
 func (resolver *Resolver) baseReferenceForNode(ref *Reference, valueNode *yaml.Node) *Reference {
 	if ref == nil || valueNode == nil || resolver.specIndex == nil {
 		return ref
 	}
 	file, _, _ := strings.Cut(ref.FullDefinition, "#/")
-	if file == "" || strings.HasPrefix(file, "http") {
+	if file == "" {
 		return ref
 	}
 	rolodex := resolver.specIndex.GetRolodex()

@@ -123,11 +123,14 @@ func TestResolver_BaseReferenceForNode(t *testing.T) {
 	base := resolver.baseReferenceForNode(responseRef, recordValue)
 	assert.Equal(t, record.GetSpecAbsolutePath(), base.FullDefinition)
 
-	// a node no index holds, a remote parent, a fragment-only parent and missing inputs keep the walked reference
+	// a URL parent also resolves against the file that wrote the $ref
+	remote := &Reference{FullDefinition: "https://example.com/responses/policy.yml"}
+	assert.Equal(t, record.GetSpecAbsolutePath(), resolver.baseReferenceForNode(remote, recordValue).FullDefinition)
+
+	// a node no index holds, a fragment-only parent and missing inputs keep the walked reference
 	loose := &yaml.Node{Kind: yaml.ScalarNode, Value: "policy.yml", Line: 5, Column: 15}
 	assert.Same(t, responseRef, resolver.baseReferenceForNode(responseRef, loose))
-	remote := &Reference{FullDefinition: "https://example.com/responses/policy.yml"}
-	assert.Same(t, remote, resolver.baseReferenceForNode(remote, recordValue))
+	assert.Same(t, remote, resolver.baseReferenceForNode(remote, loose))
 	fragment := &Reference{FullDefinition: "#/components/schemas/Policy"}
 	assert.Same(t, fragment, resolver.baseReferenceForNode(fragment, recordValue))
 	assert.Same(t, responseRef, resolver.baseReferenceForNode(responseRef, nil))
