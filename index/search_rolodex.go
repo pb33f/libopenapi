@@ -241,8 +241,6 @@ func (index *SpecIndex) holdsNode(node *yaml.Node) bool {
 	if index == nil || node == nil {
 		return false
 	}
-	index.awaitNodeMap()
-	index.nodeMapLock.RLock()
-	defer index.nodeMapLock.RUnlock()
-	return lookupNodeLines(index.nodeLines, node.Line, node.Column) == node
+	held, _ := index.GetNode(node.Line, node.Column)
+	return held == node
 }
