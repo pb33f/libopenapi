@@ -16,7 +16,7 @@ type Context struct {
 	Self            string
 	URL             string
 	Method          string
-	StatusCode      int
+	StatusCode      *int
 	RequestHeaders  map[string]string
 	RequestQuery    map[string]string
 	RequestPath     map[string]string
@@ -86,7 +86,10 @@ func Evaluate(expr Expression, ctx *Context) (any, error) {
 	case Method:
 		return ctx.Method, nil
 	case StatusCode:
-		return ctx.StatusCode, nil
+		if ctx.StatusCode == nil {
+			return nil, nil
+		}
+		return *ctx.StatusCode, nil
 
 	case RequestHeader:
 		if ctx.RequestHeaders == nil {
@@ -536,6 +539,16 @@ func resolveJSONPointer(node *yaml.Node, pointer string) (any, error) {
 	}
 
 	return yamlNodeToValue(current), nil
+}
+
+// ResolvePointer applies a JSON Pointer to a *yaml.Node or a decoded Go value.
+func ResolvePointer(value any, pointer string) (any, error) {
+	return resolveValuePointer(value, pointer)
+}
+
+// NodeValue converts a node to the value a runtime expression gives for it.
+func NodeValue(node *yaml.Node) any {
+	return yamlNodeToValue(node)
 }
 
 func resolveValuePointer(value any, pointer string) (any, error) {

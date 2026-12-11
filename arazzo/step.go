@@ -21,7 +21,7 @@ func (e *Engine) executeStep(ctx context.Context, step *high.Step, wf *high.Work
 		Success: true,
 		Outputs: make(map[string]any),
 	}
-	exprCtx.StatusCode = 0
+	exprCtx.StatusCode = nil
 	exprCtx.RequestHeaders = nil
 	exprCtx.RequestQuery = nil
 	exprCtx.RequestPath = nil
@@ -29,6 +29,15 @@ func (e *Engine) executeStep(ctx context.Context, step *high.Step, wf *high.Work
 	exprCtx.ResponseHeaders = nil
 	exprCtx.ResponseBody = nil
 	var stepInputs map[string]any
+
+	stepCtx := ctx
+	var timeout time.Duration
+	if step.Timeout != nil {
+		timeout = time.Duration(*step.Timeout) * time.Millisecond
+		var cancel context.CancelFunc
+		stepCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 
 	if step.WorkflowId != "" {
 		params, err := e.effectiveParameters(wf, step)
@@ -48,7 +57,7 @@ func (e *Engine) executeStep(ctx context.Context, step *high.Step, wf *high.Work
 			}
 		}
 		if result.Success {
-			wfResult, err := e.runWorkflow(ctx, step.WorkflowId, stepInputs, state)
+			wfResult, err := e.runWorkflow(stepCtx, step.WorkflowId, stepInputs, state)
 			if err != nil {
 				result.Success = false
 				result.Error = err
@@ -70,14 +79,14 @@ func (e *Engine) executeStep(ctx context.Context, step *high.Step, wf *high.Work
 				result.Success = false
 				result.Error = ErrExecutorNotConfigured
 			} else {
-				resp, execErr := e.executor.Execute(ctx, req)
+				resp, execErr := e.executor.Execute(stepCtx, req)
 				if execErr != nil {
 					result.Success = false
 					result.Error = execErr
 				} else {
 					result.StatusCode = resp.StatusCode
 
-					exprCtx.StatusCode = resp.StatusCode
+					exprCtx.StatusCode = new(resp.StatusCode)
 					exprCtx.URL = resp.URL
 					exprCtx.Method = resp.Method
 					exprCtx.ResponseHeaders = firstHeaderValues(resp.Headers)
@@ -104,6 +113,9 @@ func (e *Engine) executeStep(ctx context.Context, step *high.Step, wf *high.Work
 			result.Error = err
 		}
 	}
+	if ctx.Err() == nil && stepCtx.Err() != nil {
+		failTimedOutStep(result, exprCtx, timeout)
+	}
 
 	exprCtx.Steps[step.StepId] = &expression.StepContext{
 		Inputs:  stepInputs,
@@ -112,6 +124,16 @@ func (e *Engine) executeStep(ctx context.Context, step *high.Step, wf *high.Work
 
 	result.Duration = time.Since(start)
 	return result
+}
+
+func failTimedOutStep(result *StepResult, exprCtx *expression.Context, timeout time.Duration) {
+	result.Success = false
+	result.Error = &StepTimeoutError{StepId: result.StepId, Timeout: timeout}
+	result.StatusCode = 0
+	clear(result.Outputs)
+	exprCtx.StatusCode = nil
+	exprCtx.ResponseHeaders = nil
+	exprCtx.ResponseBody = nil
 }
 
 func (e *Engine) evaluateStepSuccessCriteria(step *high.Step, exprCtx *expression.Context) error {
@@ -509,9 +531,8 @@ func (e *Engine) populateStepOutputs(
 	// result.Outputs starts empty and this is its only writer, so a failure can simply
 	// discard what was written rather than staging into a second map first. That keeps
 	// the happy path -- the hot one -- free of extra allocation.
-	for name, outputExpression := range step.Outputs.FromOldest() {
-		expressionValue, ok := outputExpression.GetExpression()
-		if !ok {
+	for name, output := range step.Outputs.FromOldest() {
+		if !outputSupported(output) {
 			clear(result.Outputs)
 			return &UnsupportedSelectorOutputError{
 				WorkflowId: workflowId,
@@ -519,7 +540,7 @@ func (e *Engine) populateStepOutputs(
 				OutputName: name,
 			}
 		}
-		value, err := e.evaluateStringValue(expressionValue, exprCtx)
+		value, err := e.evaluateOutputValue(output, exprCtx)
 		if err != nil {
 			clear(result.Outputs)
 			return fmt.Errorf("failed to evaluate output %q for step %q: %w", name, step.StepId, err)
@@ -537,12 +558,11 @@ func (e *Engine) populateWorkflowOutputs(wf *high.Workflow, result *WorkflowResu
 	// clearing it. Stage into a slice instead: one allocation, no hashing, and the
 	// authored output order is preserved on commit.
 	staged := make([]stagedOutput, 0, wf.Outputs.Len())
-	for name, outputExpression := range wf.Outputs.FromOldest() {
-		expressionValue, ok := outputExpression.GetExpression()
-		if !ok {
+	for name, output := range wf.Outputs.FromOldest() {
+		if !outputSupported(output) {
 			return &UnsupportedSelectorOutputError{WorkflowId: wf.WorkflowId, OutputName: name}
 		}
-		value, err := e.evaluateStringValue(expressionValue, exprCtx)
+		value, err := e.evaluateOutputValue(output, exprCtx)
 		if err != nil {
 			return fmt.Errorf("failed to evaluate output %q for workflow %q: %w", name, wf.WorkflowId, err)
 		}

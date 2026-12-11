@@ -55,7 +55,7 @@ func (m *mockExecutor) Execute(_ context.Context, req *ExecutionRequest) (*Execu
 
 func TestEvaluateCriterion_SimpleType(t *testing.T) {
 	c := &high.Criterion{Condition: "$statusCode == 200"}
-	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: 200})
+	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(200)})
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
@@ -66,7 +66,7 @@ func TestEvaluateCriterion_RegexType(t *testing.T) {
 		Type:      "regex",
 		Context:   "$statusCode",
 	}
-	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: 200})
+	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(200)})
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
@@ -79,7 +79,7 @@ func TestEvaluateCriterion_JSONPathType(t *testing.T) {
 		},
 		Context: "$statusCode",
 	}
-	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: 200})
+	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(200)})
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -92,7 +92,7 @@ func TestEvaluateCriterion_XPathType(t *testing.T) {
 		},
 		Context: "$statusCode",
 	}
-	_, err := EvaluateCriterion(c, &expression.Context{StatusCode: 200})
+	_, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(200)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "xpath")
 }
@@ -116,7 +116,7 @@ func TestEvaluateSimpleCriterion_WithContext(t *testing.T) {
 		Context:   "$statusCode",
 		Condition: "200",
 	}
-	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: 200})
+	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(200)})
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
@@ -126,7 +126,7 @@ func TestEvaluateSimpleCriterion_WithContext_NoMatch(t *testing.T) {
 		Context:   "$statusCode",
 		Condition: "404",
 	}
-	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: 200})
+	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(200)})
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -145,7 +145,7 @@ func TestEvaluateSimpleCriterion_WithoutContext(t *testing.T) {
 	c := &high.Criterion{
 		Condition: "$statusCode == 200",
 	}
-	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: 200})
+	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(200)})
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
@@ -201,14 +201,14 @@ func TestEvaluateSimpleConditionString_BooleanFalse(t *testing.T) {
 }
 
 func TestEvaluateSimpleConditionString_ExpressionWithOperator(t *testing.T) {
-	ctx := &expression.Context{StatusCode: 200}
+	ctx := &expression.Context{StatusCode: new(200)}
 	ok, err := evaluateSimpleConditionString("$statusCode == 200", ctx, nil)
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
 
 func TestEvaluateSimpleConditionString_ExpressionNotEqual(t *testing.T) {
-	ctx := &expression.Context{StatusCode: 404}
+	ctx := &expression.Context{StatusCode: new(404)}
 	ok, err := evaluateSimpleConditionString("$statusCode != 200", ctx, nil)
 	require.NoError(t, err)
 	assert.True(t, ok)
@@ -225,7 +225,7 @@ func TestEvaluateSimpleConditionString_SingleExpressionBoolean(t *testing.T) {
 }
 
 func TestEvaluateSimpleConditionString_SingleExpressionNonBoolean(t *testing.T) {
-	ctx := &expression.Context{StatusCode: 200}
+	ctx := &expression.Context{StatusCode: new(200)}
 	_, err := evaluateSimpleConditionString("$statusCode", ctx, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "did not evaluate to a boolean")
@@ -244,7 +244,7 @@ func TestEvaluateSimpleConditionString_LeftOperandError(t *testing.T) {
 }
 
 func TestEvaluateSimpleConditionString_RightOperandError(t *testing.T) {
-	ctx := &expression.Context{StatusCode: 200}
+	ctx := &expression.Context{StatusCode: new(200)}
 	_, err := evaluateSimpleConditionString("$statusCode == $invalidExpr", ctx, nil)
 	require.Error(t, err)
 }
@@ -356,7 +356,7 @@ func TestEvaluateSimpleOperand_EmptyString(t *testing.T) {
 }
 
 func TestEvaluateSimpleOperand_ExpressionPrefix(t *testing.T) {
-	ctx := &expression.Context{StatusCode: 200}
+	ctx := &expression.Context{StatusCode: new(200)}
 	val, err := evaluateSimpleOperand("$statusCode", ctx, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 200, val)
@@ -632,7 +632,7 @@ func TestEvaluateRegexCriterion_ValidMatch(t *testing.T) {
 		Type:      "regex",
 		Context:   "$statusCode",
 	}
-	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: 201})
+	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(201)})
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
@@ -643,7 +643,18 @@ func TestEvaluateRegexCriterion_NoMatch(t *testing.T) {
 		Type:      "regex",
 		Context:   "$statusCode",
 	}
-	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: 404})
+	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(404)})
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestEvaluateRegexCriterion_NullContext(t *testing.T) {
+	c := &high.Criterion{
+		Condition: "^2\\d{2}$",
+		Type:      "regex",
+		Context:   "$statusCode",
+	}
+	ok, err := EvaluateCriterion(c, &expression.Context{})
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -654,7 +665,7 @@ func TestEvaluateRegexCriterion_InvalidRegex(t *testing.T) {
 		Type:      "regex",
 		Context:   "$statusCode",
 	}
-	_, err := EvaluateCriterion(c, &expression.Context{StatusCode: 200})
+	_, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(200)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid regex pattern")
 }
@@ -707,7 +718,7 @@ func TestEvaluateJSONPathCriterion_NotImplemented(t *testing.T) {
 		},
 		Context: "$statusCode",
 	}
-	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: 200})
+	ok, err := EvaluateCriterion(c, &expression.Context{StatusCode: new(200)})
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
