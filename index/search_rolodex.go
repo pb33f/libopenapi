@@ -166,6 +166,15 @@ type originCheck struct {
 }
 
 func checkHash(node, foundNode *yaml.Node) bool {
+	if node == foundNode {
+		return true
+	}
+	// HashNode always hashes these root fields, so nodes that differ here cannot hash the same. Rejecting them first
+	// avoids hashing two subtrees for every same-position node in another file.
+	if node == nil || foundNode == nil || node.Line != foundNode.Line || node.Column != foundNode.Column ||
+		node.Tag != foundNode.Tag || node.Value != foundNode.Value {
+		return false
+	}
 	nodeHash := HashNode(node)
 	foundNodeHash := HashNode(foundNode)
 	if nodeHash == foundNodeHash {
