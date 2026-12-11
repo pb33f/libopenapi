@@ -514,13 +514,15 @@ paths:
 		tests := []struct {
 			name        string
 			left, right string
-			changes     []int // change types, in any order
+			changes     []string // in any order
 			breaking    int
 		}{
 			{"case only", h("X-Foo", "string"), h("x-foo", "string"), nil, 0},
-			{"rename", h("X-Foo", "string"), h("X-Bar", "string"), []int{model.ObjectAdded, model.ObjectRemoved}, 1},
-			{"case and type", h("X-Foo", "string"), h("x-foo", "integer"), []int{model.Modified}, 1},
-			{"second spelling", h("X-Foo", "string"), h("X-Foo", "string") + h("x-foo", "integer"), []int{model.ObjectAdded}, 0},
+			{"rename", h("X-Foo", "string"), h("X-Bar", "string"), []string{"added X-Bar", "removed X-Foo"}, 1},
+			{"case and type", h("X-Foo", "string"), h("x-foo", "integer"), []string{"modified string -> integer"}, 1},
+			{"second spelling", h("X-Foo", "string"), h("X-Foo", "string") + h("x-foo", "integer"), []string{"added x-foo"}, 0},
+			{"old second spelling removed", h("X-Foo", "string") + h("x-foo", "integer"), h("x-foo", "integer"), []string{"removed X-Foo"}, 1},
+			{"old second spelling removed, reversed", h("x-foo", "integer") + h("X-Foo", "string"), h("x-foo", "integer"), []string{"removed X-Foo"}, 1},
 		}
 		for _, tt := range tests {
 			t.Run(fmt.Sprintf("swagger=%v/%s", swaggerDoc, tt.name), func(t *testing.T) {
@@ -530,9 +532,18 @@ paths:
 					return
 				}
 				require.NotNil(t, changes)
-				var got []int
+				var got []string
 				for _, c := range changes.GetAllChanges() {
-					got = append(got, c.ChangeType)
+					switch c.ChangeType {
+					case model.ObjectAdded:
+						got = append(got, "added "+c.New)
+					case model.ObjectRemoved:
+						got = append(got, "removed "+c.Original)
+					case model.Modified:
+						got = append(got, "modified "+c.Original+" -> "+c.New)
+					default:
+						got = append(got, fmt.Sprint("change type ", c.ChangeType))
+					}
 				}
 				assert.ElementsMatch(t, tt.changes, got)
 				assert.Equal(t, tt.breaking, changes.TotalBreakingChanges())

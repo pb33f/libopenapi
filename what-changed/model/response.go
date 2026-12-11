@@ -221,25 +221,36 @@ func (d documentComparison) compareResponse(l, r any) *ResponseChanges {
 	return rc
 }
 
-// matchHeaderNames spells each right header name that differs from a left one only in case as the left
-// one, since HTTP header names are case-insensitive.
+// matchHeaderNames spells a right header name as the left one when the two differ only in case, since HTTP
+// header names are case-insensitive. Names spelled more than one way on either side keep exact matching.
 func matchHeaderNames[T any](l, r *orderedmap.Map[low.KeyReference[string], low.ValueReference[T]],
 ) *orderedmap.Map[low.KeyReference[string], low.ValueReference[T]] {
 	if l == nil || r == nil {
 		return r
 	}
 	leftNames := make(map[string]string, l.Len())
+	leftCount := make(map[string]int, l.Len())
 	for k := range l.KeysFromOldest() {
-		if _, ok := leftNames[strings.ToLower(k.Value)]; !ok {
-			leftNames[strings.ToLower(k.Value)] = k.Value
-		}
+		lower := strings.ToLower(k.Value)
+		leftNames[lower] = k.Value
+		leftCount[lower]++
 	}
-	spellings := make(map[string]int, r.Len())
+	rightCount := make(map[string]int, r.Len())
+	for k := range r.KeysFromOldest() {
+		rightCount[strings.ToLower(k.Value)]++
+	}
+	fold := func(name string) string {
+		lower := strings.ToLower(name)
+		if leftCount[lower] == 1 && rightCount[lower] == 1 {
+			return leftNames[lower]
+		}
+		return name
+	}
 	renamed := false
 	for k := range r.KeysFromOldest() {
-		spellings[strings.ToLower(k.Value)]++
-		if name, ok := leftNames[strings.ToLower(k.Value)]; ok && name != k.Value {
+		if fold(k.Value) != k.Value {
 			renamed = true
+			break
 		}
 	}
 	if !renamed {
@@ -247,9 +258,7 @@ func matchHeaderNames[T any](l, r *orderedmap.Map[low.KeyReference[string], low.
 	}
 	matched := orderedmap.New[low.KeyReference[string], low.ValueReference[T]]()
 	for k, v := range r.FromOldest() {
-		if name, ok := leftNames[strings.ToLower(k.Value)]; ok && spellings[strings.ToLower(k.Value)] == 1 {
-			k.Value = name
-		}
+		k.Value = fold(k.Value)
 		matched.Set(k, v)
 	}
 	return matched
