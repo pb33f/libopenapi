@@ -684,6 +684,9 @@ var stackPool = sync.Pool{
 	},
 }
 
+// maxPooledVisited is the largest visited map that HashNode returns to visitedPool.
+const maxPooledVisited = 1024
+
 // visitedPool pools visited maps for circular reference detection.
 // avoids allocating ~2KB per HashNode call.
 var visitedPool = sync.Pool{
@@ -776,7 +779,8 @@ func HashNode(n *yaml.Node) string {
 			*stackPtr = pooledStack[:0]
 			stackPool.Put(stackPtr)
 		}
-		if visited != nil {
+		// clear is O(capacity), so a map grown by one large subtree would slow every later small hash that reuses it.
+		if visited != nil && len(visited) <= maxPooledVisited {
 			clear(visited)
 			visitedPool.Put(visited)
 		}
