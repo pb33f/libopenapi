@@ -33,14 +33,14 @@ func (resolver *Resolver) buildDefPath(ref *Reference, l string) string {
 						z := strings.Split(ref.FullDefinition, "#/")
 						if len(z) == 2 {
 							if len(z[0]) > 0 {
-								abs := resolver.resolveLocalRefPath(filepath.Dir(z[0]), exp[0])
+								abs := resolver.resolveLocalRefPath(z[0], filepath.Dir(z[0]), exp[0])
 								def = abs + "#/" + exp[1]
 							} else {
 								abs, _ := filepath.Abs(exp[0])
 								def = abs + "#/" + exp[1]
 							}
 						} else {
-							abs := resolver.resolveLocalRefPath(filepath.Dir(ref.FullDefinition), exp[0])
+							abs := resolver.resolveLocalRefPath(ref.FullDefinition, filepath.Dir(ref.FullDefinition), exp[0])
 							def = abs + "#/" + exp[1]
 						}
 					}
@@ -71,15 +71,18 @@ func (resolver *Resolver) buildDefPath(ref *Reference, l string) string {
 	} else {
 		// No fragment, local relative path — resolve against the parent's directory.
 		lookupRef := strings.Split(ref.FullDefinition, "#/")
-		def = resolver.resolveLocalRefPath(filepath.Dir(lookupRef[0]), l)
+		def = resolver.resolveLocalRefPath(lookupRef[0], filepath.Dir(lookupRef[0]), l)
 	}
 
 	return def
 }
 
-func (resolver *Resolver) resolveLocalRefPath(base, ref string) string {
+func (resolver *Resolver) resolveLocalRefPath(sourceFile, base, ref string) string {
 	if resolver != nil && resolver.specIndex != nil {
-		return resolver.specIndex.ResolveRelativeFilePath(base, ref)
+		if strings.HasPrefix(sourceFile, "http") {
+			sourceFile = ""
+		}
+		return resolver.specIndex.resolveRelativeFrom(sourceFile, base, ref)
 	}
 	abs, _ := filepath.Abs(utils.CheckPathOverlap(base, ref, string(filepath.Separator)))
 	return abs

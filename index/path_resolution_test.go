@@ -223,12 +223,12 @@ func TestResolverResolveLocalRefPath(t *testing.T) {
 	idx := &SpecIndex{config: cfg, rolodex: rolo}
 	resolver := NewResolver(idx)
 
-	got := resolver.resolveLocalRefPath(filepath.Join(baseDir, "resources"), "resources/x.yaml")
+	got := resolver.resolveLocalRefPath("", filepath.Join(baseDir, "resources"), "resources/x.yaml")
 	want := idx.ResolveRelativeFilePath(filepath.Join(baseDir, "resources"), "resources/x.yaml")
 	assert.Equal(t, want, got)
 
 	var nilResolver *Resolver
-	gotFallback := nilResolver.resolveLocalRefPath("/base", "file.yaml")
+	gotFallback := nilResolver.resolveLocalRefPath("", "/base", "file.yaml")
 	wantFallback, _ := filepath.Abs(utils.CheckPathOverlap("/base", "file.yaml", string(os.PathSeparator)))
 	assert.Equal(t, wantFallback, gotFallback)
 }
@@ -292,4 +292,26 @@ func TestResolveRelativeFilePath_RootDocumentDir(t *testing.T) {
 
 	// the root document's directory keeps preferring BasePath.
 	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.ResolveRelativeFilePath(dir, "common.yaml"))
+
+	rootFile := filepath.Join(dir, "spec.yaml")
+	neighbor := filepath.Join(dir, "events.yaml")
+	// the root specification itself still prefers BasePath, including with a fragment.
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.resolveRelativeFrom(rootFile, dir, "common.yaml"))
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.resolveRelativeFrom(rootFile+"#/components/schemas/Pet", dir, "common.yaml"))
+	// a different file in that directory uses its sibling.
+	assert.Equal(t, filepath.Join(dir, "common.yaml"), idx.resolveRelativeFrom(neighbor, dir, "common.yaml"))
+
+	rootConfig.SpecAbsolutePath = ""
+	assert.Equal(t, filepath.Join(dir, "common.yaml"), idx.resolveRelativeFrom(neighbor, dir, "common.yaml"))
+	rolo.indexConfig = nil
+	assert.Equal(t, filepath.Join(dir, "common.yaml"), idx.resolveRelativeFrom(neighbor, dir, "common.yaml"))
+
+	remote := &SpecIndex{specAbsolutePath: "https://example.com/spec.yaml"}
+	assert.Equal(t, "", remote.specSourceFile())
+	var none *SpecIndex
+	assert.Equal(t, "", none.specSourceFile())
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.resolveLookupPath("https://example.com/spec.yaml", "common.yaml"))
+	// indexConfig is nil above, so a file source is not the root and the sibling wins.
+	assert.Equal(t, filepath.Join(dir, "common.yaml"), idx.ResolveRelativeFilePathFrom(neighbor+"#/components/schemas/Id", "common.yaml"))
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.ResolveRelativeFilePathFrom("https://example.com/events.yaml", "common.yaml"))
 }

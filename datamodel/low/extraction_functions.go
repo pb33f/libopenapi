@@ -254,8 +254,9 @@ func LocateRefNodeWithContext(ctx context.Context, root *yaml.Node, idx *index.S
 								// break off any fragments from the spec path
 								sp := strings.Split(specPath, "#")
 								// Create a clean (absolute?) path to the file containing the
-								// referenced value.
-								abs = idx.ResolveRelativeFilePath(filepath.Dir(sp[0]), explodedRefValue[0])
+								// referenced value. Pass the file, not only its directory, so a
+								// neighbor of the root specification is not treated as the root.
+								abs = idx.ResolveRelativeFilePathFrom(sp[0], explodedRefValue[0])
 							}
 							rv = fmt.Sprintf("%s#%s", abs, explodedRefValue[1])
 						} else {
@@ -289,7 +290,7 @@ func LocateRefNodeWithContext(ctx context.Context, root *yaml.Node, idx *index.S
 					} else {
 						if specPath != "" {
 
-							abs := idx.ResolveRelativeFilePath(filepath.Dir(specPath), rv)
+							abs := idx.ResolveRelativeFilePathFrom(specPath, rv)
 							rv = abs
 
 						} else {
