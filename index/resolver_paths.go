@@ -124,7 +124,7 @@ func (resolver *Resolver) buildDefPathWithSchemaBase(ref *Reference, l string, s
 	return resolver.buildDefPath(ref, l)
 }
 
-func (resolver *Resolver) resolveSchemaIdBase(parentBase string, node *yaml.Node) string {
+func (resolver *Resolver) resolveSchemaIdBase(parentBase string, node *yaml.Node, ref *Reference) string {
 	if node == nil || node.Kind != yaml.MappingNode {
 		return parentBase
 	}
@@ -135,6 +135,11 @@ func (resolver *Resolver) resolveSchemaIdBase(parentBase string, node *yaml.Node
 	resolved, err := resolveSchemaID(id.Value, func() string {
 		if parentBase != "" || resolver.specIndex == nil {
 			return parentBase
+		}
+		// Most walks already have the declaring index. Copied content can
+		// belong to another file, so verify the pointer before using it.
+		if ref != nil && ref.Index != nil && ref.Index.specAbsolutePath != "" && ref.Index.holdsNode(id) {
+			return ref.Index.specAbsolutePath
 		}
 		return resolver.nodeBaseFile(id, resolver.specIndex.specAbsolutePath)
 	})

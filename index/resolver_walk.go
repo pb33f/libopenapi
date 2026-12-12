@@ -37,7 +37,7 @@ func (state relativeWalkState) withNodeBase(resolver *Resolver, ref *Reference, 
 			return state
 		}
 	}
-	state.schemaIDBase = resolver.resolveSchemaIdBase(state.schemaIDBase, node)
+	state.schemaIDBase = resolver.resolveSchemaIdBase(state.schemaIDBase, node, ref)
 	return state
 }
 
