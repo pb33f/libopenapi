@@ -898,6 +898,7 @@ func TestResolver_ResolveSchemaIdBase(t *testing.T) {
 	var badNode yaml.Node
 	_ = yaml.Unmarshal([]byte(`$id: "http://[::1"`), &badNode)
 	assert.Equal(t, "http://[::1", resolver.resolveSchemaIdBase("", badNode.Content[0]))
+	assert.Equal(t, "schemas/pet.json", resolver.resolveSchemaIdBase("http://[::1", relNode.Content[0]))
 }
 
 func TestResolver_ExtractRelatives_HttpFullDefinition(t *testing.T) {

@@ -89,15 +89,21 @@ func (resolver *Resolver) baseReferenceForNode(ref *Reference, valueNode *yaml.N
 	if file == "" {
 		return ref
 	}
-	rolodex := resolver.specIndex.GetRolodex()
-	if rolodex == nil {
+	base := resolver.nodeBaseFile(valueNode, file)
+	if base == file {
 		return ref
 	}
-	owner := rolodex.indexHoldingNode(valueNode, file)
-	if owner == nil || owner.specAbsolutePath == "" || owner.specAbsolutePath == file {
-		return ref
+	return &Reference{FullDefinition: base}
+}
+
+// Copied content retains the scalar nodes from the file that declared the $ref or $id.
+func (resolver *Resolver) nodeBaseFile(value *yaml.Node, fallback string) string {
+	if rolodex := resolver.specIndex.GetRolodex(); rolodex != nil {
+		if owner := rolodex.indexHoldingNode(value, fallback); owner != nil && owner.specAbsolutePath != "" {
+			return owner.specAbsolutePath
+		}
 	}
-	return &Reference{FullDefinition: owner.specAbsolutePath}
+	return fallback
 }
 
 func (resolver *Resolver) resolveLocalRefPath(base, ref string) string {
@@ -119,20 +125,21 @@ func (resolver *Resolver) buildDefPathWithSchemaBase(ref *Reference, l string, s
 }
 
 func (resolver *Resolver) resolveSchemaIdBase(parentBase string, node *yaml.Node) string {
-	if node == nil {
+	if node == nil || node.Kind != yaml.MappingNode {
 		return parentBase
 	}
-	idValue := FindSchemaIdInNode(node)
-	if idValue == "" {
+	id := schemaIDValueNode(node)
+	if id == nil || id.Value == "" {
 		return parentBase
 	}
-	base := parentBase
-	if base == "" && resolver.specIndex != nil {
-		base = resolver.specIndex.specAbsolutePath
-	}
-	resolved, err := ResolveSchemaId(idValue, base)
+	resolved, err := resolveSchemaID(id.Value, func() string {
+		if parentBase != "" || resolver.specIndex == nil {
+			return parentBase
+		}
+		return resolver.nodeBaseFile(id, resolver.specIndex.specAbsolutePath)
+	})
 	if err != nil || resolved == "" {
-		return idValue
+		return id.Value
 	}
 	return resolved
 }

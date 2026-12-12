@@ -22,7 +22,7 @@ import (
 // models/, so they must resolve to models/policy.yml, not to responses/policy.yml, which is the file being walked.
 // sameNameFilesRolodex indexes a spec where responses/policy.yml and models/policy.yml share a name, and returns the
 // rolodex with a lookup of its indexes by path suffix.
-func sameNameFilesRolodex(t *testing.T) (*Rolodex, func(string) *SpecIndex) {
+func sameNameFilesRolodex(t *testing.T, recordID string) (*Rolodex, func(string) *SpecIndex) {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
@@ -63,6 +63,11 @@ properties:
     type: string
 `,
 	}
+	if recordID != "" {
+		files["openapi.yaml"] = strings.Replace(files["openapi.yaml"], "3.0.3", "3.1.0", 1)
+		const record = "droplets/models/policy_record.yml"
+		files[record] = "$id: " + recordID + "\n" + files[record]
+	}
 	for name, body := range files {
 		path := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
@@ -93,7 +98,7 @@ properties:
 }
 
 func TestResolver_RelativeRefInCopiedContentUsesItsOwnFile(t *testing.T) {
-	_, indexFor := sameNameFilesRolodex(t)
+	_, indexFor := sameNameFilesRolodex(t, "")
 
 	// The rolodex runs one resolver per file in load order, which changes between runs. Run the response's resolver
 	// first, so it copies the record into the response, then walk the response from the operation that refers to it.
@@ -105,8 +110,25 @@ func TestResolver_RelativeRefInCopiedContentUsesItsOwnFile(t *testing.T) {
 	assert.Empty(t, operation.GetResolvingErrors())
 }
 
+func TestResolver_CopiedRelativeSchemaID(t *testing.T) {
+	for _, first := range []string{"operation", "response"} {
+		t.Run(first, func(t *testing.T) {
+			_, indexFor := sameNameFilesRolodex(t, "policy_record.yml")
+			if first == "response" {
+				response := NewResolver(indexFor("droplets/responses/policy.yml"))
+				response.Resolve()
+				require.Empty(t, response.GetResolvingErrors())
+			}
+			operation := NewResolver(indexFor("droplets/get_policy.yml"))
+			operation.Resolve()
+			assert.Empty(t, operation.GetCircularReferences())
+			assert.Empty(t, operation.GetResolvingErrors())
+		})
+	}
+}
+
 func TestResolver_BaseReferenceForNode(t *testing.T) {
-	rolodex, indexFor := sameNameFilesRolodex(t)
+	rolodex, indexFor := sameNameFilesRolodex(t, "")
 	response := indexFor("droplets/responses/policy.yml")
 	record := indexFor("droplets/models/policy_record.yml")
 	resolver := NewResolver(response)
@@ -168,4 +190,51 @@ func findMappingWithRef(node *yaml.Node, ref string) *yaml.Node {
 		}
 	}
 	return nil
+}
+
+func TestResolver_RegisteredRelativeIDAppliedOnce(t *testing.T) {
+	const spec = `openapi: 3.1.0
+components:
+  schemas:
+    Record:
+      $id: models/record.json
+      properties:
+        current:
+          $ref: policy.json
+        nested:
+          $id: child/item.json
+          properties:
+            current:
+              $ref: policy.json
+    Policy:
+      $id: https://example.com/models/policy.json
+      type: string
+    ChildPolicy:
+      $id: https://example.com/models/child/policy.json
+      type: integer
+`
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(spec), &root))
+	cfg := CreateClosedAPIIndexConfig()
+	cfg.SpecAbsolutePath = "https://example.com/openapi.yaml"
+	idx := NewSpecIndexWithConfig(&root, cfg)
+	const record = "https://example.com/models/record.json"
+	for _, tc := range []struct {
+		fragment string
+		want     []string
+	}{
+		{"", []string{"#/components/schemas/Policy", "#/components/schemas/ChildPolicy"}},
+		{"#/properties/nested", []string{"#/components/schemas/ChildPolicy"}},
+	} {
+		ref := idx.ResolveRefViaSchemaId(record + tc.fragment)
+		require.NotNil(t, ref)
+		resolver := NewResolver(idx)
+		relatives := resolver.collectReferenceRelatives(ref, map[string]bool{}, nil, false)
+		require.Empty(t, resolver.GetResolvingErrors())
+		var got []string
+		for _, rel := range relatives {
+			got = append(got, rel.Definition)
+		}
+		assert.ElementsMatch(t, tc.want, got)
+	}
 }

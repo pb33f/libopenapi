@@ -203,6 +203,20 @@ func TestResolveSchemaId(t *testing.T) {
 	}
 }
 
+func TestRelativeSchemaIDOnWindows(t *testing.T) {
+	for _, root := range []string{`C:\My Specs\`, `\\host\share\specs\`} {
+		base, err := ResolveSchemaId("models/record.json", root+"openapi.yaml")
+		assert.NoError(t, err)
+		assert.Equal(t, root+`models\record.json`, base)
+		target, err := ResolveRefAgainstSchemaId("policy.json#/properties/plan", NewSchemaIdScope(base))
+		assert.NoError(t, err)
+		assert.Equal(t, root+`models\policy.json#/properties/plan`, target)
+	}
+	network, err := ResolveSchemaId("//host/share/record.json", `C:\specs\openapi.yaml`)
+	assert.NoError(t, err)
+	assert.Equal(t, `\\host\share\record.json`, network)
+}
+
 func TestResolveRefAgainstSchemaId(t *testing.T) {
 	tests := []struct {
 		name     string
