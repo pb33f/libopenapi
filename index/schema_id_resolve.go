@@ -124,21 +124,36 @@ func resolveSchemaURI(base string, relative *url.URL) (string, error) {
 	if windows {
 		base = strings.ReplaceAll(base, `\`, "/")
 	}
-	// A literal space makes net/url discard the raw path, including encoded slashes.
-	if strings.HasPrefix(base, "/") {
-		base = strings.ReplaceAll(base, " ", "%20")
+	// The local base is already a file name. Protect literal percent signs
+	// so a second resolution cannot turn an encoded slash into a directory.
+	local := windows || (strings.HasPrefix(base, "/") && !strings.HasPrefix(base, "//") && relative.Host == "")
+	if local {
+		if strings.Contains(base, "%") {
+			end := strings.IndexAny(base, "?#")
+			if end < 0 {
+				end = len(base)
+			}
+			base = strings.ReplaceAll(base[:end], "%", "%25") + base[end:]
+		}
+		if relative.RawPath != "" || strings.ContainsAny(relative.Path, "#?%") {
+			path := relative.RawPath
+			if path == "" {
+				path = relative.EscapedPath()
+			}
+			relative.Path = strings.ReplaceAll(path, "%20", " ")
+			relative.RawPath = ""
+		}
 	}
 	parsed, err := url.Parse(base)
 	if err != nil {
 		return "", err
 	}
 	resolved := parsed.ResolveReference(relative)
-	if !windows && (!strings.HasPrefix(base, "/") || resolved.Host != "") {
+	if !local {
 		return resolved.String(), nil
 	}
-	// Local lookups need literal spaces. Keep encoded URI delimiters intact
-	// because this path can become the base for another relative reference.
-	path := strings.ReplaceAll(resolved.EscapedPath(), "%20", " ")
+	// Local indexes use native Unicode and spaces in their keys.
+	path := resolved.Path
 	if windows {
 		if resolved.Host != "" {
 			drive = `\\` + resolved.Host
