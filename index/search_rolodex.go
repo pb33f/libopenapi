@@ -169,8 +169,8 @@ func checkHash(node, foundNode *yaml.Node) bool {
 	if node == foundNode {
 		return true
 	}
-	// HashNode always hashes these root fields, so nodes that differ here cannot hash the same. Rejecting them first
-	// avoids hashing two subtrees for every same-position node in another file.
+	// Nodes from different files can share a source position. Compare the
+	// root fields first to avoid hashing two obviously different subtrees.
 	if node == nil || foundNode == nil || node.Line != foundNode.Line || node.Column != foundNode.Column ||
 		node.Tag != foundNode.Tag || node.Value != foundNode.Value {
 		return false

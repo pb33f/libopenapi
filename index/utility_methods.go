@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/internal/weakcache"
@@ -684,44 +685,63 @@ var stackPool = sync.Pool{
 	},
 }
 
-// maxPooledVisited is the most nodes a visited map from visitedPool holds. A hash that visits more nodes moves to a
-// map from largeVisitedPool.
+// Keep the small map bounded so a short traversal never has to clear a
+// table grown by a large document. Only new nodes go into overflow.
 const maxPooledVisited = 1024
 
-// visitedPool pools visited maps for circular reference detection.
-// avoids allocating ~2KB per HashNode call.
 var visitedPool = sync.Pool{
-	New: func() interface{} {
-		return make(map[*yaml.Node]struct{}, 64)
-	},
+	New: func() any { return make(map[*yaml.Node]struct{}, 64) },
 }
 
-// largeVisitedPool pools the visited maps of large hashes. clear is O(capacity), so a large map is reused only by
-// another large hash, which visits at least as many nodes as the clear costs; small hashes never receive one.
 var largeVisitedPool = sync.Pool{
-	New: func() interface{} {
-		return make(map[*yaml.Node]struct{}, 2*maxPooledVisited)
-	},
+	New: func() any { return make(map[*yaml.Node]struct{}, maxPooledVisited) },
 }
 
-// visitedPoolFor returns the pool that a visited map holding size nodes belongs to.
-func visitedPoolFor(size int) *sync.Pool {
-	if size > maxPooledVisited {
-		return &largeVisitedPool
-	}
-	return &visitedPool
+// hashVisits holds the pooled part of a traversal's visited set.
+type hashVisits struct {
+	small, overflow map[*yaml.Node]struct{}
+	blocks          [4]uint64
 }
 
-// growVisited moves the entries of a small visited map into a map from largeVisitedPool, and returns the small map
-// to visitedPool.
-func growVisited(small map[*yaml.Node]struct{}) map[*yaml.Node]struct{} {
-	large := largeVisitedPool.Get().(map[*yaml.Node]struct{})
-	for node := range small {
-		large[node] = struct{}{}
+// add reports whether this is the first visit to node.
+func (v *hashVisits) add(node *yaml.Node) bool {
+	target := v.small
+	// A clear bit skips the small map. Blocks of 8 KiB can share a bit,
+	// so a set bit still requires an exact pointer match. Like nodeHashCache,
+	// this relies on stable heap addresses during the traversal. The map
+	// keeps its keys live and the filter stores only bits.
+	const blockSize = 8 << 10
+	block := uintptr(unsafe.Pointer(node)) / blockSize
+	word := &v.blocks[block/64%uintptr(len(v.blocks))]
+	bit := uint64(1) << (block % 64)
+	if len(target) < maxPooledVisited {
+		*word |= bit
+	} else {
+		if *word&bit != 0 {
+			if _, seen := target[node]; seen {
+				return false
+			}
+		}
+		if v.overflow == nil {
+			v.overflow = largeVisitedPool.Get().(map[*yaml.Node]struct{})
+		}
+		target = v.overflow
 	}
-	clear(small)
-	visitedPool.Put(small)
-	return large
+	// The size changes only on the first insertion.
+	count := len(target)
+	target[node] = struct{}{}
+	return len(target) != count
+}
+
+func (v *hashVisits) release() {
+	if v.small != nil {
+		clear(v.small)
+		visitedPool.Put(v.small)
+	}
+	if v.overflow != nil {
+		clear(v.overflow)
+		largeVisitedPool.Put(v.overflow)
+	}
 }
 
 // nodeHashCache caches hash results by node identity for repeated lookups. Its keys are weak, so it never keeps
@@ -801,18 +821,14 @@ func HashNode(n *yaml.Node) string {
 	var pooledStack []*yaml.Node
 	var localVisited [16]*yaml.Node
 	visitedCount := 0
-	var visited map[*yaml.Node]struct{}
+	var visited hashVisits
 	defer func() {
 		if stackPtr != nil {
 			clear(pooledStack)
 			*stackPtr = pooledStack[:0]
 			stackPool.Put(stackPtr)
 		}
-		if visited != nil {
-			pool := visitedPoolFor(len(visited))
-			clear(visited)
-			pool.Put(visited)
-		}
+		visited.release()
 	}()
 
 	for pending > 0 || len(pooledStack) > 0 {
@@ -832,7 +848,7 @@ func HashNode(n *yaml.Node) string {
 		}
 
 		// visited-once semantics apply to shared children as well as cycles.
-		if visited == nil {
+		if visited.small == nil {
 			seen := false
 			for i := 0; i < visitedCount; i++ {
 				if localVisited[i] == node {
@@ -848,21 +864,15 @@ func HashNode(n *yaml.Node) string {
 				visitedCount++
 			} else {
 				// every pooled map is emptied before it is returned.
-				visited = visitedPool.Get().(map[*yaml.Node]struct{})
+				visited.small = visitedPool.Get().(map[*yaml.Node]struct{})
 				for _, previous := range localVisited {
-					visited[previous] = struct{}{}
+					visited.add(previous)
 				}
 				clear(localVisited[:])
-				visited[node] = struct{}{}
+				visited.add(node)
 			}
-		} else {
-			if _, seen := visited[node]; seen {
-				continue
-			}
-			visited[node] = struct{}{}
-			if len(visited) == maxPooledVisited+1 {
-				visited = growVisited(visited)
-			}
+		} else if !visited.add(node) {
+			continue
 		}
 
 		h.WriteString(node.Tag)

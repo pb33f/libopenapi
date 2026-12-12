@@ -5,10 +5,12 @@ package index
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/testify/assert"
+	"github.com/pb33f/testify/require"
 )
 
 func TestCheckHash_RootFieldsDecideBeforeHashing(t *testing.T) {
@@ -30,57 +32,77 @@ func TestCheckHash_RootFieldsDecideBeforeHashing(t *testing.T) {
 	}
 }
 
-// The admission decision: a map holding at most maxPooledVisited nodes goes back to visitedPool, a larger one to
-// largeVisitedPool, so a small hash never clears a large map.
-func TestVisitedPoolFor_SizeBoundary(t *testing.T) {
-	assert.Same(t, &visitedPool, visitedPoolFor(0))
-	assert.Same(t, &visitedPool, visitedPoolFor(maxPooledVisited))
-	assert.Same(t, &largeVisitedPool, visitedPoolFor(maxPooledVisited+1))
+// Filling the small map must neither move its entries nor send a repeat to overflow.
+func TestHashVisits_Overflow(t *testing.T) {
+	visits := hashVisits{small: visitedPool.Get().(map[*yaml.Node]struct{})}
+	defer visits.release()
+	nodes := make([]yaml.Node, maxPooledVisited+1)
+	for i := range nodes[:maxPooledVisited] {
+		nodes[i].Line = i + 1
+		require.True(t, visits.add(&nodes[i]))
+	}
+	require.False(t, visits.add(&nodes[0]))
+	require.Nil(t, visits.overflow)
+
+	// A different node at the same position still needs its own entry.
+	extra := &nodes[maxPooledVisited]
+	extra.Line = nodes[0].Line
+	require.True(t, visits.add(extra))
+	require.Len(t, visits.small, maxPooledVisited)
+	require.Len(t, visits.overflow, 1)
+	require.False(t, visits.add(extra))
+	require.False(t, visits.add(&nodes[maxPooledVisited-1]))
+	// Even a saturated filter must defer to the two pointer sets.
+	for i := range visits.blocks {
+		visits.blocks[i] = ^uint64(0)
+	}
+	require.True(t, visits.add(&yaml.Node{}))
+	require.False(t, visits.add(extra))
 }
 
-func TestGrowVisited_KeepsEveryEntry(t *testing.T) {
-	small := make(map[*yaml.Node]struct{}, maxPooledVisited+1)
-	nodes := make([]*yaml.Node, maxPooledVisited+1)
-	for i := range nodes {
-		nodes[i] = &yaml.Node{Kind: yaml.ScalarNode, Value: strconv.Itoa(i)}
-		small[nodes[i]] = struct{}{}
-	}
-	large := growVisited(small)
-	assert.Empty(t, small, "the small map is emptied before it is pooled")
-	assert.Len(t, large, len(nodes))
-	for _, node := range nodes {
-		assert.Contains(t, large, node)
-	}
-	clear(large)
-	largeVisitedPool.Put(large)
+// The document and sequence count as two nodes. A single-child root bypasses the hash cache.
+func hashSequence(t testing.TB, size int) *yaml.Node {
+	t.Helper()
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(strings.Repeat("- item\n", size-2)), &doc))
+	require.Len(t, doc.Content[0].Content, size-2)
+	return &doc
 }
 
-// hashChain returns a chain of n mappings, each holding a key and the next mapping, so a hash visits 2n-1 nodes.
-func hashChain(n int) *yaml.Node {
-	root := &yaml.Node{Kind: yaml.MappingNode, Line: 1, Column: 1}
-	current := root
-	for i := 1; i < n; i++ {
-		next := &yaml.Node{Kind: yaml.MappingNode, Line: i + 1, Column: 1}
-		current.Content = []*yaml.Node{{Kind: yaml.ScalarNode, Value: "k" + strconv.Itoa(i), Line: i + 1, Column: 1}, next}
-		current = next
-	}
-	return root
-}
-
-// Hashes on either side of the boundary, and small hashes after a large one, give the same result on every run.
 func TestHashNode_StableAcrossThePoolBoundary(t *testing.T) {
-	for _, size := range []int{maxPooledVisited / 2, maxPooledVisited, maxPooledVisited + 1, 4 * maxPooledVisited} {
-		ClearHashCache()
-		first := HashNode(hashChain(size))
-		ClearHashCache()
-		assert.Equal(t, first, HashNode(hashChain(size)), "chain of %d", size)
+	for _, size := range []int{maxPooledVisited - 1, maxPooledVisited, maxPooledVisited + 1, 4 * maxPooledVisited, 32} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			root := hashSequence(t, size)
+			seq := root.Content[0]
+			// Revisit a shared child from each end, then cycle back to the root.
+			seq.Content = append(seq.Content, seq.Content[0], seq.Content[len(seq.Content)-1], root)
+			want := frozenUncachedHashNode(root)
+			require.Equal(t, want, HashNode(root))
+			require.Equal(t, want, HashNode(root))
+		})
 	}
+}
 
-	small := hashChain(40)
-	ClearHashCache()
-	before := HashNode(small)
-	ClearHashCache()
-	HashNode(hashChain(4 * maxPooledVisited))
-	ClearHashCache()
-	assert.Equal(t, before, HashNode(small))
+func BenchmarkHashNodeVisitedBoundary(b *testing.B) {
+	for _, size := range []int{maxPooledVisited, maxPooledVisited + 1, 2 * maxPooledVisited, 16 * maxPooledVisited} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			doc := hashSequence(b, size)
+			HashNode(doc)
+			b.ReportAllocs()
+			for b.Loop() {
+				hashNodeFastBenchmarkSink = HashNode(doc)
+			}
+		})
+	}
+}
+
+// Exercise a small map after a much larger hash. Leaves and tiny trees stay on the stack.
+func BenchmarkHashNodeSmallAfterLarge(b *testing.B) {
+	small := hashSequence(b, 32)
+	large := hashSequence(b, 16*maxPooledVisited)
+	HashNode(large)
+	b.ReportAllocs()
+	for b.Loop() {
+		hashNodeFastBenchmarkSink = HashNode(small)
+	}
 }
