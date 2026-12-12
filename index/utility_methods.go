@@ -766,22 +766,32 @@ func init() {
 	emptyNodeHash = strconv.FormatUint(h.Sum64(), 16)
 }
 
-// writeIntToHash writes a non-negative integer to the hash without heap allocations.
-// Uses a stack-allocated buffer. Line/Column values are always non-negative.
-func writeIntToHash(h *maphash.Hash, n int) {
-	if n == 0 {
-		h.WriteByte('0')
+// writeHashCoordinates preserves the original byte stream of two consecutive
+// decimal integers with no separator. Negative positions contribute no bytes.
+func writeHashCoordinates(h *maphash.Hash, line, column int) {
+	if uint(line) < 10 && uint(column) < 10 {
+		h.WriteByte('0' + byte(line))
+		h.WriteByte('0' + byte(column))
 		return
 	}
-	// max int64 is 19 digits, 20 is safe
-	var buf [20]byte
-	i := len(buf)
+	var buf [2 * 19]byte // Two non-negative int64 values need at most 19 digits each.
+	i := putHashCoordinate(buf[:], len(buf), column)
+	i = putHashCoordinate(buf[:], i, line)
+	h.Write(buf[i:])
+}
+
+// putHashCoordinate writes n backwards, returning the start of its digits.
+func putHashCoordinate(buf []byte, end, n int) int {
+	if n == 0 {
+		end--
+		buf[end] = '0'
+	}
 	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
+		end--
+		buf[end] = '0' + byte(n%10)
 		n /= 10
 	}
-	h.Write(buf[i:])
+	return end
 }
 
 // HashNode returns a fast hash string of the node and its children.
@@ -806,8 +816,7 @@ func HashNode(n *yaml.Node) string {
 	// keep this after the cache lookup: callers invalidate cached nodes explicitly.
 	if len(n.Content) == 0 {
 		h.WriteString(n.Tag)
-		writeIntToHash(h, n.Line)
-		writeIntToHash(h, n.Column)
+		writeHashCoordinates(h, n.Line, n.Column)
 		h.WriteString(n.Value)
 		return strconv.FormatUint(h.Sum64(), 16)
 	}
@@ -875,10 +884,13 @@ func HashNode(n *yaml.Node) string {
 			continue
 		}
 
-		h.WriteString(node.Tag)
-		writeIntToHash(h, node.Line)
-		writeIntToHash(h, node.Column)
-		h.WriteString(node.Value)
+		if node.Tag != "" {
+			h.WriteString(node.Tag)
+		}
+		writeHashCoordinates(h, node.Line, node.Column)
+		if node.Value != "" {
+			h.WriteString(node.Value)
+		}
 
 		// preserve pending entries and reverse child order when storage grows.
 		if stackPtr == nil && len(node.Content) > len(localStack)-pending {

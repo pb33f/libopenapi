@@ -5,7 +5,7 @@ package index
 
 import (
 	"context"
-	"hash/maphash"
+	"math"
 	"net/url"
 	"runtime"
 	"sync"
@@ -373,10 +373,13 @@ func Test_HashNode_Nil(t *testing.T) {
 	assert.NotEmpty(t, hash) // nil node should still produce a hash
 }
 
-func Test_WriteIntToHash(t *testing.T) {
-	h := maphash.Hash{}
-	writeIntToHash(&h, -42)
-	assert.NotZero(t, h.Sum64())
+func TestHashNode_CoordinateEncoding(t *testing.T) {
+	for _, line := range []int{-1, 0, 9, 10, math.MaxInt} {
+		for _, column := range []int{-1, 0, 9, 10, math.MaxInt} {
+			node := &yaml.Node{Tag: "!!str", Value: "name", Line: line, Column: column}
+			assert.Equal(t, frozenUncachedHashNode(node), HashNode(node), "line %d, column %d", line, column)
+		}
+	}
 }
 
 // verify consistency - hash should be same on repeated calls
