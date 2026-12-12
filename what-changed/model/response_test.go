@@ -11,6 +11,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/v2"
 	"github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/testify/assert"
 	"github.com/pb33f/testify/require"
 )
@@ -181,6 +182,36 @@ func TestCompareResponse_V2_HeaderOnly(t *testing.T) {
 			require.NotNil(t, extChanges)
 			assert.Equal(t, 1, extChanges.TotalChanges())
 			assert.Len(t, extChanges.HeadersChanges, 1)
+		})
+	}
+}
+
+func TestMatchHeaderNames(t *testing.T) {
+	headers := func(names ...string) *orderedmap.Map[low.KeyReference[string], low.ValueReference[string]] {
+		m := orderedmap.New[low.KeyReference[string], low.ValueReference[string]]()
+		for _, name := range names {
+			m.Set(low.KeyReference[string]{Value: name}, low.ValueReference[string]{Value: name})
+		}
+		return m
+	}
+	tests := []struct {
+		name        string
+		left, right []string
+		want        []string
+	}{
+		{"case only", []string{"X-Foo"}, []string{"x-foo"}, []string{"X-Foo"}},
+		{"new name kept", []string{"X-Foo"}, []string{"X-Bar", "x-foo"}, []string{"X-Bar", "X-Foo"}},
+		{"second right spelling", []string{"X-Foo"}, []string{"X-Foo", "x-foo"}, []string{"X-Foo", "x-foo"}},
+		{"second left spelling", []string{"X-Foo", "x-foo"}, []string{"x-foo"}, []string{"x-foo"}},
+		{"second left spelling, reversed", []string{"x-foo", "X-Foo"}, []string{"x-foo"}, []string{"x-foo"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for k := range matchHeaderNames(headers(tt.left...), headers(tt.right...)).KeysFromOldest() {
+				got = append(got, k.Value)
+			}
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
