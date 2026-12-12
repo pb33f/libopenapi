@@ -32,8 +32,8 @@ func (resolver *Resolver) collectReferenceRelatives(
 	journey []*Reference,
 	resolve bool,
 ) []*Reference {
-	base := resolver.resolveSchemaIdBase(ref.SchemaIdBase, ref.Node)
-	return resolver.extractRelatives(ref, ref.Node, nil, seen, journey, resolve, 0, base)
+	// The walk applies the node's own $id when it enters the mapping.
+	return resolver.extractRelatives(ref, ref.Node, nil, seen, journey, resolve, 0, ref.SchemaIdBase)
 }
 
 func (resolver *Resolver) visitReferenceRelatives(

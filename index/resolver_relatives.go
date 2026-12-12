@@ -76,7 +76,7 @@ func (resolver *Resolver) extractRelativesWithState(
 		return resolver.handleRelativeDepthLimit(ref, state)
 	}
 
-	state = state.withNodeBase(resolver, node)
+	state = state.withNodeBase(resolver, ref, node)
 	var found []*Reference
 
 	if node != nil && len(node.Content) > 0 {
