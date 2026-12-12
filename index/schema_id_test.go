@@ -203,6 +203,18 @@ func TestResolveSchemaId(t *testing.T) {
 	}
 }
 
+func TestRelativeSchemaIDPreservesEscapedDirectory(t *testing.T) {
+	const root = "/My Specs/"
+	for _, dir := range []string{"a%23b", "a%3Fb", "a%25b", "a%2Fb"} {
+		base, err := ResolveSchemaId(dir+"/record.json", root+"openapi.yaml")
+		assert.NoError(t, err)
+		assert.Equal(t, root+dir+"/record.json", base)
+		target, err := ResolveRefAgainstSchemaId("policy.json#/properties/plan", NewSchemaIdScope(base))
+		assert.NoError(t, err)
+		assert.Equal(t, root+dir+"/policy.json#/properties/plan", target)
+	}
+}
+
 func TestRelativeSchemaIDOnWindows(t *testing.T) {
 	for _, root := range []string{`C:\My Specs\`, `\\host\share\specs\`} {
 		base, err := ResolveSchemaId("models/record.json", root+"openapi.yaml")
