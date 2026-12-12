@@ -5,9 +5,11 @@ package model
 
 import (
 	"reflect"
+	"strings"
 
 	"github.com/pb33f/libopenapi/datamodel/low"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/libopenapi/orderedmap"
 )
 
 import (
@@ -160,7 +162,8 @@ func (d documentComparison) compareResponse(l, r any) *ResponseChanges {
 				nil, rResponse.Schema.Value)
 		}
 
-		rc.HeadersChanges = CheckMapForChanges(lResponse.Headers.Value, rResponse.Headers.Value,
+		rc.HeadersChanges = CheckMapForChanges(lResponse.Headers.Value,
+			matchHeaderNames(lResponse.Headers.Value, rResponse.Headers.Value),
 			&changes, v3.HeadersLabel, CompareHeadersV2)
 
 		if !lResponse.Examples.IsEmpty() && !rResponse.Examples.IsEmpty() {
@@ -200,7 +203,8 @@ func (d documentComparison) compareResponse(l, r any) *ResponseChanges {
 			lResponse.Description.Value, rResponse.Description.Value, &changes, v3.DescriptionLabel,
 			BreakingModified(CompResponse, PropDescription), CompResponse, PropDescription)
 
-		rc.HeadersChanges = CheckMapForChanges(lResponse.Headers.Value, rResponse.Headers.Value,
+		rc.HeadersChanges = CheckMapForChanges(lResponse.Headers.Value,
+			matchHeaderNames(lResponse.Headers.Value, rResponse.Headers.Value),
 			&changes, v3.HeadersLabel, d.compareHeadersV3)
 
 		rc.ContentChanges = CheckMapForChanges(lResponse.Content.Value, rResponse.Content.Value,
@@ -215,4 +219,47 @@ func (d documentComparison) compareResponse(l, r any) *ResponseChanges {
 	CheckProperties(props)
 	rc.PropertyChanges = NewPropertyChanges(changes)
 	return rc
+}
+
+// matchHeaderNames spells a right header name as the left one when the two differ only in case, since HTTP
+// header names are case-insensitive. Names spelled more than one way on either side keep exact matching.
+func matchHeaderNames[T any](l, r *orderedmap.Map[low.KeyReference[string], low.ValueReference[T]],
+) *orderedmap.Map[low.KeyReference[string], low.ValueReference[T]] {
+	if l == nil || r == nil {
+		return r
+	}
+	leftNames := make(map[string]string, l.Len())
+	leftCount := make(map[string]int, l.Len())
+	for k := range l.KeysFromOldest() {
+		lower := strings.ToLower(k.Value)
+		leftNames[lower] = k.Value
+		leftCount[lower]++
+	}
+	rightCount := make(map[string]int, r.Len())
+	for k := range r.KeysFromOldest() {
+		rightCount[strings.ToLower(k.Value)]++
+	}
+	fold := func(name string) string {
+		lower := strings.ToLower(name)
+		if leftCount[lower] == 1 && rightCount[lower] == 1 {
+			return leftNames[lower]
+		}
+		return name
+	}
+	renamed := false
+	for k := range r.KeysFromOldest() {
+		if fold(k.Value) != k.Value {
+			renamed = true
+			break
+		}
+	}
+	if !renamed {
+		return r
+	}
+	matched := orderedmap.New[low.KeyReference[string], low.ValueReference[T]]()
+	for k, v := range r.FromOldest() {
+		k.Value = fold(k.Value)
+		matched.Set(k, v)
+	}
+	return matched
 }
