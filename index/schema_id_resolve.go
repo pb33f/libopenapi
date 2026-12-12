@@ -124,19 +124,27 @@ func resolveSchemaURI(base string, relative *url.URL) (string, error) {
 	if windows {
 		base = strings.ReplaceAll(base, `\`, "/")
 	}
+	// A literal space makes net/url discard the raw path, including encoded slashes.
+	if strings.HasPrefix(base, "/") {
+		base = strings.ReplaceAll(base, " ", "%20")
+	}
 	parsed, err := url.Parse(base)
 	if err != nil {
 		return "", err
 	}
 	resolved := parsed.ResolveReference(relative)
-	if !windows {
+	if !windows && (!strings.HasPrefix(base, "/") || resolved.Host != "") {
 		return resolved.String(), nil
 	}
-	if resolved.Host != "" {
-		drive = `\\` + resolved.Host
+	// Local lookups need literal spaces. Keep encoded URI delimiters intact
+	// because this path can become the base for another relative reference.
+	path := strings.ReplaceAll(resolved.EscapedPath(), "%20", " ")
+	if windows {
+		if resolved.Host != "" {
+			drive = `\\` + resolved.Host
+		}
+		path = drive + strings.ReplaceAll(path, "/", `\`)
 	}
-	path := drive + strings.ReplaceAll(resolved.Path, "/", `\`)
-	// A file lookup needs literal spaces. Only the URI suffix stays escaped.
 	resolved.Host, resolved.Path, resolved.RawPath = "", "", ""
 	return path + resolved.String(), nil
 }

@@ -24,7 +24,7 @@ import (
 // rolodex with a lookup of its indexes by path suffix.
 func sameNameFilesRolodex(t *testing.T, recordID string) (*Rolodex, func(string) *SpecIndex) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "My Specs")
 	files := map[string]string{
 		"openapi.yaml": `openapi: 3.0.3
 info:
@@ -190,6 +190,21 @@ func findMappingWithRef(node *yaml.Node, ref string) *yaml.Node {
 		}
 	}
 	return nil
+}
+
+func TestResolver_RelativeSchemaIDUsesMappedIndex(t *testing.T) {
+	_, indexFor := sameNameFilesRolodex(t, "policy_record.yml")
+	response := indexFor("droplets/responses/policy.yml")
+	record := indexFor("droplets/models/policy_record.yml")
+	resolver := NewResolver(response)
+	node := record.GetRootNode()
+	if node.Kind == yaml.DocumentNode {
+		node = node.Content[0]
+	}
+	for _, hint := range []*SpecIndex{record, response} {
+		base := resolver.resolveSchemaIdBase("", node, &Reference{Index: hint})
+		assert.Equal(t, record.GetSpecAbsolutePath(), base)
+	}
 }
 
 func TestResolver_RegisteredRelativeIDAppliedOnce(t *testing.T) {
