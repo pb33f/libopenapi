@@ -207,6 +207,36 @@ func TestResolver_RelativeSchemaIDUsesMappedIndex(t *testing.T) {
 	}
 }
 
+func TestResolver_EscapedDirectoryWithUnicodeSibling(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: Tariffs, version: "1"}
+paths: {}
+components:
+  schemas:
+    Quote:
+      $id: plans%23v1/quote.json
+      properties:
+        choice: {$ref: caf%C3%A9.json}
+    Plan:
+      $id: plans%23v1/caf%C3%A9.json
+      type: string
+`
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(spec), &root))
+	cfg := CreateClosedAPIIndexConfig()
+	cfg.SpecAbsolutePath = filepath.Join(t.TempDir(), "openapi.yaml")
+	idx := NewSpecIndexWithConfig(&root, cfg)
+	quote, err := ResolveSchemaId("plans%23v1/quote.json", cfg.SpecAbsolutePath)
+	require.NoError(t, err)
+	ref := idx.ResolveRefViaSchemaId(quote)
+	require.NotNil(t, ref)
+	resolver := NewResolver(idx)
+	relatives := resolver.collectReferenceRelatives(ref, map[string]bool{}, nil, false)
+	require.Empty(t, resolver.GetResolvingErrors())
+	require.Len(t, relatives, 1)
+	assert.Equal(t, "#/components/schemas/Plan", relatives[0].Definition)
+}
+
 func TestResolver_RegisteredRelativeIDAppliedOnce(t *testing.T) {
 	const spec = `openapi: 3.1.0
 components:
