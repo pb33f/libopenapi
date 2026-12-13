@@ -215,6 +215,17 @@ func TestRelativeSchemaIDPreservesEscapedDirectory(t *testing.T) {
 	}
 }
 
+func TestRelativeSchemaIDMixedEscapes(t *testing.T) {
+	for _, dir := range []string{"/specs/", `C:\specs\`, `\\host\share\specs\`} {
+		base, err := ResolveSchemaId("caf%C3%A9%20menu%2Fv1.json", dir+"openapi.yaml")
+		assert.NoError(t, err)
+		assert.Equal(t, dir+"café menu%2Fv1.json", base)
+		target, err := ResolveRefAgainstSchemaId("th%c3%a9%23v2.json?rev=a%2Fb#/items", NewSchemaIdScope(base))
+		assert.NoError(t, err)
+		assert.Equal(t, dir+"thé%23v2.json?rev=a%2Fb#/items", target)
+	}
+}
+
 func TestRelativeSchemaIDKeepsQueryEscapes(t *testing.T) {
 	scope := NewSchemaIdScope("/My Specs/record.json?rev=a%2Fb")
 	target, err := ResolveRefAgainstSchemaId("#/properties/name", scope)

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/utils"
@@ -140,7 +141,7 @@ func resolveSchemaURI(base string, relative *url.URL) (string, error) {
 			if path == "" {
 				path = relative.EscapedPath()
 			}
-			relative.Path = strings.ReplaceAll(path, "%20", " ")
+			relative.Path = localSchemaPath(path, relative.Path)
 			relative.RawPath = ""
 		}
 	}
@@ -162,6 +163,33 @@ func resolveSchemaURI(base string, relative *url.URL) (string, error) {
 	}
 	resolved.Host, resolved.Path, resolved.RawPath = "", "", ""
 	return path + resolved.String(), nil
+}
+
+// Local registry keys use native spaces and UTF-8, even alongside escaped
+// delimiters. net/url has already validated each escape and decoded its byte.
+func localSchemaPath(raw, decoded string) string {
+	var path strings.Builder
+	start := 0
+	for i, j := 0, 0; i < len(raw); j++ {
+		if raw[i] != '%' {
+			i++
+			continue
+		}
+		if c := decoded[j]; c == ' ' || c >= utf8.RuneSelf {
+			if start == 0 {
+				path.Grow(len(raw))
+			}
+			path.WriteString(raw[start:i])
+			path.WriteByte(c)
+			start = i + 3
+		}
+		i += 3
+	}
+	if start == 0 {
+		return raw
+	}
+	path.WriteString(raw[start:])
+	return path.String()
 }
 
 // resolveRefWithSchemaBase resolves a ref against a base URI if provided.
