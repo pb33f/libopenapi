@@ -44,6 +44,13 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 		}
 	}
 
+	// A relative ref belongs to the file that holds it, even when that file sits
+	// outside every local FS root. BasePath is a fallback, so use the file beside
+	// the referrer before a BasePath candidate that may name a different document.
+	if info, err := os.Stat(fallback); err == nil && !info.IsDir() {
+		return fallback
+	}
+
 	// Prefer the configured BasePath if present and it yields an existing file.
 	if index.config.BasePath != "" {
 		baseAbs, _ := filepath.Abs(index.config.BasePath)
