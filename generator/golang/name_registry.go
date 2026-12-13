@@ -3,6 +3,14 @@
 
 package golang
 
+import (
+	"sort"
+	"strings"
+
+	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
+	"github.com/pb33f/libopenapi/orderedmap"
+)
+
 const conflictNameDelimiter = "__"
 
 // NameRegistry allocates deterministic, collision-free Go names.
@@ -119,4 +127,74 @@ func (r *NameRegistry) next(candidate string) string {
 			return next
 		}
 	}
+}
+
+// claimNamingSchemas builds the configured naming schemas in order, so they
+// claim their nested type names before the rendered schemas build theirs. A
+// naming schema that is not rendered first claims its own name, which its
+// nested names start with, and reports no diagnostics. A rendered one keeps
+// its built schema in the cache, so RenderSchemas renders the same names and
+// reports its diagnostics once.
+func (g *Generator) claimNamingSchemas(rendered *orderedmap.Map[string, *highbase.SchemaProxy]) {
+	if g.namingSchemas == nil {
+		return
+	}
+	// A schema that is not rendered can only take a name that a rendered one
+	// wants when one schema's name starts with the other's. Only those claim
+	// their own name and build their nested names.
+	related := newNameRelations(g, rendered)
+	for name := range g.namingSchemas.FromOldest() {
+		if _, shown := rendered.Get(name); shown {
+			continue
+		}
+		if typeName := g.resolvedName(name); related.prefixes(typeName) {
+			g.componentTypeNames[name], _ = g.typeNames.ResolveFirst(name, typeName)
+		}
+	}
+	for name, proxy := range g.namingSchemas.FromOldest() {
+		_, shown := rendered.Get(name)
+		_, claimed := g.componentTypeNames[name]
+		if proxy == nil || !claimed {
+			continue
+		}
+		_, g.inlineRoot = g.inlineRoots[name]
+		g.muteDiagnostics = !shown
+		// A schema that cannot be built claims nothing more. RenderSchemas
+		// reports the error when it renders that schema.
+		_, _ = g.irFromOpenAPI(name, proxy, name)
+	}
+	g.muteDiagnostics = false
+}
+
+// nameRelations answers whether a name starts with, or is the start of, the
+// type name of a rendered schema. Every nested type name starts with the name
+// of the schema it is nested in, so a schema whose name is not related this way
+// cannot claim a name that a rendered schema wants.
+type nameRelations struct {
+	sorted []string
+	names  map[string]struct{}
+}
+
+func newNameRelations(g *Generator, rendered *orderedmap.Map[string, *highbase.SchemaProxy]) nameRelations {
+	relations := nameRelations{sorted: make([]string, 0, rendered.Len()), names: make(map[string]struct{}, rendered.Len())}
+	for key := range rendered.KeysFromOldest() {
+		name := g.componentTypeName(key)
+		relations.sorted = append(relations.sorted, name)
+		relations.names[name] = struct{}{}
+	}
+	sort.Strings(relations.sorted)
+	return relations
+}
+
+func (relations nameRelations) prefixes(name string) bool {
+	// The rendered names that start with name follow it in sorted order.
+	if index := sort.SearchStrings(relations.sorted, name); index < len(relations.sorted) && strings.HasPrefix(relations.sorted[index], name) {
+		return true
+	}
+	for end := 1; end < len(name); end++ {
+		if _, found := relations.names[name[:end]]; found {
+			return true
+		}
+	}
+	return false
 }

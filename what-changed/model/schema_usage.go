@@ -6,6 +6,8 @@ package model
 import (
 	"context"
 	"iter"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -104,8 +106,29 @@ const (
 type usageWalker struct {
 	index   *index.SpecIndex
 	visited [schemaObject + 1]schemaUsage
-	targets map[string]*yaml.Node
-	unknown bool
+	// droppedVisited holds the visits made inside keywords the model drops next to a $ref, which are not the same visits
+	// as the ones made elsewhere: a oneOf in them is shared.
+	droppedVisited [schemaObject + 1]schemaUsage
+	targets        map[string]*yaml.Node
+	unknown        bool
+	// nullable adds null to the types of a schema. Only OpenAPI 3.0 defines it, so it is kept when the version is unknown.
+	nullable bool
+	// siblings applies the keywords next to $ref as well. OpenAPI 3.1 does, and the schema model only reads them that
+	// way with TransformSiblingRefs, so without both only the referenced schema counts.
+	siblings bool
+	// dropped counts the keywords being walked that the model drops next to a $ref.
+	dropped int
+	// throughDropped is set once the walk reaches a schema through keywords the model drops next to a $ref, and
+	// madeExclusive once it keeps the direction of the branches of a oneOf. unreadRef is set at a $ref whose value is an
+	// alias, which the model does not resolve: it fails to build the operation that has one, so it is not known what else
+	// it leaves out.
+	throughDropped, madeExclusive, unreadRef bool
+	// sharedUnions shares the branches of every oneOf, as before.
+	sharedUnions bool
+	// inPlaceRefs and droppedRefs hold the directions in which a schema with a $ref was walked where the model reads the
+	// keywords next to it, and where it drops them. The first does not cover the second, so a schema reached both ways is
+	// walked again as dropped, whichever way comes first.
+	inPlaceRefs, droppedRefs map[*yaml.Node]schemaDirection
 }
 
 func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
@@ -116,36 +139,86 @@ func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
 	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
 		root = root.Content[0]
 	}
-	w := usageWalker{index: idx, targets: make(map[string]*yaml.Node)}
-	for i := range w.visited {
-		w.visited[i] = make(schemaUsage)
-	}
-	for key, value := range usageFields(root) {
-		switch key {
-		case v3.JSONSchemaDialectLabel:
-			if !knownUsageDialect(value) {
-				return nil
-			}
-		case v3.PathsLabel:
-			w.openAPIEntries(value, pathItemObject, 0)
-		case v3.WebhooksLabel:
-			w.each(value, pathItemObject, sharedSchema)
+	version, known := idx.ResolveDocumentVersion()
+	walk := func(sharedUnions bool) *usageWalker {
+		w := &usageWalker{
+			index:        idx,
+			targets:      make(map[string]*yaml.Node),
+			nullable:     !known || version < 3.1,
+			siblings:     known && version >= 3.1 && idx.GetConfig() != nil && idx.GetConfig().TransformSiblingRefs,
+			sharedUnions: sharedUnions,
 		}
+		for i := range w.visited {
+			w.visited[i] = make(schemaUsage)
+		}
+		for key, value := range usageFields(root) {
+			switch key {
+			case v3.JSONSchemaDialectLabel:
+				if !knownUsageDialect(value) {
+					w.unknown = true
+					return w
+				}
+			case v3.PathsLabel:
+				w.openAPIEntries(value, pathItemObject, 0)
+			case v3.WebhooksLabel:
+				w.each(value, pathItemObject, sharedSchema)
+			}
+		}
+		return w
 	}
+	w := walk(false)
 	if w.unknown {
 		return nil
 	}
-	return w.visited[schemaObject]
+	usage := w.usage()
+	// The walk follows the keywords the model drops next to a $ref, as it did before. That did not matter while every
+	// oneOf was shared. A schema reached through them must still keep the direction it had then, so when both happen the
+	// document is walked again with every oneOf shared, and only what that reaches through those keywords is added.
+	// Nothing tells what the model leaves out around a $ref whose value is an alias, so there all of that walk counts.
+	if w.madeExclusive && (w.throughDropped || w.unreadRef) {
+		// The walk reaches the same schemas whichever unions it shares, and the first one found the document known.
+		shared := walk(true)
+		if w.unreadRef {
+			return shared.usage()
+		}
+		for node, dir := range shared.droppedVisited[schemaObject] {
+			usage[node] |= dir
+		}
+	}
+	return usage
+}
+
+// usage returns the direction of each schema that was walked.
+func (w *usageWalker) usage() schemaUsage {
+	usage := w.visited[schemaObject]
+	for node, dir := range w.droppedVisited[schemaObject] {
+		usage[node] |= dir
+	}
+	return usage
 }
 
 func usageFields(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
+	return mappingFields(node, true)
+}
+
+// keywordFields yields the keywords of a schema the way the schema model finds them, by the text of the key. An alias
+// used as a key is not the keyword it points to, unlike for usageFields.
+func keywordFields(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
+	return mappingFields(node, false)
+}
+
+func mappingFields(node *yaml.Node, resolveKeys bool) iter.Seq2[string, *yaml.Node] {
 	return func(yield func(string, *yaml.Node) bool) {
 		node = utils.ResolveMergeNodes(node)
 		if node == nil || node.Kind != yaml.MappingNode {
 			return
 		}
 		for i := 0; i+1 < len(node.Content); i += 2 {
-			if !yield(utils.NodeAlias(node.Content[i]).Value, node.Content[i+1]) {
+			key := node.Content[i]
+			if resolveKeys {
+				key = utils.NodeAlias(key)
+			}
+			if !yield(key.Value, node.Content[i+1]) {
 				return
 			}
 		}
@@ -176,39 +249,89 @@ func (w *usageWalker) each(node *yaml.Node, object usageObject, dir schemaDirect
 }
 
 func (w *usageWalker) walk(node *yaml.Node, object usageObject, dir schemaDirection) {
+	w.walkReached(node, object, dir, false)
+}
+
+// walkReached walks node, which referenced tells is reached through a reference rather than written in place.
+func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schemaDirection, referenced bool) {
+	aliased := node != nil && node.Kind == yaml.AliasNode
 	node = utils.NodeAlias(node)
 	if w.unknown || node == nil || node.Kind != yaml.MappingNode {
 		return
 	}
+	if object == schemaObject && w.dropped > 0 {
+		w.throughDropped = true
+	}
+	// The schema model drops the keywords next to a $ref without TransformSiblingRefs, when it reaches the schema through
+	// a $ref, and for an alias in a list. Next to the $ref of anything other than a schema, such as a response or a path
+	// item, it always drops them. The walk still follows them, as before, and records that it did. In OpenAPI 3.0 the
+	// model still reads them where the schema is written, so treating them as dropped there only shares more unions.
+	droppedContext := object != schemaObject || !w.siblings || referenced || aliased
 	visited := w.visited[object]
+	if w.dropped > 0 {
+		if w.droppedVisited[object] == nil {
+			w.droppedVisited[object] = make(schemaUsage)
+		}
+		visited = w.droppedVisited[object]
+	}
 	if prior, seen := visited[node]; seen && prior&dir == dir {
-		return
+		// A walk that read the keywords next to a $ref does not cover one that drops them.
+		if !droppedContext || w.inPlaceRefs[node]&dir != dir || w.droppedRefs[node]&dir == dir {
+			return
+		}
 	}
 	visited[node] |= dir
 	sameInstance := dir
+	hasRef := false
 	if object == schemaObject {
 		if utils.ResolveMergeNodes(node) != node {
 			// The index may return a distinct expanded mapping for each reference to this schema.
 			w.unknown = true
 			return
 		}
-		// A field declared by a subschema can bypass its parent's unevaluatedProperties rule.
 		for key, value := range usageFields(node) {
-			if key == v3.UnevaluatedPropertiesLabel && !(utils.IsNodeBoolValue(value) && utils.NodeAlias(value).Value == "true") {
-				sameInstance = sharedSchema
-				break
+			switch key {
+			// A field declared by a subschema can bypass its parent's unevaluatedProperties rule.
+			case v3.UnevaluatedPropertiesLabel:
+				if !(utils.IsNodeBoolValue(value) && utils.NodeAlias(value).Value == "true") {
+					sameInstance = sharedSchema
+				}
+			case v3.RefLabel:
+				hasRef = true
 			}
 		}
+	} else {
+		hasRef = usageField(node, v3.RefLabel) != nil
+	}
+	// A $ref without other keywords has nothing to drop.
+	hasRef = hasRef && len(node.Content) > 2
+	dropped := droppedContext && hasRef
+	if hasRef {
+		refs := &w.inPlaceRefs
+		if dropped {
+			refs = &w.droppedRefs
+		}
+		if *refs == nil {
+			*refs = make(map[*yaml.Node]schemaDirection)
+		}
+		(*refs)[node] |= dir
 	}
 	for key, value := range usageFields(node) {
 		if key == v3.RefLabel {
 			ref := utils.NodeAlias(value).Value
+			// The model does not resolve a $ref whose value is an alias, so the walk reaches what the model does not.
+			if value.Kind == yaml.AliasNode {
+				w.unreadRef = true
+			}
 			if target := w.localTarget(ref); target != nil {
-				w.walk(target, object, sameInstance)
+				w.walkReached(target, object, sameInstance, true)
 				continue
 			}
 			w.unknown = true
 			return
+		}
+		if dropped {
+			w.dropped++
 		}
 		switch object {
 		case pathItemObject, operationObject:
@@ -228,6 +351,9 @@ func (w *usageWalker) walk(node *yaml.Node, object usageObject, dir schemaDirect
 			}
 		case schemaObject:
 			w.schemaField(key, value, dir, sameInstance)
+		}
+		if dropped {
+			w.dropped--
 		}
 	}
 }
@@ -264,7 +390,17 @@ func (w *usageWalker) schemaField(key string, value *yaml.Node, dir, sameInstanc
 	case v3.NotLabel, v3.IfLabel, v3.ContainsLabel:
 		w.walk(value, schemaObject, sharedSchema)
 	case v3.OneOfLabel:
-		w.each(value, schemaObject, sharedSchema)
+		// A oneOf rejects an instance that matches more than one branch, so changing one branch can change what the
+		// union accepts in the opposite direction: widening a branch can make an instance match a second one, and
+		// narrowing it can leave an instance that matched two branches with only one. Branches that no instance can
+		// match at the same time cannot interfere with each other, so they keep the direction, as with anyOf.
+		// A shared direction is the same either way, so the branches are only checked when it is not.
+		if !w.sharedUnions && sameInstance != sharedSchema && w.exclusiveBranches(value) {
+			w.madeExclusive = true
+			w.each(value, schemaObject, sameInstance)
+		} else {
+			w.each(value, schemaObject, sharedSchema)
+		}
 	case v3.SchemaDialectLabel:
 		if !knownUsageDialect(value) {
 			w.unknown = true
@@ -273,6 +409,166 @@ func (w *usageWalker) schemaField(key string, value *yaml.Node, dir, sameInstanc
 		// Resource scopes and implicit discriminator targets need more than local pointer reachability.
 		w.unknown = true
 	}
+}
+
+// exclusiveBranches reports whether no instance can match two of the branches, so that exclusivity does not depend
+// on what a branch contains. That holds for a single branch and for branches that accept different types.
+func (w *usageWalker) exclusiveBranches(branches *yaml.Node) bool {
+	branches = utils.NodeAlias(branches)
+	if branches.Kind != yaml.SequenceNode {
+		return false
+	}
+	if len(branches.Content) == 1 {
+		return true
+	}
+	var seen typeSet
+	for _, branch := range branches.Content {
+		types, ok := w.instanceTypes(branch)
+		if !ok || seen&types != 0 {
+			return false
+		}
+		seen |= types
+	}
+	return true
+}
+
+// typeSet is a set of the instance types of JSON Schema, one bit for each.
+type typeSet uint8
+
+const (
+	nullType typeSet = 1 << iota
+	booleanType
+	objectType
+	arrayType
+	stringType
+	integerType
+	// numberType includes integerType: every integer is a number, so the two overlap.
+	numberType = 1<<iota | integerType
+)
+
+// typeBit returns the set of a type name. A type name outside the types of JSON Schema cannot be compared with another one.
+func typeBit(name string) (typeSet, bool) {
+	switch name {
+	case "null":
+		return nullType, true
+	case "boolean":
+		return booleanType, true
+	case "object":
+		return objectType, true
+	case "array":
+		return arrayType, true
+	case "string":
+		return stringType, true
+	case "integer":
+		return integerType, true
+	case "number":
+		return numberType, true
+	}
+	return 0, false
+}
+
+// instanceTypes returns an upper bound of the JSON types a schema accepts. OpenAPI 3.0 ignores the siblings of $ref, so
+// only the referenced schema counts there. In 3.1 they apply as well, so a type next to a reference narrows the bound.
+// That only holds for the schema itself, written in place: the schema model reads a schema it reaches through a $ref
+// as the target of its own $ref, without the type next to it, and does the same with an alias in a list.
+// It reports false when it cannot tell: no type along the references, a type that cannot be read, a reference that
+// cannot be resolved, a cycle of references, or types along the references that have nothing in common, which is more
+// likely a mistake than a schema that accepts nothing. The same goes for the boolean schema false.
+func (w *usageWalker) instanceTypes(node *yaml.Node) (typeSet, bool) {
+	var bound typeSet
+	bounded := false
+	followed := make([]*yaml.Node, 0, 8)
+	aliased := node != nil && node.Kind == yaml.AliasNode
+	for {
+		node = utils.NodeAlias(node)
+		// The boolean schema true accepts every instance, like {}, so it narrows nothing.
+		if utils.IsNodeBoolValue(node) {
+			if accepts, _ := strconv.ParseBool(node.Value); accepts {
+				return bound, bounded && bound != 0
+			}
+		}
+		if node.Kind != yaml.MappingNode || slices.Contains(followed, node) {
+			return 0, false
+		}
+		followed = append(followed, node)
+		var declared *yaml.Node
+		ref := ""
+		nullable := false
+		for key, value := range keywordFields(node) {
+			switch key {
+			case v3.TypeLabel:
+				declared = utils.NodeAlias(value)
+			case v3.RefLabel:
+				// The model does not resolve a $ref whose value is an alias.
+				if value.Kind == yaml.AliasNode {
+					return 0, false
+				}
+				ref = utils.NodeAlias(value).Value
+			case v3.NullableLabel:
+				// Read it as the schema model does: a YAML boolean, in any spelling that YAML accepts.
+				if utils.IsNodeBoolValue(value) {
+					nullable, _ = strconv.ParseBool(utils.NodeAlias(value).Value)
+				}
+			}
+		}
+		if declared != nil && (ref == "" || (w.siblings && len(followed) == 1 && !aliased)) {
+			types, ok := w.declaredTypes(declared, nullable)
+			if !ok {
+				return 0, false
+			}
+			// Nothing restricts the types before the first declaration.
+			if bounded {
+				bound &= types
+			} else {
+				bound, bounded = types, true
+			}
+		}
+		if ref == "" {
+			return bound, bounded && bound != 0
+		}
+		if node = w.localTarget(ref); node == nil {
+			return 0, false
+		}
+	}
+}
+
+// declaredTypes returns the JSON types of a type declaration, or false when it cannot be read.
+func (w *usageWalker) declaredTypes(declared *yaml.Node, nullable bool) (typeSet, bool) {
+	var types typeSet
+	switch {
+	// The schema model only reads a single type from a YAML string, so `type: null` declares no type at all.
+	case utils.IsNodeStringValue(declared):
+		bit, ok := typeBit(declared.Value)
+		if !ok {
+			return 0, false
+		}
+		types = bit
+	case declared.Kind == yaml.SequenceNode && len(declared.Content) > 0:
+		for _, item := range declared.Content {
+			bit, ok := typeBit(utils.NodeAlias(item).Value)
+			if !ok {
+				return 0, false
+			}
+			types |= bit
+		}
+	default:
+		return 0, false
+	}
+	// OpenAPI 3.0 adds null with nullable. In 3.1 nullable means nothing.
+	if nullable && w.nullable {
+		types |= nullType
+	}
+	return types, true
+}
+
+// usageField returns the value of one field of a mapping, or nil when the mapping does not have it.
+func usageField(node *yaml.Node, name string) *yaml.Node {
+	for key, value := range usageFields(node) {
+		if key == name {
+			return value
+		}
+	}
+	return nil
 }
 
 // Other dialects may introduce applicators that the OpenAPI schema walk cannot follow.

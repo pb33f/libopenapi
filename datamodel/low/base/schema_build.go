@@ -138,8 +138,10 @@ func (s *Schema) Build(ctx context.Context, root *yaml.Node, idx *index.SpecInde
 		if utils.IsNodeArray(typeValue) {
 			refs := make([]low.ValueReference[string], 0, len(typeValue.Content))
 			for r := range typeValue.Content {
+				// An alias keeps the anchor name as its value, so read the node it points to. The node stays the use, so
+				// that it reports its own position.
 				refs = append(refs, low.ValueReference[string]{
-					Value:     typeValue.Content[r].Value,
+					Value:     utils.NodeAlias(typeValue.Content[r]).Value,
 					ValueNode: typeValue.Content[r],
 				})
 			}

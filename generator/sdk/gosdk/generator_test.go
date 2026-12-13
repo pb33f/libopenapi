@@ -106,7 +106,7 @@ func TestGenerateRejectsUnsupportedSelectedWireBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Generate(&model.Model, Options{Prepare: sdk.PrepareOptions{Operations: []string{"upload"}}})
-	if err == nil || !strings.Contains(err.Error(), "unsupported media types multipart/form-data") {
+	if err == nil || !strings.Contains(err.Error(), "unsupported media types application/x-www-form-urlencoded") {
 		t.Fatalf("expected source operation failure, got %v", err)
 	}
 }
@@ -180,7 +180,10 @@ func TestGeneratedWorkflowAssignsPromotedAllOfFields(t *testing.T) {
 		Type: []string{"object"}, Required: []string{"name"}, Properties: schemaMap("name", schema("string", "")),
 	}))
 	components.Set("ExtendedRequest", highbase.CreateSchemaProxy(&highbase.Schema{
-		AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxyRef("#/components/schemas/BaseRequest")},
+		AllOf: []*highbase.SchemaProxy{
+			highbase.CreateSchemaProxyRef("#/components/schemas/BaseRequest"),
+			highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{"object"}, Properties: schemaMap("note", schema("string", ""))}),
+		},
 	}))
 	operation := operationWithSuccess("create")
 	operation.RequestBody = jsonBody(highbase.CreateSchemaProxyRef("#/components/schemas/ExtendedRequest"))
@@ -203,10 +206,12 @@ properties: {name: {type: string}}`), SuccessStatuses: []string{"204"},
 	compileGeneratedFiles(t, result.Files)
 }
 
-func compileGeneratedFiles(t *testing.T, files []sdk.File) {
+// compileGeneratedFiles writes generated files, and any extra files such as
+// tests, into a module and runs go test there.
+func compileGeneratedFiles(t *testing.T, files []sdk.File, extra ...sdk.File) {
 	t.Helper()
 	directory := t.TempDir()
-	for _, file := range files {
+	for _, file := range append(append([]sdk.File(nil), files...), extra...) {
 		if err := os.WriteFile(filepath.Join(directory, file.Path), file.Content, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -529,7 +534,7 @@ paths:
       operationId: upload
       requestBody:
         content:
-          multipart/form-data:
+          application/x-www-form-urlencoded:
             schema: {type: object}
       responses:
         "204": {description: done}

@@ -39,7 +39,7 @@ func TestComposeReferenceAs_MediaType(t *testing.T) {
 		MediaTypes: orderedmap.New[string, *highv3.MediaType](),
 	}
 	idx := newVersionedIndex(3.2)
-	cf := &handleIndexConfig{
+	cf := &compositionContext{
 		rootIdx: idx,
 		compositionConfig: &BundleCompositionConfig{
 			Delimiter: "__",
@@ -59,7 +59,7 @@ func TestComposeReferenceAs_UnsupportedMediaTypeComponentInlines(t *testing.T) {
 		MediaTypes: orderedmap.New[string, *highv3.MediaType](),
 	}
 	idx := newVersionedIndex(3.1)
-	cf := &handleIndexConfig{
+	cf := &compositionContext{
 		rootIdx: idx,
 		compositionConfig: &BundleCompositionConfig{
 			Delimiter: "__",
@@ -76,7 +76,7 @@ func TestComposeReferenceAs_UnsupportedMediaTypeComponentInlines(t *testing.T) {
 
 func TestComposeReferenceAs_MissingComponentMap(t *testing.T) {
 	idx := newVersionedIndex(3.2)
-	cf := &handleIndexConfig{
+	cf := &compositionContext{
 		rootIdx: idx,
 		compositionConfig: &BundleCompositionConfig{
 			Delimiter: "__",
@@ -110,7 +110,7 @@ func TestFileImportLocationForType_MediaType(t *testing.T) {
 	components := &highv3.Components{
 		MediaTypes: orderedmap.New[string, *highv3.MediaType](),
 	}
-	cf := &handleIndexConfig{
+	cf := &compositionContext{
 		rootIdx: newVersionedIndex(3.2),
 		compositionConfig: &BundleCompositionConfig{
 			Delimiter: "__",
@@ -127,7 +127,7 @@ func TestFileImportLocationForType_MediaType(t *testing.T) {
 }
 
 func TestFileImportLocationForType_MissingComponentMap(t *testing.T) {
-	cf := &handleIndexConfig{
+	cf := &compositionContext{
 		rootIdx: newVersionedIndex(3.2),
 		compositionConfig: &BundleCompositionConfig{
 			Delimiter: "__",
@@ -187,7 +187,7 @@ func TestFileImportLocationForType_UnsupportedComponentVersionsInline(t *testing
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cf := &handleIndexConfig{
+			cf := &compositionContext{
 				rootIdx: newVersionedIndex(tt.version),
 				compositionConfig: &BundleCompositionConfig{
 					Delimiter: "__",
@@ -685,9 +685,9 @@ func TestJSONSchemaDefsComponentName(t *testing.T) {
 	assert.Equal(t, "company profile", decodeJSONSchemaDefsSegment("company%20profile"))
 	assert.Equal(t, "company/profile", decodeJSONSchemaDefsSegment("company%7E1profile"))
 	assert.Equal(t, defaultCompositionDelimiter, compositionDelimiter(nil))
-	assert.Equal(t, defaultCompositionDelimiter, compositionDelimiter(&handleIndexConfig{}))
-	assert.Equal(t, defaultCompositionDelimiter, compositionDelimiter(&handleIndexConfig{compositionConfig: &BundleCompositionConfig{}}))
-	assert.Equal(t, "@@", compositionDelimiter(&handleIndexConfig{compositionConfig: &BundleCompositionConfig{Delimiter: "@@"}}))
+	assert.Equal(t, defaultCompositionDelimiter, compositionDelimiter(&compositionContext{}))
+	assert.Equal(t, defaultCompositionDelimiter, compositionDelimiter(&compositionContext{compositionConfig: &BundleCompositionConfig{}}))
+	assert.Equal(t, "@@", compositionDelimiter(&compositionContext{compositionConfig: &BundleCompositionConfig{Delimiter: "@@"}}))
 }
 
 func TestRenameRefWithSourceUsesComposedLocation(t *testing.T) {
@@ -721,7 +721,7 @@ func TestRemapIndexSkipsMappedExtensionRefs(t *testing.T) {
 		},
 	})
 
-	remapIndex(idx, orderedmap.New[string, *processRef]())
+	remapIndex(idx, orderedmap.New[string, *processRef](), nil)
 	assert.Equal(t, "./sample.md", refNode.Content[1].Value)
 }
 
@@ -736,7 +736,7 @@ func TestResolveRefToComposed_RootFallbackFromExternalSource(t *testing.T) {
 	indexes := rolodex.GetIndexes()
 	require.NotEmpty(t, indexes)
 
-	got := resolveRefToComposed("#/components/schemas/RootThing", indexes[0], orderedmap.New[string, *processRef](), rolodex)
+	got := resolveRefToComposed("../root.yaml#/components/schemas/RootThing", indexes[0], orderedmap.New[string, *processRef](), rolodex)
 	assert.Equal(t, "#/components/schemas/RootThing", got)
 }
 

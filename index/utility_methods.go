@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/internal/weakcache"
@@ -684,12 +685,63 @@ var stackPool = sync.Pool{
 	},
 }
 
-// visitedPool pools visited maps for circular reference detection.
-// avoids allocating ~2KB per HashNode call.
+// Keep the small map bounded so a short traversal never has to clear a
+// table grown by a large document. Only new nodes go into overflow.
+const maxPooledVisited = 1024
+
 var visitedPool = sync.Pool{
-	New: func() interface{} {
-		return make(map[*yaml.Node]struct{}, 64)
-	},
+	New: func() any { return make(map[*yaml.Node]struct{}, 64) },
+}
+
+var largeVisitedPool = sync.Pool{
+	New: func() any { return make(map[*yaml.Node]struct{}, maxPooledVisited) },
+}
+
+// hashVisits holds the pooled part of a traversal's visited set.
+type hashVisits struct {
+	small, overflow map[*yaml.Node]struct{}
+	blocks          [4]uint64
+}
+
+// add reports whether this is the first visit to node.
+func (v *hashVisits) add(node *yaml.Node) bool {
+	target := v.small
+	// A clear bit skips the small map. Blocks of 8 KiB can share a bit,
+	// so a set bit still requires an exact pointer match. Like nodeHashCache,
+	// this relies on stable heap addresses during the traversal. The map
+	// keeps its keys live and the filter stores only bits.
+	const blockSize = 8 << 10
+	block := uintptr(unsafe.Pointer(node)) / blockSize
+	word := &v.blocks[block/64%uintptr(len(v.blocks))]
+	bit := uint64(1) << (block % 64)
+	if len(target) < maxPooledVisited {
+		*word |= bit
+	} else {
+		if *word&bit != 0 {
+			if _, seen := target[node]; seen {
+				return false
+			}
+		}
+		if v.overflow == nil {
+			v.overflow = largeVisitedPool.Get().(map[*yaml.Node]struct{})
+		}
+		target = v.overflow
+	}
+	// The size changes only on the first insertion.
+	count := len(target)
+	target[node] = struct{}{}
+	return len(target) != count
+}
+
+func (v *hashVisits) release() {
+	if v.small != nil {
+		clear(v.small)
+		visitedPool.Put(v.small)
+	}
+	if v.overflow != nil {
+		clear(v.overflow)
+		largeVisitedPool.Put(v.overflow)
+	}
 }
 
 // nodeHashCache caches hash results by node identity for repeated lookups. Its keys are weak, so it never keeps
@@ -714,22 +766,32 @@ func init() {
 	emptyNodeHash = strconv.FormatUint(h.Sum64(), 16)
 }
 
-// writeIntToHash writes a non-negative integer to the hash without heap allocations.
-// Uses a stack-allocated buffer. Line/Column values are always non-negative.
-func writeIntToHash(h *maphash.Hash, n int) {
-	if n == 0 {
-		h.WriteByte('0')
+// writeHashCoordinates preserves the original byte stream of two consecutive
+// decimal integers with no separator. Negative positions contribute no bytes.
+func writeHashCoordinates(h *maphash.Hash, line, column int) {
+	if uint(line) < 10 && uint(column) < 10 {
+		h.WriteByte('0' + byte(line))
+		h.WriteByte('0' + byte(column))
 		return
 	}
-	// max int64 is 19 digits, 20 is safe
-	var buf [20]byte
-	i := len(buf)
+	var buf [2 * 19]byte // Two non-negative int64 values need at most 19 digits each.
+	i := putHashCoordinate(buf[:], len(buf), column)
+	i = putHashCoordinate(buf[:], i, line)
+	h.Write(buf[i:])
+}
+
+// putHashCoordinate writes n backwards, returning the start of its digits.
+func putHashCoordinate(buf []byte, end, n int) int {
+	if n == 0 {
+		end--
+		buf[end] = '0'
+	}
 	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
+		end--
+		buf[end] = '0' + byte(n%10)
 		n /= 10
 	}
-	h.Write(buf[i:])
+	return end
 }
 
 // HashNode returns a fast hash string of the node and its children.
@@ -754,8 +816,7 @@ func HashNode(n *yaml.Node) string {
 	// keep this after the cache lookup: callers invalidate cached nodes explicitly.
 	if len(n.Content) == 0 {
 		h.WriteString(n.Tag)
-		writeIntToHash(h, n.Line)
-		writeIntToHash(h, n.Column)
+		writeHashCoordinates(h, n.Line, n.Column)
 		h.WriteString(n.Value)
 		return strconv.FormatUint(h.Sum64(), 16)
 	}
@@ -769,17 +830,14 @@ func HashNode(n *yaml.Node) string {
 	var pooledStack []*yaml.Node
 	var localVisited [16]*yaml.Node
 	visitedCount := 0
-	var visited map[*yaml.Node]struct{}
+	var visited hashVisits
 	defer func() {
 		if stackPtr != nil {
 			clear(pooledStack)
 			*stackPtr = pooledStack[:0]
 			stackPool.Put(stackPtr)
 		}
-		if visited != nil {
-			clear(visited)
-			visitedPool.Put(visited)
-		}
+		visited.release()
 	}()
 
 	for pending > 0 || len(pooledStack) > 0 {
@@ -799,7 +857,7 @@ func HashNode(n *yaml.Node) string {
 		}
 
 		// visited-once semantics apply to shared children as well as cycles.
-		if visited == nil {
+		if visited.small == nil {
 			seen := false
 			for i := 0; i < visitedCount; i++ {
 				if localVisited[i] == node {
@@ -815,24 +873,24 @@ func HashNode(n *yaml.Node) string {
 				visitedCount++
 			} else {
 				// every pooled map is emptied before it is returned.
-				visited = visitedPool.Get().(map[*yaml.Node]struct{})
+				visited.small = visitedPool.Get().(map[*yaml.Node]struct{})
 				for _, previous := range localVisited {
-					visited[previous] = struct{}{}
+					visited.add(previous)
 				}
 				clear(localVisited[:])
-				visited[node] = struct{}{}
+				visited.add(node)
 			}
-		} else {
-			if _, seen := visited[node]; seen {
-				continue
-			}
-			visited[node] = struct{}{}
+		} else if !visited.add(node) {
+			continue
 		}
 
-		h.WriteString(node.Tag)
-		writeIntToHash(h, node.Line)
-		writeIntToHash(h, node.Column)
-		h.WriteString(node.Value)
+		if node.Tag != "" {
+			h.WriteString(node.Tag)
+		}
+		writeHashCoordinates(h, node.Line, node.Column)
+		if node.Value != "" {
+			h.WriteString(node.Value)
+		}
 
 		// preserve pending entries and reverse child order when storage grows.
 		if stackPtr == nil && len(node.Content) > len(localStack)-pending {

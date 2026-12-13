@@ -376,14 +376,29 @@ func (client *Client) hasFallback(alternatives [][]securityRequirement) bool {
 	return false
 }
 
+// do sends a request and buffers its response body.
 func (client *Client) do(request *http.Request, alternatives [][]securityRequirement) (*http.Response, []byte, error) {
-	if err := client.authorize(request.Context(), alternatives, request); err != nil {
-		return nil, nil, err
-	}
-	response, err := client.httpClient.Do(request)
+	response, err := client.send(request, alternatives)
 	if err != nil {
 		return nil, nil, err
 	}
+	body, err := client.read(response)
+	if err != nil {
+		return nil, nil, err
+	}
+	return response, body, nil
+}
+
+// send authorizes and sends a request. The caller owns the response body.
+func (client *Client) send(request *http.Request, alternatives [][]securityRequirement) (*http.Response, error) {
+	if err := client.authorize(request.Context(), alternatives, request); err != nil {
+		return nil, err
+	}
+	return client.httpClient.Do(request)
+}
+
+// read buffers and closes a response body, up to the configured limit.
+func (client *Client) read(response *http.Response) ([]byte, error) {
 	defer response.Body.Close()
 	readLimit := client.maxResponseBody
 	if readLimit < int64(^uint64(0)>>1) {
@@ -391,12 +406,12 @@ func (client *Client) do(request *http.Request, alternatives [][]securityRequire
 	}
 	body, err := readBody(io.LimitReader(response.Body, readLimit), response.ContentLength, client.maxResponseBody)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read response body: %w", err)
+		return nil, fmt.Errorf("read response body: %w", err)
 	}
 	if int64(len(body)) > client.maxResponseBody {
-		return nil, nil, fmt.Errorf("response body exceeds %d bytes", client.maxResponseBody)
+		return nil, fmt.Errorf("response body exceeds %d bytes", client.maxResponseBody)
 	}
-	return response, body, nil
+	return body, nil
 }
 
 // readBody buffers a response body. bytes.Buffer.ReadFrom reserves

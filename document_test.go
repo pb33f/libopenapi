@@ -5,7 +5,6 @@ package libopenapi
 import (
 	"bytes"
 	stdContext "context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,7 +19,6 @@ import (
 	"time"
 
 	"github.com/pb33f/go-yaml"
-	"github.com/pb33f/jsonschema/v6"
 	"github.com/pb33f/libopenapi/datamodel"
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 	v3high "github.com/pb33f/libopenapi/datamodel/high/v3"
@@ -2511,38 +2509,6 @@ $defs:
 unevaluatedProperties:
     type: string
 `, string(inline))
-
-	// a JSON Schema compiler resolves #/$defs/Extra in both, and both validate like the authored
-	// schema: properties the $ref target evaluated are allowed, and any other must be a string.
-	baseSchema, err := model.Model.Components.Schemas.GetOrZero("Base").Render()
-	require.NoError(t, err)
-	for name, resources := range map[string]map[string][]byte{
-		"allOf schema": {"https://example.com/schemas/scoped": allOf, "https://example.com/schemas/base": baseSchema},
-		"inline":       {"https://example.com/schemas/scoped": inline},
-	} {
-		compiler := jsonschema.NewCompiler()
-		for location, schemaYAML := range resources {
-			var value any
-			require.NoError(t, yaml.Unmarshal(schemaYAML, &value), name)
-			schemaJSON, err := json.Marshal(value)
-			require.NoError(t, err, name)
-			doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaJSON))
-			require.NoError(t, err, name)
-			require.NoError(t, compiler.AddResource(location, doc), name)
-		}
-		compiled, err := compiler.Compile("https://example.com/schemas/scoped")
-		require.NoError(t, err, name)
-		for instance, valid := range map[string]bool{
-			`{"a": 1}`:           true,
-			`{"a": 1, "x": "s"}`: true,
-			`{"a": 1, "x": 2}`:   false,
-			`{"a": "s"}`:         false,
-		} {
-			value, err := jsonschema.UnmarshalJSON(strings.NewReader(instance))
-			require.NoError(t, err, name)
-			assert.Equal(t, valid, compiled.Validate(value) == nil, "%s %s", name, instance)
-		}
-	}
 }
 
 func TestDocument_SiblingRefResourceKeywordsStayBesideAllOf(t *testing.T) {

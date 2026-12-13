@@ -58,7 +58,7 @@ func TestBundlerComposed(t *testing.T) {
 	// err = os.WriteFile("test/specs/bundled.yaml", bytes, 0644)
 
 	v3Doc.Model.Components = nil
-	err = processReference(&v3Doc.Model, &processRef{}, &handleIndexConfig{compositionConfig: &BundleCompositionConfig{}})
+	err = processReference(&v3Doc.Model, &processRef{}, &compositionContext{compositionConfig: &BundleCompositionConfig{}})
 	assert.Error(t, err)
 }
 
@@ -67,8 +67,7 @@ func TestProcessReference_ContextualSingleSegmentRejectsUnsafeNode(t *testing.T)
 		Components: &v3.Components{},
 	}
 	idx := newVersionedIndex(3.1)
-	cf := &handleIndexConfig{
-		idx:               idx,
+	cf := &compositionContext{
 		rootIdx:           idx,
 		inlineRequired:    nil,
 		compositionConfig: &BundleCompositionConfig{Delimiter: "__"},
@@ -95,8 +94,7 @@ func TestProcessReference_JSONSchemaDefsReturnsComposeError(t *testing.T) {
 		},
 	}
 	idx := newVersionedIndex(3.2)
-	cf := &handleIndexConfig{
-		idx:               idx,
+	cf := &compositionContext{
 		rootIdx:           idx,
 		compositionConfig: &BundleCompositionConfig{Delimiter: "__"},
 	}
@@ -118,8 +116,7 @@ func TestProcessReference_JSONSchemaDefsFallsBackWhenSchemasMissing(t *testing.T
 		Components: &v3.Components{},
 	}
 	idx := newVersionedIndex(3.2)
-	cf := &handleIndexConfig{
-		idx:               idx,
+	cf := &compositionContext{
 		rootIdx:           idx,
 		compositionConfig: &BundleCompositionConfig{Delimiter: "__"},
 	}
@@ -310,13 +307,13 @@ components:
 		ref.FullDefinition = ref.FullDefinition + "#/components/schemas/Cat"
 	}
 
-	cf := &handleIndexConfig{
+	cf := &compositionContext{
 		refMap: orderedmap.New[string, *processRef](),
 	}
 
 	enqueueDiscriminatorMappingTargets(mappings, cf, rolodex.GetRootIndex())
 
-	pr := cf.refMap.GetOrZero(ref.FullDefinition)
+	pr := cf.refMap.GetOrZero(filepath.Join(tmpDir, "schemas", "Cat.yaml") + "#/components/schemas/Cat")
 	require.NotNil(t, pr)
 	assert.Equal(t, "Cat", pr.name)
 }
@@ -389,19 +386,6 @@ paths: {}`), &rootNode))
 	assert.Equal(t, filepath.Base(expected), ref.Name)
 	require.NotNil(t, ref.Node)
 	assert.NotEqual(t, yaml.DocumentNode, ref.Node.Kind)
-}
-
-func TestHandleDiscriminatorMappingIndexes_SkipsRootTarget(t *testing.T) {
-	rootIdx := &index.SpecIndex{}
-	cf := &handleIndexConfig{
-		idx:                   rootIdx,
-		rootIdx:               rootIdx,
-		discriminatorMappings: []*discriminatorMappingWithContext{{targetIdx: rootIdx}},
-	}
-
-	err := handleDiscriminatorMappingIndexes(cf, rootIdx, nil)
-	require.NoError(t, err)
-	assert.Equal(t, rootIdx, cf.idx)
 }
 
 // TestBundleBytesComposed_DiscriminatorMapping tests that composed bundling correctly

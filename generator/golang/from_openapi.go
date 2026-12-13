@@ -23,6 +23,8 @@ type nameSeed struct {
 	leaf       string
 	short      bool
 	candidates []string
+	// field reports that the schema renders as a struct field.
+	field bool
 }
 
 func (g *Generator) irFromOpenAPI(name string, proxy *highbase.SchemaProxy, path string) (*SchemaIR, error) {
@@ -47,6 +49,9 @@ func (g *Generator) irFromOpenAPIName(seed nameSeed, proxy *highbase.SchemaProxy
 	}
 	if proxy.IsReference() {
 		ref := proxy.GetReference()
+		if g.goShapes && !TypeReference(ref) {
+			return g.pointerTargetIR(seed, proxy, ref, path)
+		}
 		typeName := g.refTypeName(ref)
 		if !strings.HasPrefix(ref, "#/") {
 			g.addDiagnostic(DiagnosticExternalReference, path, "external reference rendered as Go type "+typeName)
@@ -135,6 +140,9 @@ func (g *Generator) irFromSchema(seed nameSeed, schema *highbase.Schema, path st
 			SourceSchema: schema,
 		}
 	}
+	if reference, nullable, ok := referenceWrapper(schema); ok {
+		return g.referenceWrapperIR(seed, schema, reference, nullable, path)
+	}
 	typeName, declared := g.openapiSchemaTypeName(seed, schema, path)
 	ir := &SchemaIR{
 		Name:         typeName,
@@ -183,6 +191,12 @@ func (g *Generator) irFromSchema(seed nameSeed, schema *highbase.Schema, path st
 		return ir
 	}
 
+	if g.goShapes && CompositionConstrainsOnly(schema) {
+		g.addDiagnostic(DiagnosticValidationKeyword, path, "oneOf/anyOf only constrains the declared properties and is not enforced; the generated Go model is the declared object")
+		g.populateObject(ir, schema, path)
+		return ir
+	}
+
 	if len(schema.OneOf) > 0 || len(schema.AnyOf) > 0 {
 		g.populateUnion(ir, schema, path)
 		// Properties declared beside oneOf/anyOf apply to every variant. Go
@@ -201,9 +215,13 @@ func (g *Generator) irFromSchema(seed nameSeed, schema *highbase.Schema, path st
 
 	if len(schema.Enum) > 0 {
 		shape := enumShapeFor(schema.Enum)
+		// A nullable enum field is a pointer, and nil is null. Anywhere else
+		// the Go value cannot hold null.
 		if shape.nullable {
 			ir.Nullable = true
-			g.addDiagnostic(DiagnosticNullEnum, path, "enum contains null; generated model uses nullable Go shape for non-null enum values")
+			if !seed.field || !g.nullableAsPointer {
+				g.addDiagnostic(DiagnosticNullEnum, path, "enum contains null, but the generated Go value cannot hold null")
+			}
 		}
 		if shape.mixed {
 			g.addDiagnostic(DiagnosticMixedEnum, path, "mixed-type enum rendered as any because Go constants require one scalar base type")
@@ -327,7 +345,9 @@ func (g *Generator) populateObjectMembers(ir *SchemaIR, schema *highbase.Schema,
 	ir.Properties = orderedProperties()
 	if schema.Properties != nil {
 		for propName, propSchema := range schema.Properties.FromOldest() {
-			ir.Properties.Set(propName, g.childIR(g.childSeed(ir, propName, g.publicName(propName), true), propSchema, path+"."+propName))
+			seed := g.childSeed(ir, propName, g.publicName(propName), true)
+			seed.field = true
+			ir.Properties.Set(propName, g.childIR(seed, propSchema, path+"."+propName))
 		}
 	}
 	if schema.PatternProperties != nil && schema.PatternProperties.Len() > 0 {
@@ -425,7 +445,12 @@ func (g *Generator) populateUnion(ir *SchemaIR, schema *highbase.Schema, path st
 	}
 	nonNull := nonNullVariants(variants)
 	if len(nonNull) == 1 && len(nonNull) != len(variants) {
+		// A root keeps its own name as an alias of the reference.
+		name, root := ir.Name, !ir.seed.nested && nonNull[0].Kind == KindRef
 		*ir = *nonNull[0]
+		if root {
+			ir.Name = name
+		}
 		ir.Nullable = true
 		return
 	}

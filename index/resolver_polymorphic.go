@@ -20,15 +20,15 @@ func (resolver *Resolver) extractPolymorphicRelatives(
 	if index+1 < len(node.Content) && utils.IsNodeMap(node.Content[index+1]) {
 		if k, v := utils.FindKeyNodeTop("items", node.Content[index+1].Content); v != nil {
 			if utils.IsNodeMap(v) {
-				if d, _, l := utils.IsNodeRefValue(v); d {
-					resolver.visitPolymorphicReference(ref, keywordNode.Value, k, l, state, index)
+				if refValue := utils.GetRefValueNode(v); refValue != nil {
+					resolver.visitPolymorphicReference(ref, keywordNode.Value, k, refValue, state, index)
 				}
 			}
 		} else {
 			v := node.Content[index+1]
 			if utils.IsNodeMap(v) {
-				if d, _, l := utils.IsNodeRefValue(v); d {
-					resolver.visitPolymorphicReference(ref, keywordNode.Value, node.Content[index], l, state, index)
+				if refValue := utils.GetRefValueNode(v); refValue != nil {
+					resolver.visitPolymorphicReference(ref, keywordNode.Value, node.Content[index], refValue, state, index)
 				}
 			}
 		}
@@ -38,8 +38,8 @@ func (resolver *Resolver) extractPolymorphicRelatives(
 		for q := range node.Content[index+1].Content {
 			v := node.Content[index+1].Content[q]
 			if utils.IsNodeMap(v) {
-				if d, _, l := utils.IsNodeRefValue(v); d {
-					resolver.visitPolymorphicReference(ref, keywordNode.Value, node.Content[index], l, state, index)
+				if refValue := utils.GetRefValueNode(v); refValue != nil {
+					resolver.visitPolymorphicReference(ref, keywordNode.Value, node.Content[index], refValue, state, index)
 				} else {
 					found = append(found, resolver.extractRelativesWithState(ref, v, keywordNode, state.descend(), walkPath)...)
 				}
@@ -53,11 +53,12 @@ func (resolver *Resolver) visitPolymorphicReference(
 	ref *Reference,
 	polymorphicType string,
 	parentNode *yaml.Node,
-	lookup string,
+	refValue *yaml.Node,
 	state relativeWalkState,
 	loopIndex int,
 ) {
-	def := resolver.buildDefPathWithSchemaBase(ref, lookup, state.schemaIDBase)
+	// refValue is the $ref's value node: its text is the lookup, and its owner is the base for a relative lookup.
+	def := resolver.buildDefPathWithSchemaBase(resolver.baseReferenceForNode(ref, refValue), refValue.Value, state.schemaIDBase)
 	mappedRefs, _ := resolver.specIndex.SearchIndexForReference(def)
 	if mappedRefs == nil || mappedRefs.Circular {
 		return

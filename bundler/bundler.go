@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/pb33f/go-yaml"
 
@@ -21,6 +20,7 @@ import (
 	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 	lowbase "github.com/pb33f/libopenapi/datamodel/low/base"
+	lowv3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/libopenapi/index"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
@@ -39,34 +39,9 @@ func renderBundledModel(model *v3.Document, rootIndex *index.SpecIndex) ([]byte,
 	return model.Render()
 }
 
-func validateDiscriminatorMappings(rolodex *index.Rolodex) error {
-	if rolodex == nil {
-		return nil
-	}
+type discriminatorVisitor func(*yaml.Node) error
 
-	if err := validateDiscriminatorMappingsFromIndex(rolodex.GetRootIndex()); err != nil {
-		return err
-	}
-	for _, idx := range rolodex.GetIndexes() {
-		if err := validateDiscriminatorMappingsFromIndex(idx); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func validateDiscriminatorMappingsFromIndex(idx *index.SpecIndex) error {
-	if idx == nil {
-		return nil
-	}
-	return validateDiscriminatorMappingsFromNode(idx.GetRootNode())
-}
-
-func validateDiscriminatorMappingsFromNode(n *yaml.Node) error {
-	return validateDiscriminatorMappingsFromRootNode(n, make(map[*yaml.Node]struct{}))
-}
-
-func validateDiscriminatorMappingsFromRootNode(n *yaml.Node, seen map[*yaml.Node]struct{}) error {
+func (visit discriminatorVisitor) root(n *yaml.Node, seen map[*yaml.Node]struct{}) error {
 	n = discriminatorValidationNode(n)
 	if n == nil {
 		return nil
@@ -75,13 +50,13 @@ func validateDiscriminatorMappingsFromRootNode(n *yaml.Node, seen map[*yaml.Node
 	switch n.Kind {
 	case yaml.MappingNode:
 		if !isOpenAPIDocumentRoot(n) && isDiscriminatorValidationSchemaCandidate(n) {
-			return validateDiscriminatorMappingsFromSchemaNode(n, seen)
+			return visit.schema(n, seen)
 		}
-		if err := validateDiscriminatorMappingsFromOpenAPIObject(n, seen, make(map[*yaml.Node]struct{}), nil); err != nil {
+		if err := visit.object(n, seen, make(map[*yaml.Node]struct{}), nil); err != nil {
 			return err
 		}
 		if isDiscriminatorValidationSchemaCandidate(n) {
-			return validateDiscriminatorMappingsFromSchemaNode(n, seen)
+			return visit.schema(n, seen)
 		}
 	}
 	return nil
@@ -92,8 +67,9 @@ func isOpenAPIDocumentRoot(n *yaml.Node) bool {
 	if n == nil || n.Kind != yaml.MappingNode {
 		return false
 	}
-	for i := 0; i < len(n.Content); i += 2 {
-		keyNode := utils.NodeAlias(n.Content[i])
+	content := utils.ResolveMergeNodes(n).Content
+	for i := 0; i < len(content); i += 2 {
+		keyNode := utils.NodeAlias(content[i])
 		if keyNode == nil {
 			continue
 		}
@@ -112,7 +88,7 @@ func discriminatorValidationNode(n *yaml.Node) *yaml.Node {
 	return n
 }
 
-func validateDiscriminatorMappingsFromOpenAPIObject(n *yaml.Node, schemaSeen, objectSeen map[*yaml.Node]struct{}, path []string) error {
+func (visit discriminatorVisitor) object(n *yaml.Node, schemaSeen, objectSeen map[*yaml.Node]struct{}, path []string) error {
 	n = discriminatorValidationNode(n)
 	if n == nil {
 		return nil
@@ -125,14 +101,15 @@ func validateDiscriminatorMappingsFromOpenAPIObject(n *yaml.Node, schemaSeen, ob
 	switch n.Kind {
 	case yaml.SequenceNode:
 		for _, c := range n.Content {
-			if err := validateDiscriminatorMappingsFromOpenAPIObject(c, schemaSeen, objectSeen, path); err != nil {
+			if err := visit.object(c, schemaSeen, objectSeen, path); err != nil {
 				return err
 			}
 		}
 	case yaml.MappingNode:
-		for i := 0; i < len(n.Content); i += 2 {
-			keyNode := utils.NodeAlias(n.Content[i])
-			valueNode := utils.NodeAlias(n.Content[i+1])
+		content := utils.ResolveMergeNodes(n).Content
+		for i := 0; i < len(content); i += 2 {
+			keyNode := utils.NodeAlias(content[i])
+			valueNode := utils.NodeAlias(content[i+1])
 			if keyNode == nil || valueNode == nil {
 				continue
 			}
@@ -143,24 +120,35 @@ func validateDiscriminatorMappingsFromOpenAPIObject(n *yaml.Node, schemaSeen, ob
 
 			switch {
 			case key == lowbase.SchemaLabel:
-				if err := validateDiscriminatorMappingsFromSchemaNode(valueNode, schemaSeen); err != nil {
+				if err := visit.schema(valueNode, schemaSeen); err != nil {
 					return err
 				}
 				continue
 			case key == "schemas" && (len(path) == 0 || path[len(path)-1] == "components"):
-				if err := validateDiscriminatorMappingsFromSchemaMap(valueNode, schemaSeen); err != nil {
+				if err := visit.schemaMap(valueNode, schemaSeen); err != nil {
 					return err
 				}
 				continue
 			case key == "definitions" && len(path) == 0:
-				if err := validateDiscriminatorMappingsFromSchemaMap(valueNode, schemaSeen); err != nil {
+				if err := visit.schemaMap(valueNode, schemaSeen); err != nil {
 					return err
+				}
+				continue
+			}
+			// The keys of these maps are user-defined names, including "schema",
+			// "examples" and names starting with "x-". Visit their values directly.
+			if valueNode.Kind == yaml.MappingNode && isDiscriminatorObjectMap(key, path) {
+				entries := utils.ResolveMergeNodes(valueNode).Content
+				for j := 1; j < len(entries); j += 2 {
+					if err := visit.object(entries[j], schemaSeen, objectSeen, append(path, key, entries[j-1].Value)); err != nil {
+						return err
+					}
 				}
 				continue
 			}
 
 			if valueNode.Kind == yaml.MappingNode || valueNode.Kind == yaml.SequenceNode {
-				if err := validateDiscriminatorMappingsFromOpenAPIObject(valueNode, schemaSeen, objectSeen, append(path, key)); err != nil {
+				if err := visit.object(valueNode, schemaSeen, objectSeen, append(path, key)); err != nil {
 					return err
 				}
 			}
@@ -169,13 +157,24 @@ func validateDiscriminatorMappingsFromOpenAPIObject(n *yaml.Node, schemaSeen, ob
 	return nil
 }
 
+func isDiscriminatorObjectMap(key string, path []string) bool {
+	if len(path) == 1 && path[0] == lowv3.ComponentsLabel {
+		return true
+	}
+	switch key {
+	case lowv3.ContentLabel, lowv3.HeadersLabel, lowv3.LinksLabel, lowv3.CallbacksLabel, lowv3.WebhooksLabel:
+		return true
+	}
+	return false
+}
+
 func shouldSkipDiscriminatorValidationOpenAPIValue(key string) bool {
 	return key == lowbase.ExampleLabel ||
 		key == lowbase.ExamplesLabel ||
 		strings.HasPrefix(key, "x-")
 }
 
-func validateDiscriminatorMappingsFromSchemaNode(n *yaml.Node, seen map[*yaml.Node]struct{}) error {
+func (visit discriminatorVisitor) schema(n *yaml.Node, seen map[*yaml.Node]struct{}) error {
 	n = discriminatorValidationNode(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
@@ -185,28 +184,37 @@ func validateDiscriminatorMappingsFromSchemaNode(n *yaml.Node, seen map[*yaml.No
 	}
 	seen[n] = struct{}{}
 
-	for i := 0; i < len(n.Content); i += 2 {
-		keyNode := utils.NodeAlias(n.Content[i])
-		valueNode := utils.NodeAlias(n.Content[i+1])
+	effective := utils.ResolveMergeNodes(n)
+	content := effective.Content
+	for i := 0; i < len(content); i += 2 {
+		keyNode := utils.NodeAlias(content[i])
+		valueNode := utils.NodeAlias(content[i+1])
 		if keyNode == nil || valueNode == nil {
 			continue
 		}
 		key := keyNode.Value
 		switch {
 		case key == lowbase.DiscriminatorLabel:
-			if err := lowbase.ValidateDiscriminatorMappingValueNodes(valueNode); err != nil {
+			d := content[i+1]
+			if effective != n && !slices.Contains(n.Content, content[i]) {
+				// Override the inherited field on this schema before the visitor
+				// rewrites it. The merge source can also be a literal example.
+				d = utils.CloneYAMLNodeWithFlags(d, utils.YAMLNodeCloneStripAnchors)
+				n.Content = append(n.Content, content[i], d)
+			}
+			if err := visit(d); err != nil {
 				return err
 			}
 		case isDirectSchemaChildKey(key):
-			if err := validateDiscriminatorMappingsFromSchemaNode(valueNode, seen); err != nil {
+			if err := visit.schema(valueNode, seen); err != nil {
 				return err
 			}
 		case isSchemaMapChildKey(key):
-			if err := validateDiscriminatorMappingsFromSchemaMap(valueNode, seen); err != nil {
+			if err := visit.schemaMap(valueNode, seen); err != nil {
 				return err
 			}
 		case isSchemaArrayChildKey(key):
-			if err := validateDiscriminatorMappingsFromSchemaArray(valueNode, seen); err != nil {
+			if err := visit.schemaArray(valueNode, seen); err != nil {
 				return err
 			}
 		}
@@ -214,26 +222,27 @@ func validateDiscriminatorMappingsFromSchemaNode(n *yaml.Node, seen map[*yaml.No
 	return nil
 }
 
-func validateDiscriminatorMappingsFromSchemaMap(n *yaml.Node, seen map[*yaml.Node]struct{}) error {
+func (visit discriminatorVisitor) schemaMap(n *yaml.Node, seen map[*yaml.Node]struct{}) error {
 	n = discriminatorValidationNode(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
 	}
-	for i := 1; i < len(n.Content); i += 2 {
-		if err := validateDiscriminatorMappingsFromSchemaNode(n.Content[i], seen); err != nil {
+	content := utils.ResolveMergeNodes(n).Content
+	for i := 1; i < len(content); i += 2 {
+		if err := visit.schema(content[i], seen); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateDiscriminatorMappingsFromSchemaArray(n *yaml.Node, seen map[*yaml.Node]struct{}) error {
+func (visit discriminatorVisitor) schemaArray(n *yaml.Node, seen map[*yaml.Node]struct{}) error {
 	n = discriminatorValidationNode(n)
 	if n == nil || n.Kind != yaml.SequenceNode {
 		return nil
 	}
 	for _, c := range n.Content {
-		if err := validateDiscriminatorMappingsFromSchemaNode(c, seen); err != nil {
+		if err := visit.schema(c, seen); err != nil {
 			return err
 		}
 	}
@@ -245,8 +254,9 @@ func isDiscriminatorValidationSchemaCandidate(n *yaml.Node) bool {
 	if n == nil || n.Kind != yaml.MappingNode {
 		return false
 	}
-	for i := 0; i < len(n.Content); i += 2 {
-		keyNode := utils.NodeAlias(n.Content[i])
+	content := utils.ResolveMergeNodes(n).Content
+	for i := 0; i < len(content); i += 2 {
+		keyNode := utils.NodeAlias(content[i])
 		if keyNode == nil {
 			continue
 		}
@@ -355,7 +365,7 @@ func BundleBytes(bytes []byte, configuration *datamodel.DocumentConfiguration) (
 // BundleBytesComposed will take a byte slice of an OpenAPI specification and return a composed bundled version of it.
 // this is the same as BundleBytes, but it will compose the bundling instead of inline it.
 //
-// Composed means that every external file will have references lifted out and added to the `components` section of the document.
+// Composition lifts external targets reachable from the root into its `components` section.
 // Names will be preserved where possible, conflicts will dealt with by using a delimiter and appending a number.
 func BundleBytesComposed(bytes []byte, configuration *datamodel.DocumentConfiguration, compositionConfig *BundleCompositionConfig) ([]byte, error) {
 	doc, err := libopenapi.NewDocumentWithConfiguration(bytes, configuration)
@@ -459,7 +469,7 @@ type BundleInlineConfig struct {
 }
 
 // BundleDocumentComposed will take a v3.Document and return a composed bundled version of it. Composed means
-// that every external file will have references lifted out and added to the `components` section of the document.
+// that external targets reachable from the root are lifted into its `components` section.
 // Names will be preserved where possible, conflicts will be appended with a number. If the type of the reference cannot
 // be determined, it will be added to the `components` section as a `Schema` type, a warning will be logged.
 // The document model will be mutated permanently.
@@ -478,8 +488,19 @@ func BundleDocumentComposedWithOrigins(model *v3.Document, compositionConfig *Bu
 	return composeWithOrigins(model, compositionConfig)
 }
 
-// composeWithOrigins performs composed bundling and returns origin tracking information
+func compose(model *v3.Document, compositionConfig *BundleCompositionConfig) ([]byte, error) {
+	result, err := composeDocument(model, compositionConfig, nil)
+	if result == nil {
+		return nil, err
+	}
+	return result.Bytes, err
+}
+
 func composeWithOrigins(model *v3.Document, compositionConfig *BundleCompositionConfig) (*BundleResult, error) {
+	return composeDocument(model, compositionConfig, make(ComponentOriginMap))
+}
+
+func composeDocument(model *v3.Document, compositionConfig *BundleCompositionConfig, origins ComponentOriginMap) (*BundleResult, error) {
 	if compositionConfig == nil {
 		compositionConfig = &BundleCompositionConfig{
 			Delimiter: "__",
@@ -502,39 +523,15 @@ func composeWithOrigins(model *v3.Document, compositionConfig *BundleComposition
 	}
 
 	rolodex := model.Rolodex
-	indexes := rolodex.GetIndexes()
 	rootIndex := rolodex.GetRootIndex()
-	if err := validateDiscriminatorMappings(rolodex); err != nil {
-		return nil, err
+	cf := &compositionContext{
+		rootIdx:           rootIndex,
+		refMap:            orderedmap.New[string, *processRef](),
+		compositionConfig: compositionConfig,
+		origins:           origins,
 	}
-
-	// Collect discriminator mappings before ref processing so mapping-only targets can be composed.
-	discriminatorMappings := collectDiscriminatorMappingNodesWithContext(rolodex)
-
-	cf := &handleIndexConfig{
-		idx:                   rootIndex,
-		rootIdx:               rootIndex,
-		model:                 model,
-		indexes:               indexes,
-		seen:                  sync.Map{},
-		refMap:                orderedmap.New[string, *processRef](),
-		compositionConfig:     compositionConfig,
-		discriminatorMappings: discriminatorMappings,
-		origins:               make(ComponentOriginMap),
-	}
-
-	// Enqueue mapping targets after cf exists; root-local #/ refs stay in place.
-	enqueueDiscriminatorMappingTargets(discriminatorMappings, cf, rootIndex)
-	// Refresh indexes in case mapping resolution loaded new ones.
-	cf.indexes = rolodex.GetIndexes()
-	if err := validateDiscriminatorMappings(rolodex); err != nil {
-		return nil, err
-	}
-
-	if err := handleIndex(cf); err != nil {
-		return nil, err
-	}
-	if err := handleDiscriminatorMappingIndexes(cf, rootIndex, rolodex); err != nil {
+	reachable := make(map[*index.Reference]*processRef)
+	if err := collectComposedReferences(cf, rolodex, reachable); err != nil {
 		return nil, err
 	}
 	rewriteExtensionRefsForComposedBundle(rolodex)
@@ -550,6 +547,8 @@ func composeWithOrigins(model *v3.Document, compositionConfig *BundleComposition
 		}
 	}
 
+	// Mapping-only targets can load more indexes during discovery.
+	indexes := slices.Clone(rolodex.GetIndexes())
 	slices.SortFunc(indexes, func(i, j *index.SpecIndex) int {
 		if i.GetSpecAbsolutePath() < j.GetSpecAbsolutePath() {
 			return 1
@@ -558,14 +557,14 @@ func composeWithOrigins(model *v3.Document, compositionConfig *BundleComposition
 	})
 
 	// Remap indexed refs.
-	remapIndex(rootIndex, processedNodes)
+	remapIndex(rootIndex, processedNodes, reachable)
 
 	for _, idx := range indexes {
-		remapIndex(idx, processedNodes)
+		remapIndex(idx, processedNodes, reachable)
 	}
 
 	// Update discriminator mapping values after component names are final.
-	updateDiscriminatorMappingsComposed(discriminatorMappings, processedNodes, rolodex)
+	updateDiscriminatorMappingsComposed(cf.discriminatorMappings, processedNodes, rolodex)
 
 	// Inline anything that could not be recomposed.
 	inlinedPaths := inlineRequiredRefs(cf.inlineRequired, rolodex)
@@ -588,112 +587,6 @@ func composeWithOrigins(model *v3.Document, compositionConfig *BundleComposition
 	}
 
 	return result, errors.Join(errs...)
-}
-
-func compose(model *v3.Document, compositionConfig *BundleCompositionConfig) ([]byte, error) {
-	if compositionConfig == nil {
-		compositionConfig = &BundleCompositionConfig{
-			Delimiter: "__",
-		}
-	} else {
-		if compositionConfig.Delimiter == "" {
-			compositionConfig.Delimiter = "__"
-		}
-		if strings.Contains(compositionConfig.Delimiter, "#") ||
-			strings.Contains(compositionConfig.Delimiter, "/") {
-			return nil, errors.New("composition delimiter cannot contain '#' or '/' characters")
-		}
-		if strings.Contains(compositionConfig.Delimiter, " ") {
-			return nil, errors.New("composition delimiter cannot contain spaces")
-		}
-	}
-
-	if model == nil || model.Rolodex == nil {
-		return nil, errors.New("model or rolodex is nil")
-	}
-
-	rolodex := model.Rolodex
-	indexes := rolodex.GetIndexes()
-	rootIndex := rolodex.GetRootIndex()
-	if err := validateDiscriminatorMappings(rolodex); err != nil {
-		return nil, err
-	}
-
-	// Collect discriminator mappings before ref processing so mapping-only targets can be composed.
-	discriminatorMappings := collectDiscriminatorMappingNodesWithContext(rolodex)
-
-	cf := &handleIndexConfig{
-		idx:                   rootIndex,
-		rootIdx:               rootIndex,
-		model:                 model,
-		indexes:               indexes,
-		seen:                  sync.Map{},
-		refMap:                orderedmap.New[string, *processRef](),
-		compositionConfig:     compositionConfig,
-		discriminatorMappings: discriminatorMappings,
-		origins:               make(ComponentOriginMap),
-	}
-
-	// Enqueue mapping targets after cf exists; root-local #/ refs stay in place.
-	enqueueDiscriminatorMappingTargets(discriminatorMappings, cf, rootIndex)
-	// Refresh indexes in case mapping resolution loaded new ones.
-	cf.indexes = rolodex.GetIndexes()
-	if err := validateDiscriminatorMappings(rolodex); err != nil {
-		return nil, err
-	}
-
-	if err := handleIndex(cf); err != nil {
-		return nil, err
-	}
-	if err := handleDiscriminatorMappingIndexes(cf, rootIndex, rolodex); err != nil {
-		return nil, err
-	}
-	rewriteExtensionRefsForComposedBundle(rolodex)
-
-	processedNodes := orderedmap.New[string, *processRef]()
-	var errs []error
-	for _, ref := range cf.refMap.FromOldest() {
-		err := processReference(model, ref, cf)
-		errs = append(errs, err)
-		processedNodes.Set(ref.mapKey, ref)
-		if ref.ref != nil && ref.mapKey != ref.ref.FullDefinition {
-			processedNodes.Set(ref.ref.FullDefinition, ref)
-		}
-	}
-
-	slices.SortFunc(indexes, func(i, j *index.SpecIndex) int {
-		if i.GetSpecAbsolutePath() < j.GetSpecAbsolutePath() {
-			return 1
-		}
-		return 0
-	})
-
-	// Remap indexed refs.
-	remapIndex(rootIndex, processedNodes)
-
-	for _, idx := range indexes {
-		remapIndex(idx, processedNodes)
-	}
-
-	// Update discriminator mapping values after component names are final.
-	updateDiscriminatorMappingsComposed(discriminatorMappings, processedNodes, rolodex)
-
-	// Inline anything that could not be recomposed.
-	inlinedPaths := inlineRequiredRefs(cf.inlineRequired, rolodex)
-
-	// Rewrite any remaining unindexed refs after mapping resolution loads new indexes.
-	allLoadedIndexes := rolodex.GetIndexes()
-	rewriteAllRefs(rootIndex, processedNodes, rolodex)
-	for _, idx := range allLoadedIndexes {
-		rewriteAllRefs(idx, processedNodes, rolodex)
-	}
-
-	rewriteInlinedAbsoluteRefs(rolodex, allLoadedIndexes, inlinedPaths)
-
-	b, err := renderBundledModel(model, rootIndex)
-	errs = append(errs, err)
-
-	return b, errors.Join(errs...)
 }
 
 // rewriteInlinedAbsoluteRefs updates absolute $ref values that were resolved by
@@ -1080,6 +973,12 @@ func collectDiscriminatorMappingNodesWithContext(rolodex *index.Rolodex) []*disc
 // collectDiscriminatorMappingNodesFromIndexWithContext recursively walks a YAML node tree
 // to find discriminator mapping nodes, preserving the source index context.
 func collectDiscriminatorMappingNodesFromIndexWithContext(idx *index.SpecIndex, n *yaml.Node, mappings *[]*discriminatorMappingWithContext) {
+	walkDiscriminatorMappingNodes(n, func(value *yaml.Node) {
+		*mappings = append(*mappings, &discriminatorMappingWithContext{node: value, sourceIdx: idx})
+	})
+}
+
+func walkDiscriminatorMappingNodes(n *yaml.Node, yield func(*yaml.Node)) {
 	if n.Kind == yaml.DocumentNode && len(n.Content) > 0 {
 		n = n.Content[0]
 	}
@@ -1087,7 +986,7 @@ func collectDiscriminatorMappingNodesFromIndexWithContext(idx *index.SpecIndex, 
 	switch n.Kind {
 	case yaml.SequenceNode:
 		for _, c := range n.Content {
-			collectDiscriminatorMappingNodesFromIndexWithContext(idx, c, mappings)
+			walkDiscriminatorMappingNodes(c, yield)
 		}
 		return
 	case yaml.MappingNode:
@@ -1103,31 +1002,50 @@ func collectDiscriminatorMappingNodesFromIndexWithContext(idx *index.SpecIndex, 
 		case "discriminator":
 			discriminator = v
 		}
-		collectDiscriminatorMappingNodesFromIndexWithContext(idx, v, mappings)
+		walkDiscriminatorMappingNodes(v, yield)
 	}
 
-	if discriminator != nil && discriminator.Kind == yaml.MappingNode {
-		for i := 0; i < len(discriminator.Content); i += 2 {
-			if discriminator.Content[i].Value == "mapping" {
-				mappingNode := discriminator.Content[i+1]
-				if mappingNode.Kind != yaml.MappingNode {
-					continue
-				}
-				for j := 0; j < len(mappingNode.Content); j += 2 {
-					*mappings = append(*mappings, &discriminatorMappingWithContext{
-						node:      mappingNode.Content[j+1],
-						sourceIdx: idx,
-					})
-				}
-			}
+	visitDiscriminatorMappingValues(discriminator, false, yield)
+}
+
+func visitDiscriminatorMappingValues(discriminator *yaml.Node, resolveAliases bool, yield func(*yaml.Node)) {
+	if resolveAliases {
+		discriminator = ownDiscriminatorMappingNode(discriminator)
+	}
+	if discriminator == nil || discriminator.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(discriminator.Content); i += 2 {
+		if discriminator.Content[i].Value != "mapping" {
+			continue
+		}
+		mapping := discriminator.Content[i+1]
+		if resolveAliases {
+			mapping = ownDiscriminatorMappingNode(mapping)
+		}
+		if mapping == nil || mapping.Kind != yaml.MappingNode {
+			continue
+		}
+		for j := 1; j < len(mapping.Content); j += 2 {
+			yield(mapping.Content[j])
 		}
 	}
+}
+
+// Materialize an aliased or merged object at this use before rewriting its
+// mapping values. Other uses of the same anchor keep their authored values.
+func ownDiscriminatorMappingNode(n *yaml.Node) *yaml.Node {
+	resolved := utils.ResolveMergeNodes(n)
+	if resolved != nil && resolved != n {
+		*n = *utils.CloneYAMLNodeWithFlags(resolved, utils.YAMLNodeCloneStripAnchors)
+	}
+	return n
 }
 
 // updateDiscriminatorMappingsComposed updates discriminator mapping references to point to composed component locations.
 func updateDiscriminatorMappingsComposed(mappings []*discriminatorMappingWithContext, processedNodes *orderedmap.Map[string, *processRef], rolodex *index.Rolodex) {
 	for _, mapping := range mappings {
-		originalValue := mapping.node.Value
+		originalValue := utils.NodeAlias(mapping.node).Value
 		if originalValue == "" {
 			continue
 		}
@@ -1170,6 +1088,12 @@ func updateDiscriminatorMappingsComposed(mappings []*discriminatorMappingWithCon
 		// Use targetIdx (where the ref actually lives), NOT sourceIdx
 		newRef := renameRef(targetIdx, canonicalKey, processedNodes)
 		if newRef != originalValue {
+			// Replace this use of an alias. Other uses retain the anchored string.
+			if mapping.node.Kind == yaml.AliasNode {
+				mapping.node.Kind = yaml.ScalarNode
+				mapping.node.Tag = "!!str"
+				mapping.node.Alias = nil
+			}
 			mapping.node.Value = newRef
 		}
 	}

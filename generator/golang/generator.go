@@ -38,6 +38,7 @@ type Generator struct {
 	decodeOnlyRoots                  map[string]struct{}
 	fallbackDescriptions             map[string]string
 	reservedTypeNames                []string
+	namingSchemas                    *orderedmap.Map[string, *highbase.SchemaProxy]
 
 	nameResolver          NameResolver
 	typeNameResolver      NameResolver
@@ -69,8 +70,25 @@ type Generator struct {
 	componentKinds     map[string]Kind
 	currentComponent   string
 	inlineRoot         bool
-	decodeOnlyNames    map[string]struct{}
-	decodeOnly         bool
+	// goShapes simplifies the IR to the shapes Go renders. Go rendering sets it:
+	// a local JSON Pointer reference into a schema is built at its point of use,
+	// because Go cannot name a type inside another type, and an object whose
+	// oneOf or anyOf only constrains its properties is the object. SchemaIRs
+	// leaves it unset, so other emitters keep the reference and the members.
+	goShapes bool
+	// publicNames caches toPublicName for one run. componentIRs turns the
+	// cache on, because a document repeats property names; the map is made on
+	// first use.
+	publicNames      map[string]string
+	cachePublicNames bool
+	// muteDiagnostics drops diagnostics while a schema that is not rendered
+	// claims its names.
+	muteDiagnostics bool
+	// pointerTargets holds the local JSON Pointer references being built, so a
+	// reference that leads back to itself stops.
+	pointerTargets  map[string]struct{}
+	decodeOnlyNames map[string]struct{}
+	decodeOnly      bool
 
 	oneOfRegistrations         map[reflect.Type][]reflect.Type
 	discriminatorRegistrations map[reflect.Type]discriminatorRegistration
@@ -99,7 +117,12 @@ type GeneratedFile struct {
 	Source         []byte
 	SchemaMetadata *GeneratedSourceFile
 	Types          []*GeneratedType
-	Diagnostics    []Diagnostic
+	// References maps a schema key given to RenderSchemas to the Go type that
+	// refers to it, when that type is not the key's type name: NameUnion for a
+	// union, or the referenced type for a schema that is only a reference.
+	// Every other key is referred to by its own name.
+	References  map[string]string
+	Diagnostics []Diagnostic
 }
 
 // GeneratedSourceFile contains a named generated source file.
@@ -110,9 +133,11 @@ type GeneratedSourceFile struct {
 
 // GeneratedType describes one top-level generated Go type.
 type GeneratedType struct {
-	Name     string
-	Kind     Kind
-	Fields   []GeneratedField
+	Name   string
+	Kind   Kind
+	Fields []GeneratedField
+	// Embedded names the types whose fields this type has: the types a struct
+	// embeds, or the aliased type of an alias.
 	Embedded []string
 }
 
@@ -189,6 +214,11 @@ func (g *Generator) run() *Generator {
 	r.componentKinds = nil
 	r.currentComponent = ""
 	r.inlineRoot = false
+	r.pointerTargets = nil
+	r.publicNames = nil
+	r.cachePublicNames = false
+	r.muteDiagnostics = false
+	r.goShapes = false
 	r.decodeOnlyNames = nil
 	r.decodeOnly = false
 	return &r
@@ -248,6 +278,7 @@ func (g *Generator) RenderSchema(name string, schema *highbase.SchemaProxy) ([]b
 		return nil, wrapPath(ErrNilSchema, name)
 	}
 	r := g.run()
+	r.goShapes = true
 	r.typeNames = r.newTypeRegistry()
 	ir, err := r.irFromOpenAPI(name, schema, name)
 	if err != nil {
@@ -267,6 +298,7 @@ func (g *Generator) RenderSchemas(schemas *orderedmap.Map[string, *highbase.Sche
 		return nil, err
 	}
 	r := g.run()
+	r.goShapes = true
 	if schemas == nil {
 		return r.renderFile(nil)
 	}
@@ -274,7 +306,21 @@ func (g *Generator) RenderSchemas(schemas *orderedmap.Map[string, *highbase.Sche
 	if err != nil {
 		return nil, err
 	}
-	return r.renderFile(irs)
+	file, err := r.renderFile(irs)
+	if err != nil {
+		return nil, err
+	}
+	index := 0
+	for key := range schemas.FromOldest() {
+		if reference := r.referenceType(irs[index]); reference != r.componentTypeName(key) {
+			if file.References == nil {
+				file.References = make(map[string]string)
+			}
+			file.References[key] = reference
+		}
+		index++
+	}
+	return file, nil
 }
 
 // SchemaIRs builds the language-neutral IR for an ordered map of component
@@ -297,8 +343,10 @@ func (g *Generator) SchemaIRs(schemas *orderedmap.Map[string, *highbase.SchemaPr
 }
 
 func (g *Generator) componentIRs(schemas *orderedmap.Map[string, *highbase.SchemaProxy]) ([]*SchemaIR, error) {
+	g.cachePublicNames = true
 	g.typeNames = g.newTypeRegistry()
 	g.componentTypeNames = g.resolveComponentTypeNames(schemas)
+	g.claimNamingSchemas(schemas)
 	irs := make([]*SchemaIR, 0, schemas.Len())
 	g.decodeOnlyNames = make(map[string]struct{})
 	for name, schema := range schemas.FromOldest() {
@@ -323,7 +371,9 @@ func (g *Generator) componentIRs(schemas *orderedmap.Map[string, *highbase.Schem
 	}
 	g.componentKinds = make(map[string]Kind, len(irs))
 	for _, ir := range irs {
-		if ir != nil && ir.Name != "" {
+		// A root that is only a reference to another root, such as a nullable
+		// anyOf wrapper, declares nothing and must not hide that root's kind.
+		if ir != nil && ir.Name != "" && !g.referencesItself(ir) {
 			g.componentKinds[ir.Name] = ir.Kind
 		}
 	}
@@ -467,6 +517,9 @@ func (g *Generator) rootProxy(ir *SchemaIR) *highbase.SchemaProxy {
 }
 
 func (g *Generator) addDiagnostic(code, path, message string) {
+	if g.muteDiagnostics {
+		return
+	}
 	g.diagnostics = append(g.diagnostics, Diagnostic{Code: code, Path: path, Message: message})
 }
 

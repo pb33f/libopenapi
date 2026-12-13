@@ -18,6 +18,16 @@ func inferComponentTypeFromSourcePath(sourcePath []string) (string, bool) {
 	if len(sourcePath) == 0 {
 		return "", false
 	}
+	// At a component definition the final segment is a name, even when it
+	// matches an OpenAPI keyword such as "example" or "schema".
+	if len(sourcePath) == 3 && sourcePath[0] == v3.ComponentsLabel {
+		switch bucket := sourcePath[1]; bucket {
+		case v3.SchemasLabel, v3.ResponsesLabel, v3.ParametersLabel, v3.ExamplesLabel,
+			v3.RequestBodiesLabel, v3.HeadersLabel, v3.SecuritySchemesLabel, v3.LinksLabel,
+			v3.CallbacksLabel, v3.PathItemsLabel, v3.MediaTypesLabel:
+			return bucket, true
+		}
+	}
 
 	for i := len(sourcePath) - 1; i >= 0; i-- {
 		segment := sourcePath[i]
@@ -35,28 +45,15 @@ func inferComponentTypeFromSourcePath(sourcePath []string) (string, bool) {
 		}
 
 		switch previous {
-		case v3.ResponsesLabel:
-			return v3.ResponsesLabel, true
-		case v3.ParametersLabel:
-			return v3.ParametersLabel, true
-		case v3.HeadersLabel:
-			return v3.HeadersLabel, true
-		case v3.ExamplesLabel:
-			return v3.ExamplesLabel, true
-		case v3.LinksLabel:
-			return v3.LinksLabel, true
+		case v3.ResponsesLabel, v3.ParametersLabel, v3.HeadersLabel, v3.ExamplesLabel,
+			v3.LinksLabel, v3.PathItemsLabel, v3.MediaTypesLabel, v3.SecuritySchemesLabel:
+			return previous, true
 		case v3.CallbacksLabel:
 			if i == len(sourcePath)-1 {
 				return v3.CallbacksLabel, true
 			}
-		case v3.PathItemsLabel:
-			return v3.PathItemsLabel, true
-		case v3.MediaTypesLabel:
-			return v3.MediaTypesLabel, true
 		case v3.ContentLabel:
 			return v3.MediaTypesLabel, true
-		case v3.SecuritySchemesLabel:
-			return v3.SecuritySchemesLabel, true
 		}
 
 		if segment == v3.RequestBodyLabel {

@@ -3,15 +3,25 @@
 package {{.PackageName}}
 
 import (
+{{- if .Uses.eventStream}}
+	"bufio"
+{{- end}}
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+{{- if .Uses.multipart}}
+	"mime"
+	"mime/multipart"
+{{- end}}
 	"net/http"
+{{- if .Uses.multipart}}
+	"net/textproto"
+{{- end}}
 	"net/url"
-{{- if or .Uses.encodeInteger .Uses.encodeFloat32 .Uses.encodeFloat64 .Uses.encodeBoolean}}
+{{- if or .Uses.encodeInteger .Uses.encodeFloat32 .Uses.encodeFloat64 .Uses.encodeBoolean .Uses.eventStream}}
 	"strconv"
 {{- end}}
 	"strings"
@@ -293,7 +303,16 @@ func (client *Client) newRequest(ctx context.Context, method, path string, query
 	endpoint.RawPath = escapedPath
 	endpoint.RawQuery = query.Encode()
 	var bodyReader io.Reader
+{{- if .Uses.requestContent}}
+	if content, ok := body.(requestContent); ok {
+		bodyReader = content.reader
+		if content.contentType != "" {
+			contentType = content.contentType
+		}
+	} else if body != nil {
+{{- else}}
 	if body != nil {
+{{- end}}
 		encoded, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("encode request body: %w", err)
@@ -383,14 +402,29 @@ func (client *Client) hasFallback(alternatives [][]securityRequirement) bool {
 	return false
 }
 
+// do sends a request and buffers its response body.
 func (client *Client) do(request *http.Request, alternatives [][]securityRequirement) (*http.Response, []byte, error) {
-	if err := client.authorize(request.Context(), alternatives, request); err != nil {
-		return nil, nil, err
-	}
-	response, err := client.httpClient.Do(request)
+	response, err := client.send(request, alternatives)
 	if err != nil {
 		return nil, nil, err
 	}
+	body, err := client.read(response)
+	if err != nil {
+		return nil, nil, err
+	}
+	return response, body, nil
+}
+
+// send authorizes and sends a request. The caller owns the response body.
+func (client *Client) send(request *http.Request, alternatives [][]securityRequirement) (*http.Response, error) {
+	if err := client.authorize(request.Context(), alternatives, request); err != nil {
+		return nil, err
+	}
+	return client.httpClient.Do(request)
+}
+
+// read buffers and closes a response body, up to the configured limit.
+func (client *Client) read(response *http.Response) ([]byte, error) {
 	defer response.Body.Close()
 	readLimit := client.maxResponseBody
 	if readLimit < int64(^uint64(0)>>1) {
@@ -398,12 +432,12 @@ func (client *Client) do(request *http.Request, alternatives [][]securityRequire
 	}
 	body, err := readBody(io.LimitReader(response.Body, readLimit), response.ContentLength, client.maxResponseBody)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read response body: %w", err)
+		return nil, fmt.Errorf("read response body: %w", err)
 	}
 	if int64(len(body)) > client.maxResponseBody {
-		return nil, nil, fmt.Errorf("response body exceeds %d bytes", client.maxResponseBody)
+		return nil, fmt.Errorf("response body exceeds %d bytes", client.maxResponseBody)
 	}
-	return response, body, nil
+	return body, nil
 }
 
 // readBody buffers a response body. bytes.Buffer.ReadFrom reserves
@@ -507,7 +541,7 @@ func decodeErrorValue[T any](apiError *APIError) {
 	apiError.Value = &value
 }
 {{- end}}
-{{- if or .Uses.decodeResponse .Uses.decodeErrorValue}}
+{{- if or .Uses.decodeResponse .Uses.decodeErrorValue .Uses.decodeValue}}
 
 func decodeJSON(body []byte, target any) error {
 	if len(body) == 0 {
@@ -585,5 +619,286 @@ func addExplodedQueryParameter[T any](query url.Values, name string, values []T,
 	for _, value := range values {
 		query.Add(name, encode(value))
 	}
+}
+{{- end}}
+{{- if .Uses.decodeValue}}
+
+// decodeValue decodes a declared JSON success body for one field of a result.
+// A body that does not match its declaration returns a ResponseDecodeError
+// with the HTTP evidence.
+func decodeValue[T any](statusCode int, header http.Header, payload []byte) (*T, error) {
+	var value T
+	if err := decodeJSON(payload, &value); err != nil {
+		return nil, &ResponseDecodeError{StatusCode: statusCode, Header: header, Body: payload, Cause: err}
+	}
+	return &value, nil
+}
+{{- end}}
+{{- if .Uses.requestContent}}
+
+// requestContent is a request body that the client sends as it is, with its
+// own content type when it has one.
+type requestContent struct {
+	reader      io.Reader
+	contentType string
+}
+{{- end}}
+{{- if .Uses.multipart}}
+
+// File is one file of a multipart/form-data request.
+type File struct {
+	// Name is the file name sent to the server.
+	Name string
+	// ContentType is the media type of Content. It is
+	// application/octet-stream when empty.
+	ContentType string
+	// Content is read once, when the request is encoded.
+	Content io.Reader
+}
+
+// multipartForm buffers a multipart/form-data body, so the request has a
+// known length. The first error, including a canceled context, stops the
+// form.
+type multipartForm struct {
+	ctx    context.Context
+	buffer bytes.Buffer
+	writer *multipart.Writer
+	err    error
+}
+
+func newMultipartForm(ctx context.Context) *multipartForm {
+	form := &multipartForm{ctx: ctx}
+	form.writer = multipart.NewWriter(&form.buffer)
+	return form
+}
+
+// field writes a text part. contentType is the part's declared content type,
+// or empty for none.
+func (form *multipartForm) field(name, contentType, value string) {
+	if part := form.part(name, nil, contentType); part != nil {
+		_, form.err = io.WriteString(part, value)
+	}
+}
+
+// file writes a file part. Its content type is the file's, then the declared
+// one, then application/octet-stream.
+func (form *multipartForm) file(name, contentType string, file File) {
+	if file.ContentType != "" {
+		contentType = file.ContentType
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	if part := form.part(name, &file.Name, contentType); part != nil && file.Content != nil {
+		_, form.err = io.Copy(part, contextReader{ctx: form.ctx, reader: file.Content})
+	}
+}
+
+// json writes a JSON part, as application/json unless another content type
+// is declared.
+func (form *multipartForm) json(name, contentType string, value any) {
+	if form.err != nil {
+		return
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		form.err = err
+		return
+	}
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	if part := form.part(name, nil, contentType); part != nil {
+		_, form.err = part.Write(encoded)
+	}
+}
+
+// part starts a part. The standard library formats its disposition, so a name
+// or file name cannot change the part's headers, and a content type with a
+// line break is refused.
+func (form *multipartForm) part(name string, filename *string, contentType string) io.Writer {
+	if form.err == nil {
+		form.err = form.ctx.Err()
+	}
+	if form.err != nil {
+		return nil
+	}
+	parameters := map[string]string{"name": name}
+	if filename != nil {
+		parameters["filename"] = *filename
+	}
+	disposition := mime.FormatMediaType("form-data", parameters)
+	if disposition == "" || strings.ContainsAny(contentType, "\r\n") {
+		form.err = fmt.Errorf("multipart part %q has an invalid header", name)
+		return nil
+	}
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", disposition)
+	if contentType != "" {
+		header.Set("Content-Type", contentType)
+	}
+	part, err := form.writer.CreatePart(header)
+	form.err = err
+	return part
+}
+
+// contextReader stops a file copy once its context is done.
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (reader contextReader) Read(buffer []byte) (int, error) {
+	if err := reader.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return reader.reader.Read(buffer)
+}
+
+func (form *multipartForm) content() (requestContent, error) {
+	if form.err == nil {
+		form.err = form.writer.Close()
+	}
+	if form.err != nil {
+		return requestContent{}, fmt.Errorf("encode multipart request body: %w", form.err)
+	}
+	return requestContent{reader: bytes.NewReader(form.buffer.Bytes()), contentType: form.writer.FormDataContentType()}, nil
+}
+{{- end}}
+{{- if .Uses.eventStream}}
+
+// Event is one server-sent event.
+type Event struct {
+	// ID is the last event ID the stream has set, as the id field sets it.
+	ID string
+	// Event is the event type. It is empty for the default message type.
+	Event string
+	// Data is the event data. Lines of a multi-line event join with "\n".
+	Data string
+	// Retry is the reconnection time in milliseconds the event sets, or 0.
+	Retry int
+}
+
+// EventStream reads server-sent events from a response body. Call Next until
+// it returns false, then check Err. Close releases the connection, and a
+// caller that stops early must call it.
+type EventStream struct {
+	body   io.ReadCloser
+	reader *bufio.Reader
+	line   []byte
+	data   []byte
+	lastID string
+	event  Event
+	err    error
+	// skipLF drops the LF of a CRLF whose CR ended the last line.
+	skipLF bool
+	started bool
+}
+
+func newEventStream(body io.ReadCloser) *EventStream {
+	return &EventStream{body: body, reader: bufio.NewReader(body)}
+}
+
+// Next reads the next event. It returns false at the end of the stream or on
+// a read error. An event that the stream ends before completing is discarded.
+func (stream *EventStream) Next() bool {
+	if stream.err != nil {
+		return false
+	}
+	var event Event
+	stream.data = stream.data[:0]
+	hasData := false
+	for {
+		line, err := stream.readLine()
+		if err != nil {
+			if err != io.EOF {
+				stream.err = err
+			}
+			return false
+		}
+		if len(line) == 0 {
+			if !hasData {
+				event = Event{}
+				continue
+			}
+			event.ID = stream.lastID
+			event.Data = string(stream.data)
+			stream.event = event
+			return true
+		}
+		if line[0] == ':' {
+			continue
+		}
+		field, value, _ := bytes.Cut(line, []byte(":"))
+		if len(value) > 0 && value[0] == ' ' {
+			value = value[1:]
+		}
+		switch string(field) {
+		case "event":
+			event.Event = string(value)
+		case "data":
+			if hasData {
+				stream.data = append(stream.data, '\n')
+			}
+			stream.data = append(stream.data, value...)
+			hasData = true
+		case "id":
+			if bytes.IndexByte(value, 0) < 0 {
+				stream.lastID = string(value)
+			}
+		case "retry":
+			if retry, err := strconv.Atoi(string(value)); err == nil && retry >= 0 && len(bytes.Trim(value, "0123456789")) == 0 {
+				event.Retry = retry
+			}
+		}
+	}
+}
+
+// readLine returns the next line without its ending, which is CRLF, LF or
+// CR. A leading byte order mark is dropped. The line is valid until the next
+// call. A line that the stream ends before ending is returned with io.EOF.
+func (stream *EventStream) readLine() ([]byte, error) {
+	stream.line = stream.line[:0]
+	if stream.skipLF {
+		stream.skipLF = false
+		if next, err := stream.reader.Peek(1); err == nil && next[0] == '\n' {
+			_, _ = stream.reader.Discard(1)
+		}
+	}
+	for {
+		if _, err := stream.reader.Peek(1); err != nil {
+			return stream.line, err
+		}
+		chunk, _ := stream.reader.Peek(stream.reader.Buffered())
+		end := bytes.IndexAny(chunk, "\r\n")
+		if end < 0 {
+			stream.line = append(stream.line, chunk...)
+			_, _ = stream.reader.Discard(len(chunk))
+			continue
+		}
+		stream.line = append(stream.line, chunk[:end]...)
+		stream.skipLF = chunk[end] == '\r'
+		_, _ = stream.reader.Discard(end + 1)
+		if !stream.started {
+			stream.started = true
+			stream.line = bytes.TrimPrefix(stream.line, []byte("\uFEFF"))
+		}
+		return stream.line, nil
+	}
+}
+
+// Event returns the event that the last call to Next read.
+func (stream *EventStream) Event() Event {
+	return stream.event
+}
+
+// Err returns the read error that stopped the stream, if any.
+func (stream *EventStream) Err() error {
+	return stream.err
+}
+
+// Close closes the response body.
+func (stream *EventStream) Close() error {
+	return stream.body.Close()
 }
 {{- end}}
