@@ -286,3 +286,34 @@ func TestResolveRelativeFilePath_IgnoresHostFileThatDirFSCannotOpen(t *testing.T
 
 	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml"), got)
 }
+
+func TestCanLoadFromDisk_RefusesFilesystemsThatCannotReadTheDisk(t *testing.T) {
+	baseDir := t.TempDir()
+
+	// A plain fs.FS is not a LocalFS: nothing behind it reads the host disk.
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.localFS[baseDir] = fstest.MapFS{}
+	idx := &SpecIndex{config: CreateOpenAPIIndexConfig(), rolodex: rolo}
+	assert.False(t, idx.canLoadFromDisk())
+
+	// A DirFS opens only the files it was given.
+	dirFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: baseDir, DirFS: fstest.MapFS{}})
+	require.NoError(t, err)
+	rolo = NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(baseDir, dirFS)
+	idx = &SpecIndex{config: CreateOpenAPIIndexConfig(), rolodex: rolo}
+	assert.False(t, idx.canLoadFromDisk())
+
+	// File lookup turned off.
+	closed := CreateClosedAPIIndexConfig()
+	closedFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: baseDir, IndexConfig: closed})
+	require.NoError(t, err)
+	rolo = NewRolodex(closed)
+	rolo.AddLocalFS(baseDir, closedFS)
+	idx = &SpecIndex{config: closed, rolodex: rolo}
+	assert.False(t, idx.canLoadFromDisk())
+
+	// No index at all.
+	var none *SpecIndex
+	assert.False(t, none.canLoadFromDisk())
+}
