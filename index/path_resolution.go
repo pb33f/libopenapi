@@ -47,8 +47,12 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 	// A relative ref belongs to the file that holds it, even when that file sits
 	// outside every local FS root. BasePath is a fallback, so use the file beside
 	// the referrer before a BasePath candidate that may name a different document.
-	if info, err := os.Stat(fallback); err == nil && !info.IsDir() {
-		return fallback
+	// Only when a registered local filesystem can actually read it from disk: with
+	// a DirFS only the preloaded files open.
+	if index.canLoadFromDisk() {
+		if info, err := os.Stat(fallback); err == nil && !info.IsDir() {
+			return fallback
+		}
 	}
 
 	// Prefer the configured BasePath if present and it yields an existing file.
@@ -78,6 +82,29 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 	}
 
 	return fallback
+}
+
+// canLoadFromDisk reports whether a registered local filesystem would open a file
+// from the host disk. LocalFS.OpenWithContext reads the disk only when DirFS is unset
+// and file lookup is allowed; with a DirFS it opens preloaded files only.
+func (index *SpecIndex) canLoadFromDisk() bool {
+	if index == nil || index.rolodex == nil {
+		return false
+	}
+	for _, fsys := range index.rolodex.localFS {
+		lfs, ok := fsys.(*LocalFS)
+		if !ok {
+			continue
+		}
+		if lfs.fsConfig != nil && lfs.fsConfig.DirFS != nil {
+			continue
+		}
+		if lfs.indexConfig != nil && !lfs.indexConfig.AllowFileLookup {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // ResolveRelativeFilePath is a public wrapper for resolving local file references.

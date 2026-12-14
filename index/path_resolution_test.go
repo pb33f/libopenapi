@@ -257,3 +257,32 @@ func TestResolveRelativeFilePath_PrefersTheFileBesideAnOutsideReferrer(t *testin
 
 	assert.Equal(t, filepath.Join(otherDir, "openapi.yaml"), got)
 }
+
+// A DirFS opens preloaded files only, so a host file beside the referrer cannot be
+// read even though it exists. The BasePath candidate that the filesystem can read wins.
+func TestResolveRelativeFilePath_IgnoresHostFileThatDirFSCannotOpen(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	otherDir := filepath.Join(root, "other")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(otherDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(otherDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: apiDir,
+		DirFS:         fstest.MapFS{"openapi.yaml": {Data: []byte("openapi: 3.0.3\n")}},
+	})
+	require.NoError(t, err)
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	got := idx.ResolveRelativeFilePath(otherDir, "openapi.yaml")
+
+	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml"), got)
+}
