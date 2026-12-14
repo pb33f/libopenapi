@@ -287,6 +287,43 @@ func TestResolveRelativeFilePath_IgnoresHostFileThatDirFSCannotOpen(t *testing.T
 	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml"), got)
 }
 
+// A LocalFS with no configuration reads no host file either: OpenWithContext opens an
+// on-demand file only when fsConfig is set and DirFS is nil. Registered next to a DirFS
+// filesystem it must not unlock the host-file branch, or a file beside the referrer wins
+// over a BasePath candidate the DirFS can open.
+func TestResolveRelativeFilePath_IgnoresHostFileWithoutAConfiguredLocalFS(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	otherDir := filepath.Join(root, "other")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(otherDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(otherDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+
+	dirFS, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: apiDir,
+		DirFS:         fstest.MapFS{"openapi.yaml": {Data: []byte("openapi: 3.0.3\n")}},
+	})
+	require.NoError(t, err)
+
+	// No fsConfig, so nothing turns on the on-demand read.
+	bare := &LocalFS{}
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, dirFS)
+	rolo.AddLocalFS(filepath.Join(root, "bare"), bare)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	assert.False(t, idx.canLoadFromDisk())
+
+	got := idx.ResolveRelativeFilePath(otherDir, "openapi.yaml")
+
+	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml"), got)
+}
+
 func TestCanLoadFromDisk_RefusesFilesystemsThatCannotReadTheDisk(t *testing.T) {
 	baseDir := t.TempDir()
 
@@ -316,4 +353,11 @@ func TestCanLoadFromDisk_RefusesFilesystemsThatCannotReadTheDisk(t *testing.T) {
 	// No index at all.
 	var none *SpecIndex
 	assert.False(t, none.canLoadFromDisk())
+
+	// A LocalFS with no fsConfig opens no on-demand file.
+	bare := &LocalFS{}
+	rolo = NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(baseDir, bare)
+	idx = &SpecIndex{config: CreateOpenAPIIndexConfig(), rolodex: rolo}
+	assert.False(t, idx.canLoadFromDisk())
 }

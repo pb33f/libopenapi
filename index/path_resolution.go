@@ -85,8 +85,9 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 }
 
 // canLoadFromDisk reports whether a registered local filesystem would open a file
-// from the host disk. LocalFS.OpenWithContext reads the disk only when DirFS is unset
-// and file lookup is allowed; with a DirFS it opens preloaded files only.
+// from the host disk. LocalFS.OpenWithContext reads the disk only when fsConfig is set
+// with DirFS unset and file lookup is allowed; with a DirFS it opens preloaded files
+// only, and with no config at all it opens none.
 func (index *SpecIndex) canLoadFromDisk() bool {
 	if index == nil || index.rolodex == nil {
 		return false
@@ -96,7 +97,7 @@ func (index *SpecIndex) canLoadFromDisk() bool {
 		if !ok {
 			continue
 		}
-		if lfs.fsConfig != nil && lfs.fsConfig.DirFS != nil {
+		if lfs.fsConfig == nil || lfs.fsConfig.DirFS != nil {
 			continue
 		}
 		if lfs.indexConfig != nil && !lfs.indexConfig.AllowFileLookup {
