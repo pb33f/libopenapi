@@ -813,7 +813,7 @@ func TestGap_DirectYAMLNodeBranches(t *testing.T) {
 
 	out, err = directYAMLNode(nil)
 	require.NoError(t, err)
-	assert.Nil(t, out)
+	assert.Equal(t, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}, out)
 
 	_, err = directYAMLNode(gapBadMarshaler{})
 	require.Error(t, err)

@@ -79,7 +79,7 @@ func directYAMLNode(value any) (*yaml.Node, error) {
 	case float32, float64:
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: fmt.Sprint(typed)}, nil
 	case nil:
-		return nil, nil
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}, nil
 	default:
 		node := &yaml.Node{}
 		if err := node.Encode(value); err != nil {

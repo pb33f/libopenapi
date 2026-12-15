@@ -4,9 +4,11 @@
 package arazzo
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Document errors
@@ -34,7 +36,8 @@ var (
 	ErrDuplicateStepId             = errors.New("duplicate stepId within workflow")
 	ErrStepMutualExclusion         = errors.New("step must have exactly one of operationId, operationPath, or workflowId")
 	ErrExecutorNotConfigured       = errors.New("executor is not configured")
-	ErrUnsupportedSelectorOutput   = errors.New("selector outputs are not supported by the execution engine")
+	ErrUnsupportedSelectorOutput   = errors.New("selector output type is not supported by the execution engine")
+	ErrStepTimeout                 = errors.New("step timed out")
 	ErrUnsupportedExecutionFeature = errors.New("Arazzo 1.1 execution feature is not supported by the execution engine")
 )
 
@@ -67,21 +70,41 @@ type UnsupportedSelectorOutputError struct {
 	WorkflowId string
 	StepId     string
 	OutputName string
+	Err        error
 }
 
 // Error returns stable workflow, step, and output context.
 func (e *UnsupportedSelectorOutputError) Error() string {
 	if e.StepId != "" {
 		return fmt.Sprintf("%s: workflow %q step %q output %q",
-			ErrUnsupportedSelectorOutput, e.WorkflowId, e.StepId, e.OutputName)
+			e.Unwrap(), e.WorkflowId, e.StepId, e.OutputName)
 	}
 	return fmt.Sprintf("%s: workflow %q output %q",
-		ErrUnsupportedSelectorOutput, e.WorkflowId, e.OutputName)
+		e.Unwrap(), e.WorkflowId, e.OutputName)
 }
 
-// Unwrap exposes ErrUnsupportedSelectorOutput for errors.Is.
+// Unwrap returns Err, or ErrUnsupportedSelectorOutput when Err is nil.
 func (e *UnsupportedSelectorOutputError) Unwrap() error {
+	if e.Err != nil {
+		return e.Err
+	}
 	return ErrUnsupportedSelectorOutput
+}
+
+// StepTimeoutError reports a step that ran past its timeout.
+type StepTimeoutError struct {
+	StepId  string
+	Timeout time.Duration
+}
+
+// Error returns the step and its timeout.
+func (e *StepTimeoutError) Error() string {
+	return fmt.Sprintf("step %q did not complete within its timeout of %s", e.StepId, e.Timeout)
+}
+
+// Unwrap exposes ErrStepTimeout and context.DeadlineExceeded for errors.Is.
+func (e *StepTimeoutError) Unwrap() []error {
+	return []error{ErrStepTimeout, context.DeadlineExceeded}
 }
 
 // Parameter errors

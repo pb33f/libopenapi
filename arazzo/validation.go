@@ -404,6 +404,9 @@ func (v *validator) validateStep(step *high.Step, path string, stepIds, workflow
 	if count == 1 && v.opLookup != nil {
 		v.validateStepOperationLookup(step, path, stepLine, stepCol)
 	}
+	if step.Timeout != nil && *step.Timeout < 0 {
+		v.addError(path+".timeout", stepLine, stepCol, fmt.Errorf("timeout must be non-negative, got %d", *step.Timeout))
+	}
 
 	// Validate parameters
 	parameterContext := operationParameterContext

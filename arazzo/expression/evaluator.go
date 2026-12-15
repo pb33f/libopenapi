@@ -17,6 +17,7 @@ type Context struct {
 	URL             string
 	Method          string
 	StatusCode      int
+	NoResponse      bool
 	RequestHeaders  map[string]string
 	RequestQuery    map[string]string
 	RequestPath     map[string]string
@@ -86,6 +87,9 @@ func Evaluate(expr Expression, ctx *Context) (any, error) {
 	case Method:
 		return ctx.Method, nil
 	case StatusCode:
+		if ctx.NoResponse {
+			return nil, nil
+		}
 		return ctx.StatusCode, nil
 
 	case RequestHeader:
@@ -496,6 +500,12 @@ func resolveJSONPointer(node *yaml.Node, pointer string) (any, error) {
 	if pointer == "" {
 		return node, nil
 	}
+	if node == nil {
+		return nil, fmt.Errorf("cannot traverse into nil node with pointer %q", pointer)
+	}
+	if strings.Count(pointer, "~") != strings.Count(pointer, "~0")+strings.Count(pointer, "~1") {
+		return nil, fmt.Errorf("invalid escape in JSON pointer %q", pointer)
+	}
 
 	// Unwrap document nodes
 	current := node
@@ -522,7 +532,7 @@ func resolveJSONPointer(node *yaml.Node, pointer string) (any, error) {
 
 		case yaml.SequenceNode:
 			idx, err := strconv.Atoi(segment)
-			if err != nil {
+			if err != nil || strconv.Itoa(idx) != segment {
 				return nil, fmt.Errorf("invalid array index %q in JSON pointer", segment)
 			}
 			if idx < 0 || idx >= len(current.Content) {
@@ -538,6 +548,19 @@ func resolveJSONPointer(node *yaml.Node, pointer string) (any, error) {
 	return yamlNodeToValue(current), nil
 }
 
+// ResolvePointer applies a JSON Pointer to a node.
+func ResolvePointer(node *yaml.Node, pointer string) (any, error) {
+	if pointer == "" {
+		return yamlNodeToValue(node), nil
+	}
+	return resolveValuePointer(node, pointer)
+}
+
+// NodeValue converts a node to the value a runtime expression gives for it.
+func NodeValue(node *yaml.Node) any {
+	return yamlNodeToValue(node)
+}
+
 func resolveValuePointer(value any, pointer string) (any, error) {
 	if pointer == "" {
 		return value, nil
@@ -547,6 +570,9 @@ func resolveValuePointer(value any, pointer string) (any, error) {
 	}
 	if node, ok := value.(*yaml.Node); ok {
 		return resolveJSONPointer(node, pointer)
+	}
+	if strings.Count(pointer, "~") != strings.Count(pointer, "~0")+strings.Count(pointer, "~1") {
+		return nil, fmt.Errorf("invalid escape in JSON pointer %q", pointer)
 	}
 	current := value
 	for _, rawSegment := range strings.Split(pointer[1:], "/") {
@@ -560,7 +586,7 @@ func resolveValuePointer(value any, pointer string) (any, error) {
 			current = next
 		case []any:
 			index, err := strconv.Atoi(segment)
-			if err != nil {
+			if err != nil || strconv.Itoa(index) != segment {
 				return nil, fmt.Errorf("invalid array index %q in JSON pointer", segment)
 			}
 			if index < 0 || index >= len(typed) {
