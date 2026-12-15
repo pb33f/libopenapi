@@ -6,6 +6,7 @@ package arazzo
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -733,4 +734,257 @@ func TestEngine_RunWorkflow_CustomSleepFunc(t *testing.T) {
 		require.False(t, result.Success)
 		assert.ErrorIs(t, result.Error, sleepErr)
 	})
+}
+
+type blockingExecutor struct{}
+
+func (blockingExecutor) Execute(ctx context.Context, req *ExecutionRequest) (*ExecutionResponse, error) {
+	if req.OperationID == "slow" {
+		<-ctx.Done()
+	}
+	return &ExecutionResponse{StatusCode: 200, Body: map[string]any{"id": "x1"}}, nil
+}
+
+type marshalSpy struct{ marshaled bool }
+
+func (s *marshalSpy) MarshalYAML() (any, error) {
+	s.marshaled = true
+	return nil, nil
+}
+
+func idOutput(expr string) *orderedmap.Map[string, *high.OutputValue] {
+	outputs := orderedmap.New[string, *high.OutputValue]()
+	outputs.Set("id", high.NewExpressionOutputValue(expr))
+	return outputs
+}
+
+func singleStep(step *high.Step) *high.Arazzo {
+	return &high.Arazzo{
+		Arazzo:    "1.1.0",
+		Workflows: []*high.Workflow{{WorkflowId: "root", Steps: []*high.Step{step}}},
+	}
+}
+
+func runSingleStep(t *testing.T, step *high.Step, executor Executor) *WorkflowResult {
+	t.Helper()
+	result, err := NewEngine(singleStep(step), executor, nil).RunWorkflow(context.Background(), "root", nil)
+	require.NoError(t, err)
+	return result
+}
+
+func readChildId(stepId string) *high.Step {
+	return &high.Step{
+		StepId:      stepId,
+		OperationId: "get",
+		Parameters: []*high.Parameter{{
+			Name:  "childId",
+			In:    "query",
+			Value: &yaml.Node{Kind: yaml.ScalarNode, Value: "$workflows.child.outputs.id"},
+		}},
+	}
+}
+
+func retryOn(condition string) *high.FailureAction {
+	action := &high.FailureAction{Name: "retry", Type: "retry", RetryAfter: new(0.0), RetryLimit: new(int64(1))}
+	if condition != "" {
+		action.Criteria = []*high.Criterion{{Condition: condition}}
+	}
+	return action
+}
+
+func TestEngine_StepTimeout_FailsTheStep(t *testing.T) {
+	step := &high.Step{
+		StepId:      "slow",
+		OperationId: "slow",
+		Timeout:     new(int64(1)),
+		Outputs:     idOutput("$response.body#/id"),
+	}
+
+	result := runSingleStep(t, step, blockingExecutor{})
+	assert.EqualError(t, result.Error, `step "slow" did not complete within its timeout of 1ms`)
+	assert.ErrorIs(t, result.Error, ErrStepTimeout)
+	assert.ErrorIs(t, result.Error, context.DeadlineExceeded)
+	assert.Zero(t, result.Steps[0].StatusCode)
+	assert.Empty(t, result.Steps[0].Outputs)
+}
+
+func TestEngine_StepTimeout_FailureActions(t *testing.T) {
+	tests := []struct {
+		name     string
+		action   *high.FailureAction
+		attempts int
+	}{
+		{"retry without criteria", retryOn(""), 2},
+		{"retry below 500", retryOn("$statusCode < 500"), 1},
+		{"retry on null", retryOn("$statusCode == null"), 2},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			step := &high.Step{
+				StepId:      "slow",
+				OperationId: "slow",
+				Timeout:     new(int64(1)),
+				OnFailure:   []*high.FailureAction{test.action},
+			}
+
+			result := runSingleStep(t, step, blockingExecutor{})
+			require.Len(t, result.Steps, test.attempts)
+			assert.ErrorIs(t, result.Steps[0].Error, ErrStepTimeout)
+		})
+	}
+}
+
+func TestEngine_StepTimeout_CompletesInTime(t *testing.T) {
+	for name, timeout := range map[string]int64{"5000": 5000, "max": math.MaxInt64} {
+		t.Run(name, func(t *testing.T) {
+			step := &high.Step{
+				StepId:      "fast",
+				OperationId: "get",
+				Timeout:     new(timeout),
+				Outputs:     idOutput("$response.body#/id"),
+			}
+
+			result := runSingleStep(t, step, blockingExecutor{})
+			require.NoError(t, result.Error)
+			assert.Equal(t, map[string]any{"id": "x1"}, result.Steps[0].Outputs)
+		})
+	}
+}
+
+func TestEngine_StepTimeout_CoversCalledWorkflow(t *testing.T) {
+	tests := []struct {
+		name    string
+		timeout int64
+		child   []*high.Step
+	}{
+		{"child still running", 1, []*high.Step{{StepId: "slow", OperationId: "slow"}}},
+		{"child returns after the deadline", 0, nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			nested := &high.Step{
+				StepId:     "nested",
+				WorkflowId: "child",
+				Timeout:    &test.timeout,
+				OnFailure:  []*high.FailureAction{{Name: "recover", Type: "goto", StepId: "recover"}},
+			}
+			document := &high.Arazzo{
+				Arazzo: "1.1.0",
+				Workflows: []*high.Workflow{
+					{WorkflowId: "root", Steps: []*high.Step{nested, readChildId("recover")}},
+					{WorkflowId: "child", Steps: test.child, Outputs: idOutput("x1")},
+				},
+			}
+
+			result, err := NewEngine(document, blockingExecutor{}, nil).RunWorkflow(context.Background(), "root", nil)
+			require.NoError(t, err)
+			assert.ErrorIs(t, result.Steps[0].Error, ErrStepTimeout)
+			assert.ErrorContains(t, result.Error, "childId")
+		})
+	}
+}
+
+func TestEngine_StepTimeout_KeepsEarlierWorkflowOutputs(t *testing.T) {
+	first := &high.Step{StepId: "first", WorkflowId: "child"}
+	second := &high.Step{
+		StepId:     "second",
+		WorkflowId: "child",
+		Timeout:    new(int64(0)),
+		OnFailure:  []*high.FailureAction{{Name: "next", Type: "goto", StepId: "read"}},
+	}
+	document := &high.Arazzo{
+		Arazzo: "1.1.0",
+		Workflows: []*high.Workflow{
+			{WorkflowId: "root", Steps: []*high.Step{first, second, readChildId("read")}},
+			{WorkflowId: "child", Outputs: idOutput("x1")},
+		},
+	}
+
+	result, err := NewEngine(document, blockingExecutor{}, nil).RunWorkflow(context.Background(), "root", nil)
+	require.NoError(t, err)
+	assert.NoError(t, result.Error)
+}
+
+func TestEngine_StepTimeout_CallerDeadline(t *testing.T) {
+	step := &high.Step{
+		StepId:      "slow",
+		OperationId: "slow",
+		Timeout:     new(int64(5000)),
+		Outputs:     idOutput("$response.body#/id"),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+
+	result, err := NewEngine(singleStep(step), blockingExecutor{}, nil).RunWorkflow(ctx, "root", nil)
+	require.NoError(t, err)
+	assert.ErrorIs(t, result.Error, context.DeadlineExceeded)
+	assert.NotErrorIs(t, result.Error, ErrStepTimeout)
+	assert.Empty(t, result.Steps[0].Outputs)
+}
+
+func TestEngine_StepTimeout_ExpiredBeforeRequest(t *testing.T) {
+	executor := &recordingExecutor{}
+	step := &high.Step{StepId: "write", OperationId: "placeOrder", Timeout: new(int64(0))}
+
+	result := runSingleStep(t, step, executor)
+	assert.ErrorIs(t, result.Error, ErrStepTimeout)
+	assert.Empty(t, executor.operationIDs)
+}
+
+func TestEngine_StepTimeout_LateBodyNotRead(t *testing.T) {
+	spy := &marshalSpy{}
+	executor := &mockCallbackExec{fn: func(ctx context.Context, _ *ExecutionRequest) (*ExecutionResponse, error) {
+		<-ctx.Done()
+		return &ExecutionResponse{StatusCode: 200, Body: spy}, nil
+	}}
+	step := &high.Step{StepId: "slow", OperationId: "slow", Timeout: new(int64(1))}
+
+	result := runSingleStep(t, step, executor)
+	assert.ErrorIs(t, result.Error, ErrStepTimeout)
+	assert.False(t, spy.marshaled)
+}
+
+func TestFailWithoutResponse(t *testing.T) {
+	result := &StepResult{StepId: "slow", Success: true, StatusCode: 200, Outputs: map[string]any{"id": "x1"}}
+	exprCtx := &expression.Context{
+		StatusCode:      200,
+		URL:             "https://api.example/late",
+		Method:          "POST",
+		ResponseHeaders: map[string]string{"Retry-After": "1"},
+		ResponseBody:    &yaml.Node{},
+	}
+
+	failWithoutResponse(result, exprCtx, ErrStepTimeout)
+	assert.Equal(t, &StepResult{StepId: "slow", Error: ErrStepTimeout, Outputs: map[string]any{}}, result)
+	assert.Equal(t, &expression.Context{NoResponse: true}, exprCtx)
+}
+
+func TestEngine_CallerCancelSkipsFailureActions(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := &mockCallbackExec{fn: func(ctx context.Context, _ *ExecutionRequest) (*ExecutionResponse, error) {
+		cancel()
+		return nil, ctx.Err()
+	}}
+	step := &high.Step{
+		StepId:      "call",
+		OperationId: "get",
+		OnFailure:   []*high.FailureAction{retryOn("$response.body#/retry == true")},
+	}
+
+	result, err := NewEngine(singleStep(step), executor, nil).RunWorkflow(ctx, "root", nil)
+	require.NoError(t, err)
+	assert.ErrorIs(t, result.Error, context.Canceled)
+}
+
+func TestEngine_TransportErrorLeavesNoStatusCode(t *testing.T) {
+	step := &high.Step{
+		StepId:      "call",
+		OperationId: "get",
+		OnFailure:   []*high.FailureAction{retryOn("$statusCode == 503")},
+	}
+
+	result := runSingleStep(t, step, &failingExecutor{err: errors.New("connection refused")})
+	assert.EqualError(t, result.Error, "connection refused")
+	assert.Len(t, result.Steps, 1)
 }

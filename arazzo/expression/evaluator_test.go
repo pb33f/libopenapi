@@ -960,3 +960,63 @@ func TestEvaluate_ResponseQuery_NotSupported(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "no response query parameters")
 }
+
+func TestEvaluate_StatusCodeWithoutAResponseIsNil(t *testing.T) {
+	val, err := Evaluate(Expression{Type: StatusCode}, &Context{StatusCode: 504, NoResponse: true})
+	assert.NoError(t, err)
+	assert.Nil(t, val)
+}
+
+func TestResolvePointer(t *testing.T) {
+	value := map[string]any{"orders": []any{"a", "b"}, "01": "key", "a/b": "slash"}
+	node := buildYAMLNode(t, `{orders: [a, b], "01": key, "a/b": slash}`)
+	tests := []struct {
+		pointer string
+		want    any
+		wantErr string
+	}{
+		{pointer: "/orders/1", want: "b"},
+		{pointer: "/01", want: "key"},
+		{pointer: "/a~1b", want: "slash"},
+		{pointer: "/orders/01", wantErr: `invalid array index "01"`},
+		{pointer: "/orders/+1", wantErr: `invalid array index "+1"`},
+		{pointer: "/a~2b", wantErr: `invalid escape in JSON pointer "/a~2b"`},
+	}
+	resolvers := map[string]func(string) (any, error){
+		"value": func(pointer string) (any, error) { return resolveValuePointer(value, pointer) },
+		"node":  func(pointer string) (any, error) { return ResolvePointer(node, pointer) },
+	}
+	for _, test := range tests {
+		for name, resolve := range resolvers {
+			t.Run(name+test.pointer, func(t *testing.T) {
+				got, err := resolve(test.pointer)
+				if test.wantErr != "" {
+					assert.ErrorContains(t, err, test.wantErr)
+					return
+				}
+				assert.NoError(t, err)
+				assert.Equal(t, test.want, got)
+			})
+		}
+	}
+}
+
+func TestResolvePointer_Root(t *testing.T) {
+	value, err := ResolvePointer(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "ok"}, "")
+	assert.NoError(t, err)
+	assert.Equal(t, "ok", value)
+}
+
+func TestNodeValue(t *testing.T) {
+	assert.Equal(t, int64(7), NodeValue(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "7"}))
+	sequence := &yaml.Node{Kind: yaml.SequenceNode}
+	assert.Same(t, sequence, NodeValue(sequence))
+}
+
+func TestEvaluate_NilNodeInput(t *testing.T) {
+	ctx := &Context{Inputs: map[string]any{"catalog": (*yaml.Node)(nil)}}
+	for _, input := range []string{"$inputs.catalog#/name", "$inputs.catalog.name"} {
+		_, err := EvaluateString(input, ctx)
+		assert.ErrorContains(t, err, "cannot traverse into nil node", input)
+	}
+}
