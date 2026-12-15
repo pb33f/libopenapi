@@ -7727,7 +7727,7 @@ components:
 }
 
 // https://github.com/pb33f/libopenapi/issues/663
-func TestCompareSchemas_RefWithSiblings_StopsAtRef(t *testing.T) {
+func TestCompareSchemas_RefWithSiblings_SameRef(t *testing.T) {
 	low.ClearHashCache()
 	left := `openapi: 3.1.0
 components:
@@ -7757,12 +7757,118 @@ components:
 	r := rightDoc.Components.Value.FindSchema("OK").Value
 	assert.True(t, r.IsTransformedRefWithSiblings())
 
-	// a $ref with siblings is held as an allOf, which doesn't line up with the referenced schema field by field.
+	// adding sibling required next to the same $ref reports a breaking required addition.
 	changes := CompareSchemas(l, r)
+	require.NotNil(t, changes)
+	assert.Equal(t, 1, changes.TotalChanges())
+	assert.Equal(t, 1, changes.TotalBreakingChanges())
+	assert.Equal(t, v3.RequiredLabel, changes.Changes[0].Property)
+	assert.Equal(t, PropertyAdded, changes.Changes[0].ChangeType)
+	assert.True(t, changes.Changes[0].Breaking)
+
+	// removing sibling required from the same $ref reports a required removal.
+	changes = CompareSchemas(r, l)
+	require.NotNil(t, changes)
+	assert.Equal(t, 1, changes.TotalChanges())
+	assert.Equal(t, 1, changes.TotalBreakingChanges())
+	assert.Equal(t, v3.RequiredLabel, changes.Changes[0].Property)
+	assert.Equal(t, PropertyRemoved, changes.Changes[0].ChangeType)
+	assert.True(t, changes.Changes[0].Breaking)
+
+	// identical $ref with siblings reports no changes.
+	assert.Nil(t, CompareSchemas(r, r))
+}
+
+func TestCompareSchemas_RefWithSiblings_BothSidesSameRef(t *testing.T) {
+	low.ClearHashCache()
+	left := `openapi: 3.1.0
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        name:
+          type: string
+    OK:
+      $ref: '#/components/schemas/Pet'
+      description: A pet`
+
+	right := `openapi: 3.1.0
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        name:
+          type: string
+    OK:
+      $ref: '#/components/schemas/Pet'
+      description: A pet
+      required: [name]`
+
+	leftDoc, rightDoc := test_BuildDoc(left, right)
+	l := leftDoc.Components.Value.FindSchema("OK").Value
+	r := rightDoc.Components.Value.FindSchema("OK").Value
+	assert.True(t, l.IsTransformedRefWithSiblings())
+	assert.True(t, r.IsTransformedRefWithSiblings())
+
+	changes := CompareSchemas(l, r)
+	require.NotNil(t, changes)
+	assert.Equal(t, 1, changes.TotalChanges())
+	assert.Equal(t, 1, changes.TotalBreakingChanges())
+	assert.Equal(t, v3.RequiredLabel, changes.Changes[0].Property)
+	assert.Equal(t, PropertyAdded, changes.Changes[0].ChangeType)
+	assert.True(t, changes.Changes[0].Breaking)
+}
+
+func TestCompareSchemas_RefWithSiblings_DifferentRefStopsAtRef(t *testing.T) {
+	low.ClearHashCache()
+	left := `openapi: 3.1.0
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        name:
+          type: string
+    Cat:
+      type: object
+      properties:
+        name:
+          type: string
+    OK:
+      $ref: '#/components/schemas/Pet'`
+
+	right := `openapi: 3.1.0
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        name:
+          type: string
+    Cat:
+      type: object
+      properties:
+        name:
+          type: string
+    OK:
+      $ref: '#/components/schemas/Cat'
+      required: [name]`
+
+	leftDoc, rightDoc := test_BuildDoc(left, right)
+	l := leftDoc.Components.Value.FindSchema("OK").Value
+	r := rightDoc.Components.Value.FindSchema("OK").Value
+	assert.True(t, r.IsTransformedRefWithSiblings())
+
+	// a $ref with siblings targeting a different schema stops at the $ref change.
+	changes := CompareSchemas(l, r)
+	require.NotNil(t, changes)
 	assert.Len(t, changes.GetAllChanges(), 1)
 	assert.Equal(t, v3.RefLabel, changes.Changes[0].Property)
 
 	changes = CompareSchemas(r, l)
+	require.NotNil(t, changes)
 	assert.Len(t, changes.GetAllChanges(), 1)
 	assert.Equal(t, v3.RefLabel, changes.Changes[0].Property)
 }

@@ -4,6 +4,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -409,6 +410,32 @@ func canCompareBehindRefChange(l, r *base.SchemaProxy) bool {
 	return true
 }
 
+func schemaRefTarget(proxy *base.SchemaProxy) (ref string, hasSiblings bool, ok bool) {
+	if proxy == nil {
+		return "", false, false
+	}
+	if proxy.IsTransformedRefWithSiblings() {
+		return proxy.GetTransformedRefReference(), true, true
+	}
+	if proxy.IsReference() {
+		return proxy.GetReference(), false, true
+	}
+	return "", false, false
+}
+
+func siblingOverlayProxy(proxy *base.SchemaProxy, hasSiblings bool) *base.SchemaProxy {
+	var node *yaml.Node
+	if hasSiblings {
+		node = proxy.GetTransformedRefSiblingSchema()
+	}
+	if node == nil {
+		node = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	}
+	sp := &base.SchemaProxy{}
+	_ = sp.Build(context.Background(), proxy.GetKeyNode(), node, proxy.GetIndex())
+	return sp
+}
+
 // CompareSchemas accepts a left and right SchemaProxy and checks for changes. If anything is found, returns
 // a pointer to SchemaChanges, otherwise returns nil. Within one call, a retargeted reference's schema pair
 // is compared once; later occurrences retain their reference change. Separate calls produce independent reports.
@@ -435,6 +462,14 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 	}
 
 	if l != nil && r != nil {
+		if lRef, lSiblings, lOK := schemaRefTarget(l); lOK {
+			if rRef, rSiblings, rOK := schemaRefTarget(r); rOK && (lSiblings || rSiblings) && lRef == rRef {
+				return c.compareSchemas(
+					siblingOverlayProxy(l, lSiblings),
+					siblingOverlayProxy(r, rSiblings),
+				)
+			}
+		}
 
 		// if left proxy is a reference and right is a reference (we won't recurse into circular references here)
 		if l.IsReference() && r.IsReference() {
