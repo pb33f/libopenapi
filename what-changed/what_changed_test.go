@@ -460,3 +460,94 @@ components:
 	assert.Equal(t, without.TotalBreakingChanges(), withQuickHash.TotalBreakingChanges())
 	assert.Equal(t, 1, withQuickHash.TotalBreakingChanges()) // Pet.name: string -> integer
 }
+
+func TestCompareDocuments_ResponseHeaderNameCase(t *testing.T) {
+	const swagger = `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /a:
+    get:
+      responses:
+        "200":
+          description: ok
+          headers:
+%s`
+	const openapi = `openapi: 3.1.0
+info: {title: t, version: "1"}
+paths:
+  /a:
+    get:
+      responses:
+        "200":
+          description: ok
+          headers:
+%s`
+	v2Header := func(name, typ string) string { return fmt.Sprintf("            %s: {type: %s}\n", name, typ) }
+	v3Header := func(name, typ string) string {
+		return fmt.Sprintf("            %s: {schema: {type: %s}}\n", name, typ)
+	}
+	load := func(b []byte) *datamodel.SpecInfo {
+		info, err := datamodel.ExtractSpecInfo(b)
+		require.NoError(t, err)
+		return info
+	}
+	compare := func(swaggerDoc bool, left, right string) *model.DocumentChanges {
+		if swaggerDoc {
+			l, err := v2.CreateDocumentFromConfig(load([]byte(fmt.Sprintf(swagger, left))), datamodel.NewDocumentConfiguration())
+			require.NoError(t, err)
+			r, err := v2.CreateDocumentFromConfig(load([]byte(fmt.Sprintf(swagger, right))), datamodel.NewDocumentConfiguration())
+			require.NoError(t, err)
+			return CompareSwaggerDocuments(l, r)
+		}
+		l, err := v3.CreateDocumentFromConfig(load([]byte(fmt.Sprintf(openapi, left))), datamodel.NewDocumentConfiguration())
+		require.NoError(t, err)
+		r, err := v3.CreateDocumentFromConfig(load([]byte(fmt.Sprintf(openapi, right))), datamodel.NewDocumentConfiguration())
+		require.NoError(t, err)
+		return CompareOpenAPIDocuments(l, r)
+	}
+
+	for _, swaggerDoc := range []bool{true, false} {
+		h := v3Header
+		if swaggerDoc {
+			h = v2Header
+		}
+		tests := []struct {
+			name        string
+			left, right string
+			changes     []string // in any order
+			breaking    int
+		}{
+			{"case only", h("X-Foo", "string"), h("x-foo", "string"), nil, 0},
+			{"rename", h("X-Foo", "string"), h("X-Bar", "string"), []string{"added X-Bar", "removed X-Foo"}, 1},
+			{"case and type", h("X-Foo", "string"), h("x-foo", "integer"), []string{"modified string -> integer"}, 1},
+			{"second spelling", h("X-Foo", "string"), h("X-Foo", "string") + h("x-foo", "integer"), []string{"added x-foo"}, 0},
+			{"old second spelling removed", h("X-Foo", "string") + h("x-foo", "integer"), h("x-foo", "integer"), []string{"removed X-Foo"}, 1},
+			{"old second spelling removed, reversed", h("x-foo", "integer") + h("X-Foo", "string"), h("x-foo", "integer"), []string{"removed X-Foo"}, 1},
+		}
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("swagger=%v/%s", swaggerDoc, tt.name), func(t *testing.T) {
+				changes := compare(swaggerDoc, tt.left, tt.right)
+				if tt.changes == nil {
+					assert.Nil(t, changes)
+					return
+				}
+				require.NotNil(t, changes)
+				var got []string
+				for _, c := range changes.GetAllChanges() {
+					switch c.ChangeType {
+					case model.ObjectAdded:
+						got = append(got, "added "+c.New)
+					case model.ObjectRemoved:
+						got = append(got, "removed "+c.Original)
+					case model.Modified:
+						got = append(got, "modified "+c.Original+" -> "+c.New)
+					default:
+						got = append(got, fmt.Sprint("change type ", c.ChangeType))
+					}
+				}
+				assert.ElementsMatch(t, tt.changes, got)
+				assert.Equal(t, tt.breaking, changes.TotalBreakingChanges())
+			})
+		}
+	}
+}
