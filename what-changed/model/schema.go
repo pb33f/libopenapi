@@ -437,11 +437,6 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 
 	if l != nil && r != nil {
 
-		if c.indexes != nil && c.indexes.external != nil && !l.IsReference() && !r.IsReference() {
-			if owner := c.indexes.external.roots[schemaComparisonPair{l.GetValueNode(), r.GetValueNode()}]; owner != nil && owner != l {
-				return nil
-			}
-		}
 		// if left proxy is a reference and right is a reference (we won't recurse into circular references here)
 		if l.IsReference() && r.IsReference() {
 
@@ -519,6 +514,13 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 
 		lSchema := l.Schema()
 		rSchema := r.Schema()
+		// A chain of references can end at a separately owned fragment
+		// even when the immediate value node is another reference.
+		if c.indexes != nil && c.indexes.external != nil && lSchema != nil && rSchema != nil && len(changes) == 0 {
+			if owner := c.indexes.external.roots[schemaComparisonPair{lSchema.RootNode, rSchema.RootNode}]; owner != nil && owner != l {
+				return nil
+			}
+		}
 		if lSchema != nil && rSchema != nil && (!lSchema.BooleanSchema.IsEmpty() || !rSchema.BooleanSchema.IsEmpty()) {
 			if !low.AreEqual(lSchema, rSchema) {
 				left, right := lSchema.RootNode, rSchema.RootNode
