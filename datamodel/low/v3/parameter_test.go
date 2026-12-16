@@ -392,3 +392,21 @@ func TestParameter_Hash_ExplodePresence(t *testing.T) {
 	assert.False(t, low.AreEqual(absent, keyOnly))
 	assert.Equal(t, explicitTrue.Hash(), keyOnly.Hash())
 }
+
+func TestParameterHashUsesResolvedSchema(t *testing.T) {
+	build := func(kind string) *Parameter {
+		var spec yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte("components:\n  schemas:\n    Zone: {type: "+kind+"}\nparameter:\n  name: zone\n  in: query\n  schema: {$ref: '#/components/schemas/Zone'}"), &spec))
+		idx := index.NewSpecIndex(&spec)
+		node := spec.Content[0].Content[3]
+		var p Parameter
+		require.NoError(t, low.BuildModel(node, &p))
+		require.NoError(t, p.Build(context.Background(), nil, node, idx))
+		return &p
+	}
+	a, b := build("integer"), build("string")
+	before := a.Hash()
+	require.NotEqual(t, before, b.Hash())
+	require.NotNil(t, a.Schema.Value.Schema())
+	require.Equal(t, before, a.Hash())
+}

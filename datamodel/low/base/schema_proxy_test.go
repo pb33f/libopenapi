@@ -1097,3 +1097,44 @@ func TestComparisonHashDoesNotCacheTemporaryValues(t *testing.T) {
 	require.NotEqual(t, before, after)
 	require.Equal(t, after, p.Schema().Hash())
 }
+
+func TestComparisonHashWithAliasKey(t *testing.T) {
+	for _, label := range []string{"example", "items", "x-type"} {
+		var doc yaml.Node
+		input := "x-key: &" + label + " type\nschema:\n  *" + label + " : string\n"
+		require.NoError(t, yaml.Unmarshal([]byte(input), &doc))
+		var p SchemaProxy
+		require.NoError(t, p.Build(context.Background(), nil, doc.Content[0].Content[3], nil))
+		h := p.HashForComparison()
+		require.Equal(t, p.Hash(), h, label)
+		resolved, ok := p.ResolvedHash()
+		require.Equal(t, p.Schema() != nil, ok)
+		require.Equal(t, h, resolved)
+	}
+}
+
+func TestComparisonHashHonorsFailedBuild(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("items: bad"), &doc))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+	require.Nil(t, p.Schema())
+	require.Error(t, p.GetBuildError())
+	p.GetValueNode().Content[0].Value = "description"
+	require.Zero(t, p.HashForComparison())
+	_, ok := p.ResolvedHash()
+	require.False(t, ok)
+}
+
+func TestPendingNodesSurviveComparisonHash(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("type: integer"), &doc))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+	first, second := &yaml.Node{Value: "first"}, &yaml.Node{Value: "second"}
+	p.AddNode(42, first)
+	hash := p.HashForComparison()
+	p.AddNode(42, second)
+	require.Equal(t, []*yaml.Node{first, second}, p.Schema().GetNodes()[42])
+	require.Equal(t, hash, p.Hash())
+}
