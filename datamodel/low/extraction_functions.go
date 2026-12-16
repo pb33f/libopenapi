@@ -88,6 +88,9 @@ func HashExtensions(ext *orderedmap.Map[KeyReference[string], ValueReference[*ya
 	if ext == nil {
 		return nil
 	}
+	if ext.Len() == 0 {
+		return []string{}
+	}
 
 	// Collect key-value entries and sort by key, avoiding a full map copy via SortAlpha.
 	type entry struct {
@@ -1450,6 +1453,15 @@ func HashYAMLNodeSlice(nodes []*yaml.Node) string {
 // Optimized to avoid creating sorted copies on every call.
 func AppendMapHashes[v any](a []string, m *orderedmap.Map[KeyReference[string], ValueReference[v]]) []string {
 	if m == nil {
+		return a
+	}
+
+	// An operation often has only one status or content type. There
+	// is no need to build a second slice to sort a single entry.
+	if m.Len() <= 1 {
+		for k, v := range m.FromOldest() {
+			a = append(a, k.Value+"-"+GenerateHashString(v.Value))
+		}
 		return a
 	}
 
