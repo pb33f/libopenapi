@@ -14,6 +14,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/libopenapi/internal/schemavalue"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
 )
@@ -798,6 +799,55 @@ func (c *schemaComparison) buildProperty(lProps, rProps []string, lEntities, rEn
 	}
 }
 
+// Intern both sides together so membership includes JSON type and nested
+// values. Emit in source order, retaining the legacy scalar and getter fields.
+func compareSchemaEnum(l, r *base.Schema, changes *[]*Change) {
+	var old, next []low.ValueReference[*yaml.Node]
+	if l != nil {
+		old = l.Enum.Value
+	}
+	if r != nil {
+		next = r.Enum.Value
+	}
+	if len(old)+len(next) == 0 {
+		return
+	}
+	nodes := make([]*yaml.Node, 0, len(old)+len(next))
+	for _, set := range [][]low.ValueReference[*yaml.Node]{old, next} {
+		for _, v := range set {
+			nodes = append(nodes, v.Value)
+		}
+	}
+	ids := schemavalue.IDs(nodes)
+	before, after := make(map[int]bool, len(old)), make(map[int]bool, len(next))
+	for _, id := range ids[:len(old)] {
+		before[id] = true
+	}
+	for _, id := range ids[len(old):] {
+		after[id] = true
+	}
+	for i, v := range next {
+		id := ids[len(old)+i]
+		if !before[id] {
+			CreateChange(changes, PropertyAdded, v3.EnumLabel, nil, v.GetValueNode(), BreakingAdded(CompSchema, PropEnum), nil, v.GetValue)
+			ch := (*changes)[len(*changes)-1]
+			ch.NewEncoded = schemavalue.Encode(v.Value)
+			checkLocation(ch.Context, r)
+			before[id] = true
+		}
+	}
+	for i, v := range old {
+		id := ids[i]
+		if !after[id] {
+			CreateChange(changes, PropertyRemoved, v3.EnumLabel, v.GetValueNode(), nil, BreakingRemoved(CompSchema, PropEnum), v.GetValue, nil)
+			ch := (*changes)[len(*changes)-1]
+			ch.OriginalEncoded = schemavalue.Encode(v.Value)
+			checkLocation(ch.Context, l)
+			after[id] = true
+		}
+	}
+}
+
 func (c *schemaComparison) checkSchemaPropertyChanges(
 	lSchema *base.Schema,
 	rSchema *base.Schema,
@@ -809,6 +859,14 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 	addCheck := func(left, right *yaml.Node, label, property string) {
 		if left == nil && right == nil {
 			return
+		}
+		switch label {
+		case v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel, v3.MultipleOfLabel:
+			if left != nil && right != nil {
+				if order, ok := schemavalue.NumericOrder(left.Value, right.Value); ok && order == 0 {
+					return
+				}
+			}
 		}
 		addPropertyCheck(&props, left, right, lSchema, rSchema, changes, label,
 			BreakingModified(CompSchema, property), CompSchema, property)
@@ -1189,33 +1247,7 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 		}
 	}
 
-	// Enums
-	j = make(map[string]int)
-	k = make(map[string]int)
-	if lSchema != nil {
-		for i := range lSchema.Enum.Value {
-			j[toString(lSchema.Enum.Value[i].Value.Value)] = i
-		}
-	}
-	if rSchema != nil {
-		for i := range rSchema.Enum.Value {
-			k[toString(rSchema.Enum.Value[i].Value.Value)] = i
-		}
-	}
-	for g := range k {
-		if _, ok := j[g]; !ok {
-			CreateChange(changes, PropertyAdded, v3.EnumLabel,
-				nil, rSchema.Enum.Value[k[g]].GetValueNode(), BreakingAdded(CompSchema, PropEnum), nil,
-				rSchema.Enum.Value[k[g]].GetValue)
-		}
-	}
-	for g := range j {
-		if _, ok := k[g]; !ok {
-			CreateChange(changes, PropertyRemoved, v3.EnumLabel,
-				lSchema.Enum.Value[j[g]].GetValueNode(), nil, BreakingRemoved(CompSchema, PropEnum), lSchema.Enum.Value[j[g]].GetValue,
-				nil)
-		}
-	}
+	compareSchemaEnum(lSchema, rSchema, changes)
 
 	// Discriminator
 	if (lSchema != nil && lSchema.Discriminator.Value != nil) && (rSchema != nil && rSchema.Discriminator.Value != nil) {
