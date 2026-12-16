@@ -6,6 +6,7 @@ package schemavalue
 
 import (
 	"encoding/json"
+	"math/big"
 	"slices"
 	"strings"
 
@@ -15,28 +16,82 @@ import (
 
 // Encode retains typed values in report records and their hashes.
 func Encode(n *yaml.Node) string {
+	var e encoder
+	return e.encode(n)
+}
+
+// Bound only alias expansion. Ordinary JSON trees do not need a visited map.
+type encoder struct {
+	active   map[*yaml.Node]bool
+	expanded int
+}
+
+func (e *encoder) encode(n *yaml.Node) string {
 	if n == nil {
 		return ""
 	}
+	if len(e.active) > 0 {
+		e.expanded++
+		if e.expanded > 65536 {
+			return ""
+		}
+	}
 	switch n.Kind {
+	case yaml.AliasNode:
+		if e.active[n] || len(e.active) >= 128 {
+			return ""
+		}
+		if e.active == nil {
+			e.active = make(map[*yaml.Node]bool)
+		}
+		e.active[n] = true
+		result := e.encode(n.Alias)
+		delete(e.active, n)
+		return result
 	case yaml.MappingNode:
+		if len(n.Content)%2 != 0 {
+			return ""
+		}
 		fields := make([]string, 0, len(n.Content)/2)
 		for i := 0; i < len(n.Content); i += 2 {
 			key, _ := json.Marshal(n.Content[i].Value)
-			fields = append(fields, string(key)+":"+Encode(n.Content[i+1]))
+			value := e.encode(n.Content[i+1])
+			if value == "" {
+				return ""
+			}
+			fields = append(fields, string(key)+":"+value)
 		}
 		slices.Sort(fields)
 		return "{" + strings.Join(fields, ",") + "}"
 	case yaml.SequenceNode:
 		values := make([]string, 0, len(n.Content))
 		for _, child := range n.Content {
-			values = append(values, Encode(child))
+			v := e.encode(child)
+			if v == "" {
+				return ""
+			}
+			values = append(values, v)
 		}
 		return "[" + strings.Join(values, ",") + "]"
 	}
 	switch n.ShortTag() {
 	case "!!int", "!!float":
-		return n.Value
+		// Keep JSON tokens exact, including exponents outside float64.
+		if json.Valid([]byte(n.Value)) {
+			return n.Value
+		}
+		if n.ShortTag() == "!!int" {
+			if len(n.Value) <= 1024 {
+				if x, ok := new(big.Int).SetString(n.Value, 0); ok {
+					return x.String()
+				}
+			}
+		} else if x, ok := utils.ParseBoundedRat(n.Value); ok {
+			if digits, exact := x.FloatPrec(); exact {
+				return x.FloatString(digits)
+			}
+		}
+		return ""
 	case "!!null":
 		return "null"
 	case "!!bool":
@@ -60,6 +115,11 @@ func IDs(nodes []*yaml.Node) []int {
 			fallback = make(map[string]int)
 		}
 		wire := Encode(nodes[i])
+		if wire == "" {
+			// Incomplete values cannot establish equality.
+			ids[i] = -len(nodes) - i - 1
+			continue
+		}
 		if fallback[wire] == 0 {
 			fallback[wire] = -len(fallback) - 1
 		}
