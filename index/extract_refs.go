@@ -15,7 +15,7 @@ import (
 
 func isSchemaContainingNode(v string) bool {
 	switch v {
-	case "schema", "items", "additionalProperties", "contains", "not",
+	case "schema", "itemSchema", "contentSchema", "items", "additionalProperties", "contains", "not",
 		"unevaluatedItems", "unevaluatedProperties":
 		return true
 	}

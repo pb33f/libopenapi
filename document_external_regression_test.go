@@ -453,3 +453,41 @@ $defs:
 		}
 	}
 }
+
+func TestExternalStreamItemWithAliasedDefinition(t *testing.T) {
+	const api = `openapi: 3.2.0
+info: {title: Live departures, version: '1'}
+paths:
+  /stream:
+    get:
+      responses:
+        '200':
+          description: Departures
+          content:
+            text/event-stream:
+              itemSchema: {$ref: './stream.yaml'}
+`
+	for _, quick := range []bool{false, true} {
+		doc := func(typ string) Document {
+			cfg := externalRegressionConfig(t, map[string]string{
+				"stream.yaml": "type: object\nproperties:\n  event: {$ref: '#/$defs/Event'}\n$defs:\n  Event: {$ref: './event.yaml'}\n",
+				"event.yaml":  "type: object\nproperties:\n  seat: {type: " + typ + "}\n",
+			})
+			cfg.UseSchemaQuickHash = quick
+			cfg.SpecFilePath = filepath.Join(cfg.BasePath, "api.yaml")
+			d, err := NewDocumentWithConfiguration([]byte(api), cfg)
+			require.NoError(t, err)
+			t.Cleanup(d.Release)
+			return d
+		}
+		result, err := CompareDocuments(doc("string"), doc("integer"))
+		require.NoError(t, err)
+		require.Equal(t, 1, result.TotalChanges())
+		ch := result.GetAllChanges()[0]
+		require.Equal(t, "event.yaml", filepath.Base(ch.Context.DocumentLocation))
+		require.Equal(t, "$.properties.seat", ch.Path)
+		require.Len(t, ch.GetUses(), 1)
+		require.Contains(t, ch.GetUses()[0].At, "/itemSchema")
+		require.Equal(t, []string{"./stream.yaml", "#/$defs/Event", "./event.yaml"}, ch.GetUses()[0].References)
+	}
+}

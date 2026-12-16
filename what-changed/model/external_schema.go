@@ -17,9 +17,9 @@ import (
 )
 
 type externalComparison struct {
-	roots map[schemaComparisonPair]*base.SchemaProxy
-	refs  map[string]bool
-	paths map[*yaml.Node]string
+	roots         map[schemaComparisonPair]*base.SchemaProxy
+	before, after map[*yaml.Node]*yaml.Node
+	paths         map[*yaml.Node]string
 }
 
 type externalSchema struct {
@@ -29,12 +29,13 @@ type externalSchema struct {
 
 // Look up only loaded schema references. Examples, extensions and references
 // to other OpenAPI objects must never be compared as schemas.
-func (l *lazyContract) externalSchemas() map[string]externalSchema {
+func (l *lazyContract) externalSchemas() (map[string]externalSchema, map[*yaml.Node]*yaml.Node) {
 	idx := l.idx
 	if idx == nil || idx.GetRolodex() == nil || len(idx.GetRolodex().GetIndexes()) == 0 {
-		return nil
+		return nil, nil
 	}
 	result := make(map[string]externalSchema)
+	links := make(map[*yaml.Node]*yaml.Node)
 	seen := make(map[*yaml.Node]bool)
 	var mapped externalReferences
 	children := make(map[*index.SpecIndex]map[string][]*yaml.Node)
@@ -51,6 +52,7 @@ func (l *lazyContract) externalSchemas() map[string]externalSchema {
 		if target == nil || target.Index == nil || target.Index == idx || target.Node == nil {
 			return
 		}
+		links[n] = target.Node
 		name := externalSchemaName(parent, ref)
 		key := strings.TrimPrefix(name, "./")
 		if prev, ok := result[key]; ok {
@@ -68,6 +70,10 @@ func (l *lazyContract) externalSchemas() map[string]externalSchema {
 		}
 		seen[target.Node] = true
 		child := target.Index
+		if len(target.Node.Content) == 2 && target.Node.Content[0].Value == "$ref" {
+			add(child, name, target.Node)
+			return
+		}
 		if children[child] == nil {
 			children[child] = schemaReferencesByFragment(child)
 		}
@@ -86,7 +92,7 @@ func (l *lazyContract) externalSchemas() map[string]externalSchema {
 	for _, r := range idx.GetAllReferenceSchemas() {
 		add(idx, "", r.Node)
 	}
-	return result
+	return result, links
 }
 
 // Index the reference locations once per file. A local definition
@@ -140,11 +146,11 @@ func externalSchemaName(parent, ref string) string {
 // hash identically. Register every retained target before comparing any of
 // them. An enclosing object can also contain a separately reached fragment.
 func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
-	left := d.indexes.left.externalSchemas()
+	left, before := d.indexes.left.externalSchemas()
 	if len(left) == 0 {
 		return nil
 	}
-	right := d.indexes.right.externalSchemas()
+	right, after := d.indexes.right.externalSchemas()
 	type comparison struct {
 		source        externalSchema
 		before, after *base.SchemaProxy
@@ -157,7 +163,6 @@ func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
 		}
 		pair := schemaComparisonPair{a.Node, b.Node}
 		if d.indexes.external != nil && d.indexes.external.roots[pair] != nil {
-			d.indexes.external.refs[key] = true
 			continue
 		}
 		l, r := new(base.SchemaProxy), new(base.SchemaProxy)
@@ -167,10 +172,9 @@ func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
 			continue
 		}
 		if d.indexes.external == nil {
-			d.indexes.external = &externalComparison{roots: make(map[schemaComparisonPair]*base.SchemaProxy), refs: make(map[string]bool), paths: make(map[*yaml.Node]string)}
+			d.indexes.external = &externalComparison{roots: make(map[schemaComparisonPair]*base.SchemaProxy), before: before, after: after, paths: make(map[*yaml.Node]string)}
 		}
 		d.indexes.external.roots[pair] = l
-		d.indexes.external.refs[key] = true
 		pending = append(pending, comparison{right[key], l, r})
 	}
 	var changes map[string]*SchemaChanges
@@ -214,9 +218,21 @@ func (i *comparisonIndexes) ownsExternal(l, r *base.SchemaProxy) bool {
 			return false
 		}
 	}
-	if i.external.roots[schemaComparisonPair{l.GetValueNode(), r.GetValueNode()}] != nil {
-		return true
+	pair := schemaComparisonPair{externalTarget(l, i.external.before), externalTarget(r, i.external.after)}
+	return i.external.roots[pair] != nil
+}
+
+func externalTarget(p *base.SchemaProxy, links map[*yaml.Node]*yaml.Node) *yaml.Node {
+	n := p.GetValueNode()
+	if links[p.GetReferenceNode()] != nil {
+		n = p.GetReferenceNode()
 	}
-	key := strings.TrimPrefix(l.GetReference(), "./")
-	return l.GetIndex() == i.left.idx && r.GetIndex() == i.right.idx && i.external.refs[key] && key == strings.TrimPrefix(r.GetReference(), "./")
+	for range len(links) {
+		next := links[n]
+		if next == nil {
+			break
+		}
+		n = next
+	}
+	return n
 }
