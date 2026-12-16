@@ -7,6 +7,7 @@ import (
 	"context"
 	"hash/maphash"
 	"slices"
+	"strconv"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low"
@@ -164,10 +165,10 @@ func (mt *MediaType) Build(ctx context.Context, keyNode, root *yaml.Node, idx *i
 func (mt *MediaType) Hash() uint64 {
 	return low.WithHasher(func(h *maphash.Hash) uint64 {
 		if mt.Schema.Value != nil {
-			low.HashString(h, "schema", low.GenerateHashString(mt.Schema.Value))
+			low.HashString(h, "schema", strconv.FormatUint(mt.Schema.Value.HashForComparison(), 16))
 		}
 		if mt.ItemSchema.Value != nil {
-			low.HashString(h, "itemSchema", low.GenerateHashString(mt.ItemSchema.Value))
+			low.HashString(h, "itemSchema", strconv.FormatUint(mt.ItemSchema.Value.HashForComparison(), 16))
 		}
 		if mt.Example.Value != nil && !mt.Example.Value.IsZero() {
 			low.HashString(h, "example", low.GenerateHashString(mt.Example.Value))
