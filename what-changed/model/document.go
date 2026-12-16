@@ -12,11 +12,13 @@ package model
 
 import (
 	"reflect"
+	"sync"
 
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
 	v2 "github.com/pb33f/libopenapi/datamodel/low/v2"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/libopenapi/orderedmap"
 )
 
 // DocumentChanges represents all the changes made to an OpenAPI document.
@@ -257,9 +259,18 @@ func CompareDocuments(l, r any) *DocumentChanges {
 		// tags
 		dc.TagChanges = CompareTags(lDoc.Tags.Value, rDoc.Tags.Value)
 
-		// paths
+		// Paths and components read the same immutable documents and share
+		// the lazily constructed use indexes. Each owns its result.
+		var paths *sync.WaitGroup
 		if !lDoc.Paths.IsEmpty() || !rDoc.Paths.IsEmpty() {
-			dc.PathsChanges = d.comparePaths(lDoc.Paths.Value, rDoc.Paths.Value)
+			if lDoc.Components.Value != nil && rDoc.Components.Value != nil && orderedmap.Len(lDoc.Components.Value.Schemas.Value) > 1 {
+				paths = new(sync.WaitGroup)
+				paths.Go(func() {
+					dc.PathsChanges = d.comparePaths(lDoc.Paths.Value, rDoc.Paths.Value)
+				})
+			} else {
+				dc.PathsChanges = d.comparePaths(lDoc.Paths.Value, rDoc.Paths.Value)
+			}
 		}
 
 		// external docs
@@ -278,6 +289,9 @@ func CompareDocuments(l, r any) *DocumentChanges {
 			if n := d.compareComponents(lDoc.Components.Value, rDoc.Components.Value); n != nil {
 				dc.ComponentsChanges = n
 			}
+		}
+		if paths != nil {
+			paths.Wait()
 		}
 		if !lDoc.Components.IsEmpty() && rDoc.Components.IsEmpty() {
 			CreateChange(&changes, PropertyRemoved, v3.ComponentsLabel,
@@ -299,6 +313,7 @@ func CompareDocuments(l, r any) *DocumentChanges {
 
 		// extensions
 		dc.ExtensionChanges = CompareExtensions(lDoc.Extensions, rDoc.Extensions)
+		d.release()
 	}
 
 	CheckProperties(props)

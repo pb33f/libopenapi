@@ -34,7 +34,7 @@ func constraintEffect(added bool) string {
 }
 
 func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Change) {
-	if d.left == nil || old == nil || next == nil {
+	if d.indexes == nil || old == nil || next == nil {
 		return
 	}
 	var l, r []useSite
@@ -49,17 +49,17 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 			continue
 		}
 		if l == nil {
-			l, r = d.left().sites(old.RootNode), d.right().sites(next.RootNode)
+			l, r = d.indexes.left.load().sites(old.RootNode), d.indexes.right.load().sites(next.RootNode)
 			if len(l) == 0 || len(r) == 0 {
 				return
 			}
-			if len(changes) > 1 {
-				if len(old.Enum.Value) > 1 {
-					oldMasks = make(enumMasks)
-				}
-				if len(next.Enum.Value) > 1 {
-					nextMasks = make(enumMasks)
-				}
+			// Even a single bound edit can test an entire enum against
+			// the same sibling constraint in sameFiniteDomain.
+			if len(old.Enum.Value) > 1 {
+				oldMasks = make(enumMasks)
+			}
+			if len(next.Enum.Value) > 1 {
+				nextMasks = make(enumMasks)
 			}
 		}
 		if fields == nil && (ch.Property == v3.RequiredLabel || ch.Property == v3.PropertiesLabel) {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pb33f/go-yaml"
+	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/testify/require"
 )
 
@@ -99,4 +100,41 @@ func TestReferencedPropertiesRetainAllUses(t *testing.T) {
 			require.Positive(t, *u.Context.NewLine)
 		}
 	}
+}
+
+func TestTraceReusedStorageGrowsWithDocument(t *testing.T) {
+	// A pooled small graph can be followed by a document that spans
+	// multiple vertex blocks. Simulate reuse without relying on GC timing.
+	g := indexContract(nil)
+	g.scratch = append(g.scratch, g.takeScratch())
+	var target *yaml.Node
+	for i := 0; i < vertexBlock+2; i++ {
+		target = &yaml.Node{Kind: yaml.MappingNode, Line: i + 1}
+		g.link(target, useEdge{key: "paths", name: fmt.Sprintf("/item%d", i)})
+	}
+	sites := g.sites(target)
+	require.Len(t, sites, 1)
+	require.Same(t, target, sites[0].node)
+}
+
+func TestSmallComparisonReleasesSourcesOnly(t *testing.T) {
+	doc := func(name string, limit int) *v3.Document {
+		return buildUsageDocument(t, strings.Replace(usageSpec(usageShared,
+			fmt.Sprintf("    Widget: {type: string, maxLength: %d}", limit)), "/widgets", name, 1))
+	}
+	a, b := doc("/a~b/c", 10), doc("/a~b/c", 5)
+	previous := CompareDocuments(a, b).GetAllChanges()[0].GetUses()
+	require.Len(t, previous, 2)
+	for i := 0; i < 3; i++ {
+		next := CompareDocuments(doc("/next", 3), doc("/next", 4)).GetAllChanges()[0].GetUses()
+		require.Len(t, next, 2)
+		require.True(t, next[1].Breaking)
+		next[0].References[0] = "changed"
+		*next[0].Context.NewLine = 0
+	}
+	require.Equal(t, "/paths/~1a~0b~1c/post/requestBody/content/application~1json/schema", previous[0].At)
+	require.Equal(t, []string{"#/components/schemas/Widget"}, previous[0].References)
+	require.Positive(t, *previous[0].Context.NewLine)
+	require.True(t, previous[0].Breaking)
+	require.False(t, previous[1].Breaking)
 }

@@ -115,10 +115,10 @@ func (d documentComparison) compareEncoding(l, r *v3.Encoding) *EncodingChanges 
 
 	// check everything.
 	CheckProperties(props)
-	if d.left != nil {
+	if d.indexes != nil {
 		for _, ch := range changes {
 			if ch.Property == v3.ContentTypeLabel {
-				d.classify(ch, CompEncoding, d.left().sites(l.RootNode), d.right().sites(r.RootNode), func(a, b useSite) string {
+				d.classify(ch, CompEncoding, d.indexes.left.load().sites(l.RootNode), d.indexes.right.load().sites(r.RootNode), func(a, b useSite) string {
 					return encodingEffect(a, b, l, r)
 				})
 			}
