@@ -33,6 +33,18 @@ func constraintEffect(added bool) string {
 	return wider
 }
 
+// A YAML merge gives the built schema a new mapping. The graph links the
+// authored mapping, while constraint evaluation needs the expanded one.
+func (g *contractIndex) schemaSites(schema *base.Schema) []useSite {
+	sites := g.sites(schema.RootNode)
+	if len(sites) == 0 && schema.ParentProxy != nil {
+		if source := schema.ParentProxy.GetValueNode(); source != schema.RootNode {
+			return g.sites(source)
+		}
+	}
+	return sites
+}
+
 func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Change) {
 	if d.indexes == nil || old == nil || next == nil {
 		return
@@ -49,7 +61,7 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 			continue
 		}
 		if l == nil {
-			l, r = d.indexes.left.load().sites(old.RootNode), d.indexes.right.load().sites(next.RootNode)
+			l, r = d.indexes.left.load().schemaSites(old), d.indexes.right.load().schemaSites(next)
 			if len(l) == 0 || len(r) == 0 {
 				return
 			}

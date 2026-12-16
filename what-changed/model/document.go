@@ -239,7 +239,7 @@ func CompareDocuments(l, r any) *DocumentChanges {
 	if reflect.TypeOf(&v3.Document{}) == reflect.TypeOf(l) && reflect.TypeOf(&v3.Document{}) == reflect.TypeOf(r) {
 		lDoc := l.(*v3.Document)
 		rDoc := r.(*v3.Document)
-		d := newDocumentComparison(lDoc.Index, rDoc.Index)
+		d := newDocumentComparison(lDoc, rDoc)
 
 		// version
 		addPropertyCheck(&props, lDoc.Version.ValueNode, rDoc.Version.ValueNode,
