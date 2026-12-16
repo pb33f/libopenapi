@@ -417,7 +417,12 @@ func (w *usageWalker) operationField(key string, value *yaml.Node, inherited sch
 
 func (w *usageWalker) schemaField(key string, value *yaml.Node, dir, sameInstance schemaDirection) {
 	switch key {
-	case v3.AllOfLabel, v3.AnyOfLabel, v3.DependentSchemasLabel:
+	case v3.AnyOfLabel:
+		if w.graph != nil {
+			w.edge.ambiguous = !w.exclusiveBranches(value)
+		}
+		w.each(value, schemaObject, sameInstance)
+	case v3.AllOfLabel, v3.DependentSchemasLabel:
 		w.each(value, schemaObject, sameInstance)
 	case v3.ThenLabel, v3.ElseLabel:
 		w.walk(value, schemaObject, sameInstance)
@@ -434,8 +439,10 @@ func (w *usageWalker) schemaField(key string, value *yaml.Node, dir, sameInstanc
 		// union accepts in the opposite direction: widening a branch can make an instance match a second one, and
 		// narrowing it can leave an instance that matched two branches with only one. Branches that no instance can
 		// match at the same time cannot interfere with each other, so they keep the direction, as with anyOf.
-		// A shared direction is the same either way, so the branches are only checked when it is not.
-		if !w.sharedUnions && sameInstance != sharedSchema && w.exclusiveBranches(value) {
+		// An input and an output can share a union whose branches are disjoint.
+		exclusive := !w.sharedUnions && (sameInstance != sharedSchema || w.graph != nil) && w.exclusiveBranches(value)
+		w.edge.ambiguous = !exclusive
+		if exclusive && sameInstance != sharedSchema {
 			w.madeExclusive = true
 			w.each(value, schemaObject, sameInstance)
 		} else {

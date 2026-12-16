@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pb33f/libopenapi/datamodel"
+	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/testify/require"
 )
 
@@ -210,5 +212,101 @@ func TestEffectiveConstraintInteractions(t *testing.T) {
 			require.Equal(t, 1, d.TotalChanges(), tt.before)
 			require.Equal(t, want, d.GetAllChanges()[0].Breaking, tt.after)
 		}
+	}
+}
+
+func TestBooleanExclusiveLimits(t *testing.T) {
+	for _, limit := range []string{"Minimum", "Maximum"} {
+		for _, flow := range []string{usageRequestOnly, usageResponseOnly} {
+			doc := func(flag string) string {
+				schema := "    Widget: {type: integer, enum: [1,2,3], " + strings.ToLower(limit) + ": 2"
+				if flag != "" {
+					schema += ", exclusive" + limit + ": " + flag
+				}
+				return strings.Replace(usageSpec(flow, schema+"}"), "3.1.0", "3.0.3", 1)
+			}
+			for _, tc := range []struct{ old, next, effect string }{
+				{"", "false", equivalent}, {"false", "", equivalent}, {"false", "true", narrower}, {"true", "false", wider}, {"", "true", narrower}, {"true", "", wider},
+			} {
+				c := compareUsageDocuments(t, doc(tc.old), doc(tc.next))
+				require.NotNil(t, c)
+				ch := c.GetAllChanges()[0]
+				require.Equal(t, tc.effect, ch.GetUses()[0].Effect)
+				require.Equal(t, tc.effect == narrower && flow == usageRequestOnly || tc.effect == wider && flow == usageResponseOnly, ch.Breaking)
+			}
+		}
+	}
+}
+
+func TestSharedDisjointBranches(t *testing.T) {
+	for _, union := range []string{"oneOf", "anyOf"} {
+		doc := usageSpec(usageShared, "    Widget: {"+union+": [{type: string, enum: [east]}, {type: integer}]}")
+		c := compareUsageDocuments(t, doc, strings.Replace(doc, "[east]", "[east, west]", 1))
+		require.Equal(t, 1, c.TotalBreakingChanges())
+		uses := c.GetAllChanges()[0].GetUses()
+		require.Len(t, uses, 2)
+		for _, u := range uses {
+			require.Equal(t, wider, u.Effect)
+			require.Equal(t, u.Flow == "output", u.Breaking)
+		}
+	}
+}
+
+func TestTypeUnionEvidence(t *testing.T) {
+	for _, mask := range []string{"", ", enum: [A]"} {
+		a := usageSpec(usageResponseOnly, "    Widget: {type: string"+mask+"}")
+		b := strings.Replace(a, "type: string", "type: [string, boolean]", 1)
+		ch := compareUsageDocuments(t, a, b).GetAllChanges()[0]
+		require.Equal(t, `["string","boolean"]`, ch.NewEncoded)
+		require.Equal(t, mask == "", ch.Breaking)
+		rev := compareUsageDocuments(t, b, a).GetAllChanges()[0]
+		require.Equal(t, ch.NewEncoded, rev.OriginalEncoded)
+	}
+}
+
+func TestNestedReferenceMasks(t *testing.T) {
+	const first = "primary: {allOf: [{$ref: '#/components/schemas/Status'}, {enum: [X,Y,Z]}]}"
+	const second = "secondary: {allOf: [{$ref: '#/components/schemas/Status'}, {enum: [X]}]}"
+	for _, order := range []string{first + ", " + second, second + ", " + first} {
+		d := usageSpec(usageResponseOnly, "    Widget: {type: object, properties: {"+order+"}}\n    Status: {type: string, enum: [X]}")
+		c := compareUsageDocuments(t, d, strings.Replace(d, "type: string, enum: [X]", "type: string, enum: [X,Y,Z]", 1))
+		require.Equal(t, 2, c.TotalBreakingChanges())
+		for _, ch := range c.GetAllChanges() {
+			uses := ch.GetUses()
+			require.Len(t, uses, 2)
+			require.True(t, uses[0].Breaking)
+			require.False(t, uses[1].Breaking)
+			require.Contains(t, uses[0].Identity, "/properties/primary")
+			require.Contains(t, uses[1].Identity, "/properties/secondary")
+		}
+	}
+}
+
+func BenchmarkEnumIntersection(b *testing.B) {
+	for _, count := range []int{512, 1024} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			var values strings.Builder
+			for i := 0; i < count; i++ {
+				fmt.Fprintf(&values, ", p%d", i)
+			}
+			list := "[base" + values.String() + "]"
+			op := strings.Replace(usageResponseOnly, "{$ref: '#/components/schemas/Widget'}", "{allOf: [{$ref: '#/components/schemas/Widget'}, {enum: "+list+"}]}", 1)
+			left := usageSpec(op, "    Widget: {type: string, enum: [base]}")
+			right := strings.Replace(left, "enum: [base]", "enum: "+list, 1)
+			parse := func(src string) *v3.Document {
+				info, err := datamodel.ExtractSpecInfo([]byte(src))
+				require.NoError(b, err)
+				doc, err := v3.CreateDocumentFromConfig(info, datamodel.NewDocumentConfiguration())
+				require.NoError(b, err)
+				return doc
+			}
+			l, r := parse(left), parse(right)
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := CompareDocuments(l, r).TotalBreakingChanges(); got != count {
+					b.Fatal(got)
+				}
+			}
+		})
 	}
 }

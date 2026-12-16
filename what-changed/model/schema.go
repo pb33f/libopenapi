@@ -1553,6 +1553,14 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 	if changes != nil && len(*changes) > 0 {
 		for _, change := range *changes {
 			if change.Property == v3.TypeLabel && change.Context != nil {
+				// A YAML sequence has no scalar text. Preserve its members for
+				// consumers that distinguish edits to different unions.
+				if lSchema != nil && utils.IsNodeArray(lSchema.Type.ValueNode) {
+					change.OriginalEncoded = schemavalue.Encode(lSchema.Type.ValueNode)
+				}
+				if rSchema != nil && utils.IsNodeArray(rSchema.Type.ValueNode) {
+					change.NewEncoded = schemavalue.Encode(rSchema.Type.ValueNode)
+				}
 				if lProxy != nil && lProxy.GetKeyNode() != nil {
 					line := lProxy.GetKeyNode().Line
 					col := lProxy.GetKeyNode().Column
