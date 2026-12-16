@@ -449,9 +449,12 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 					return nil
 				}
 
-				if r.GetIndex() != nil && r.GetIndex().GetSpecAbsolutePath() == "" ||
-					r.GetIndex().GetSpecAbsolutePath() == "root.yaml" {
-					// local reference doesn't need following
+				if idx := r.GetIndex(); idx != nil && (idx.GetSpecAbsolutePath() == "" || idx.GetSpecAbsolutePath() == "root.yaml") {
+					return nil
+				}
+				// A named root file also compares its own components. Following
+				// the same declaration here would repeat the edit and all its uses.
+				if c.indexes != nil && c.indexes.left.ownsSchema(l) && c.indexes.right.ownsSchema(r) {
 					return nil
 				}
 
