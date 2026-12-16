@@ -4,9 +4,10 @@
 package model
 
 import (
+	"testing"
+
 	"github.com/pb33f/libopenapi/datamodel/low/base"
 	"github.com/pb33f/testify/require"
-	"testing"
 )
 
 func TestSchemaLiteralEdits(t *testing.T) {

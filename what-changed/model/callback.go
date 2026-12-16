@@ -63,6 +63,10 @@ func (c *CallbackChanges) TotalBreakingChanges() int {
 // CompareCallback will compare two Callback objects and return a pointer to CallbackChanges with all the things
 // that have changed between them. Handles nil inputs for added/removed callback scenarios.
 func CompareCallback(l, r *v3.Callback) *CallbackChanges {
+	return documentComparison{}.compareCallback(l, r)
+}
+
+func (d documentComparison) compareCallback(l, r *v3.Callback) *CallbackChanges {
 	cc := new(CallbackChanges)
 	var changes []*Change
 
@@ -136,7 +140,7 @@ func CompareCallback(l, r *v3.Callback) *CallbackChanges {
 			continue
 		}
 		// run comparison.
-		expChanges[k] = ComparePathItems(lValues[k].Value, rValues[k].Value)
+		expChanges[k] = d.comparePathItems(lValues[k].Value, rValues[k].Value)
 	}
 
 	// check right path item hashes

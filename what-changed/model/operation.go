@@ -436,7 +436,7 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 		// callbacks - use CheckMapForChangesWithNilSupport to properly populate CallbackChanges
 		// for added/removed callbacks, enabling proper tree hierarchy rendering
 		oc.CallbackChanges = CheckMapForChangesWithNilSupport(lOperation.Callbacks.Value, rOperation.Callbacks.Value,
-			&changes, v3.CallbacksLabel, CompareCallback)
+			&changes, v3.CallbacksLabel, d.compareCallback)
 
 		// servers
 		oc.ServerChanges = checkServers(lOperation.Servers, rOperation.Servers, CompOperation, PropServers)

@@ -295,7 +295,7 @@ func CompareDocuments(l, r any) *DocumentChanges {
 
 		// compare webhooks
 		dc.WebhookChanges = CheckMapForChanges(lDoc.Webhooks.Value, rDoc.Webhooks.Value, &changes,
-			v3.WebhooksLabel, ComparePathItemsV3)
+			v3.WebhooksLabel, func(l, r *v3.PathItem) *PathItemChanges { return d.comparePathItems(l, r) })
 
 		// extensions
 		dc.ExtensionChanges = CompareExtensions(lDoc.Extensions, rDoc.Extensions)
