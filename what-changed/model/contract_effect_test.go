@@ -5,6 +5,8 @@ package model
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -309,4 +311,71 @@ func BenchmarkEnumIntersection(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestExternalComponentUses(t *testing.T) {
+	load := func(values string) *v3.Document {
+		dir := t.TempDir()
+		source := usageSpec(usageShared, "    Widget: {$ref: './widget.yaml'}")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "widget.yaml"), []byte("type: object\nproperties:\n  status: {type: string, enum: ["+values+"]}\n"), 0600))
+		cfg := datamodel.NewDocumentConfiguration()
+		cfg.AllowFileReferences = true
+		cfg.BasePath = dir
+		cfg.SpecFilePath = filepath.Join(dir, "api.yaml")
+		cfg.UseSchemaQuickHash = true
+		info, err := datamodel.ExtractSpecInfo([]byte(source))
+		require.NoError(t, err)
+		doc, err := v3.CreateDocumentFromConfig(info, cfg)
+		require.NoError(t, err)
+		return doc
+	}
+	c := CompareDocuments(load("ready"), load("ready, paused"))
+	require.NotNil(t, c)
+	require.Positive(t, c.TotalChanges())
+	for _, ch := range c.GetAllChanges() {
+		require.Equal(t, "enum", ch.Property)
+		require.True(t, ch.Breaking)
+		require.Len(t, ch.GetUses(), 2)
+		for _, u := range ch.GetUses() {
+			require.Equal(t, u.Flow == "output", u.Breaking)
+			require.Equal(t, []string{"#/components/schemas/Widget", "./widget.yaml"}, u.References)
+		}
+	}
+}
+
+func TestSharedPropertyLocationsKeepIndependentConstraints(t *testing.T) {
+	const schema = `    Widget:
+      type: object
+      properties:
+        primary: {type: string, maxLength: 3, enum: [old]}
+        secondary: {type: string, maxLength: 6, enum: [old]}`
+	before := usageSpec(usageShared, schema)
+	after := strings.ReplaceAll(before, "[old]", "[old, longer, longerStill]")
+	changes := compareUsageDocuments(t, before, after)
+	require.Equal(t, 4, changes.TotalChanges())
+	require.Equal(t, 1, changes.TotalBreakingChanges())
+	for _, ch := range changes.GetAllChanges() {
+		uses := ch.GetUses()
+		require.Len(t, uses, 2)
+		for _, u := range uses {
+			require.Equal(t, []string{"#/components/schemas/Widget"}, u.References)
+			require.Equal(t, ch.Breaking && u.Flow == "output", u.Breaking)
+			require.Equal(t, *u.Context.OriginalLine, *u.Context.NewLine)
+			if ch.New == "longerStill" {
+				require.Equal(t, equivalent, u.Effect)
+			}
+		}
+	}
+}
+
+func TestAliasedReferencesKeepBothLocations(t *testing.T) {
+	op := strings.Replace(usageShared, "schema: {$ref:", "schema: &body {$ref:", 1)
+	op = strings.Replace(op, "schema: {$ref: '#/components/schemas/Widget'}", "schema: *body", 1)
+	before := usageSpec(op, "    Widget: {type: string, enum: [east]}")
+	changes := compareUsageDocuments(t, before, strings.Replace(before, "[east]", "[east, west]", 1))
+	require.Equal(t, 1, changes.TotalBreakingChanges())
+	uses := changes.GetAllChanges()[0].GetUses()
+	require.Len(t, uses, 2)
+	require.Contains(t, uses[0].At, "/requestBody/")
+	require.Contains(t, uses[1].At, "/responses/200/")
 }

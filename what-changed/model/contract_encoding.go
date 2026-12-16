@@ -124,7 +124,7 @@ func (s useSite) partSchema(n *yaml.Node) *yaml.Node {
 		if len(n.Content) != 2 {
 			return nil
 		}
-		n = s.graph.targets[ref.Value]
+		n = s.graph.targets[ref]
 	}
 	return nil
 }
