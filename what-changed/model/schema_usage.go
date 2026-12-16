@@ -22,13 +22,15 @@ import (
 // Each document comparison shares one lazy usage map per side across its workers.
 // Standalone comparisons have no document context.
 type documentComparison struct {
-	left, right func() schemaUsage
+	left, right func() *contractIndex
+	rules       *BreakingRulesConfig
 }
 
 func newDocumentComparison(left, right *index.SpecIndex) documentComparison {
 	return documentComparison{
-		left:  sync.OnceValue(func() schemaUsage { return buildSchemaUsage(left) }),
-		right: sync.OnceValue(func() schemaUsage { return buildSchemaUsage(right) }),
+		rules: GetActiveBreakingRulesConfig(),
+		left:  sync.OnceValue(func() *contractIndex { return indexContract(left) }),
+		right: sync.OnceValue(func() *contractIndex { return indexContract(right) }),
 	}
 }
 
@@ -104,6 +106,8 @@ const (
 )
 
 type usageWalker struct {
+	graph   *contractIndex
+	edge    useEdge
 	index   *index.SpecIndex
 	visited [schemaObject + 1]schemaUsage
 	// droppedVisited holds the visits made inside keywords the model drops next to a $ref, which are not the same visits
@@ -132,6 +136,10 @@ type usageWalker struct {
 }
 
 func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
+	return walkSchemaUsage(idx, nil)
+}
+
+func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
 	if idx == nil || idx.GetRootNode() == nil || len(idx.GetAllSchemaIds()) != 0 {
 		return nil
 	}
@@ -148,10 +156,16 @@ func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
 			siblings:     known && version >= 3.1 && idx.GetConfig() != nil && idx.GetConfig().TransformSiblingRefs,
 			sharedUnions: sharedUnions,
 		}
+		if graph != nil && !sharedUnions {
+			w.graph = graph
+			graph.targets = w.targets
+			graph.nullable = w.nullable
+		}
 		for i := range w.visited {
 			w.visited[i] = make(schemaUsage)
 		}
 		for key, value := range usageFields(root) {
+			w.edge = useEdge{key: key}
 			switch key {
 			case v3.JSONSchemaDialectLabel:
 				if !knownUsageDialect(value) {
@@ -159,9 +173,9 @@ func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
 					return w
 				}
 			case v3.PathsLabel:
-				w.openAPIEntries(value, pathItemObject, 0)
+				w.openAPIEntries(value, pathItemObject, requestSchema)
 			case v3.WebhooksLabel:
-				w.each(value, pathItemObject, sharedSchema)
+				w.each(value, pathItemObject, responseSchema)
 			}
 		}
 		return w
@@ -229,6 +243,7 @@ func mappingFields(node *yaml.Node, resolveKeys bool) iter.Seq2[string, *yaml.No
 func (w *usageWalker) openAPIEntries(node *yaml.Node, object usageObject, dir schemaDirection) {
 	for key, value := range usageFields(node) {
 		if !strings.HasPrefix(key, "x-") {
+			w.edge.name = key
 			w.walk(value, object, dir)
 		}
 	}
@@ -238,12 +253,16 @@ func (w *usageWalker) openAPIEntries(node *yaml.Node, object usageObject, dir sc
 func (w *usageWalker) each(node *yaml.Node, object usageObject, dir schemaDirection) {
 	node = utils.NodeAlias(node)
 	if node.Kind == yaml.SequenceNode {
-		for _, item := range node.Content {
+		for i, item := range node.Content {
+			if w.graph != nil {
+				w.edge.name = strconv.Itoa(i)
+			}
 			w.walk(item, object, dir)
 		}
 		return
 	}
-	for _, value := range usageFields(node) {
+	for name, value := range usageFields(node) {
+		w.edge.name = name
 		w.walk(value, object, dir)
 	}
 }
@@ -258,6 +277,13 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	node = utils.NodeAlias(node)
 	if w.unknown || node == nil || node.Kind != yaml.MappingNode {
 		return
+	}
+	if w.graph != nil {
+		// Record the incoming edge even on a cache hit. Descendants of a shared
+		// declaration need only one expansion for all the paths that reach it.
+		w.graph.link(node, w.edge)
+		prior := w.edge
+		defer func() { w.edge = prior }()
 	}
 	if object == schemaObject && w.dropped > 0 {
 		w.throughDropped = true
@@ -317,6 +343,9 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 		(*refs)[node] |= dir
 	}
 	for key, value := range usageFields(node) {
+		if w.graph != nil {
+			w.edge = useEdge{parent: node, key: key, object: object}
+		}
 		if key == v3.RefLabel {
 			ref := utils.NodeAlias(value).Value
 			// The model does not resolve a $ref whose value is an alias, so the walk reaches what the model does not.
@@ -338,7 +367,7 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 			w.operationField(key, value, dir)
 		case callbackObject:
 			if !strings.HasPrefix(key, "x-") {
-				w.walk(value, pathItemObject, sharedSchema)
+				w.walk(value, pathItemObject, dir)
 			}
 		case payloadObject:
 			switch key {
@@ -365,13 +394,14 @@ func (w *usageWalker) operationField(key string, value *yaml.Node, inherited sch
 	case key == v3.AdditionalOperationsLabel:
 		w.each(value, operationObject, inherited)
 	case key == v3.ParametersLabel:
-		w.each(value, payloadObject, inherited|requestSchema)
+		w.each(value, payloadObject, inherited)
 	case key == v3.RequestBodyLabel:
-		w.walk(value, payloadObject, inherited|requestSchema)
+		w.walk(value, payloadObject, inherited)
 	case key == v3.ResponsesLabel:
-		w.openAPIEntries(value, payloadObject, inherited|responseSchema)
+		w.openAPIEntries(value, payloadObject, inherited^sharedSchema)
 	case key == v3.CallbacksLabel:
-		w.each(value, callbackObject, sharedSchema)
+		// The recipient initiates the callback, reversing the request and response roles.
+		w.each(value, callbackObject, inherited^sharedSchema)
 	}
 }
 

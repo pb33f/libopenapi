@@ -630,6 +630,7 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 			}, &changes)
 		}
 
+		c.classifySchema(lSchema, rSchema, changes)
 	}
 	// done
 	if changes != nil {

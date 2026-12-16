@@ -181,7 +181,7 @@ func (d documentComparison) compareComponents(l, r any) *ComponentsChanges {
 		if !lComponents.Callbacks.IsEmpty() || !rComponents.Callbacks.IsEmpty() {
 			comparisons++
 			go runComparison(lComponents.Callbacks.Value, rComponents.Callbacks.Value,
-				&changes, v3.CallbacksLabel, CompareCallback, doneChan)
+				&changes, v3.CallbacksLabel, d.compareCallback, doneChan)
 		}
 
 		if !lComponents.MediaTypes.IsEmpty() || !rComponents.MediaTypes.IsEmpty() {

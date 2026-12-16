@@ -180,7 +180,6 @@ func TestRequiredNeedsExclusiveUseInBothDocuments(t *testing.T) {
 		{"new shared", usageResponseOnly, usageShared},
 		{"old unused", usageUnused, usageResponseOnly},
 		{"new unused", usageResponseOnly, usageUnused},
-		{"callback", usageCallback, usageCallback},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requireEntryBreaking(t, usageSpec(tc.left, usageWidget("name")), usageSpec(tc.right, usageWidget("name, id")), true)
@@ -212,9 +211,16 @@ func TestRequiredConservativeSchemaContexts(t *testing.T) {
 	}
 }
 
-func TestRequiredDocumentFallbacks(t *testing.T) {
+func TestRequiredProviderInitiatedRequests(t *testing.T) {
 	const webhook = "\nwebhooks:\n  incoming:\n    post:\n" + usageRequestOnly
-	requireEntryBreaking(t, usageSpec(usageResponseOnly, usageWidget("name"))+webhook, usageSpec(usageResponseOnly, usageWidget("name, id"))+webhook, true)
+	for _, spec := range []string{usageSpec(usageResponseOnly, usageWidget("name")) + webhook, usageSpec(usageCallback, usageWidget("name"))} {
+		next := strings.Replace(spec, "required: [name]", "required: [name, id]", 1)
+		requireEntryBreaking(t, spec, next, false)
+		requireEntryBreaking(t, next, spec, true)
+	}
+}
+
+func TestRequiredDocumentFallbacks(t *testing.T) {
 	l := buildSchemaProxyFromYAML(t, "type: object\nrequired: [name]")
 	r := buildSchemaProxyFromYAML(t, "type: object\nrequired: [name, id]")
 	assert.Equal(t, 1, CompareSchemas(l, r).TotalBreakingChanges())

@@ -74,6 +74,10 @@ func (c *ChangeContext) HasChanged() bool {
 
 // Change represents a change between two different elements inside an OpenAPI specification.
 type Change struct {
+	// Uses describes the contract effect at each known provider input or output.
+	// Explicit rule overrides affect Breaking on the change, independent of this evidence.
+	Uses []ChangeUse `json:"uses,omitempty" yaml:"uses,omitempty"`
+
 	// SchemaResource identifies the defining resource for a standalone JSON Schema edit.
 	SchemaResource string `json:"schemaResource,omitempty" yaml:"schemaResource,omitempty"`
 	// Context represents the lines and column numbers of the original and new values
@@ -142,6 +146,9 @@ func (c *Change) MarshalJSON() ([]byte, error) {
 		"breaking":   c.Breaking,
 	}
 
+	if len(c.Uses) > 0 {
+		data["uses"] = c.Uses
+	}
 	if c.Original != "" {
 		data["original"] = c.Original
 	}
