@@ -6,7 +6,6 @@ package jsonschema
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
+	"github.com/pb33f/libopenapi/internal/schemavalue"
 	"github.com/pb33f/libopenapi/utils"
 	wc "github.com/pb33f/libopenapi/what-changed/model"
 )
@@ -202,7 +202,7 @@ func (c *comparison) schema(l, r *Resource, left, right *yaml.Node, path, keywor
 				property = "dependentRequired"
 				editPath = PropertyPath(PropertyPath(path, property), ch.Property)
 				a, b = member(member(left, property), ch.Property), member(member(right, property), ch.Property)
-				ch.OriginalEncoded, ch.NewEncoded = encodedLiteral(a), encodedLiteral(b)
+				ch.OriginalEncoded, ch.NewEncoded = schemavalue.Encode(a), schemavalue.Encode(b)
 				if a != nil && b != nil && equivalentConstraint(property, a, b) {
 					continue
 				}
@@ -230,7 +230,7 @@ func (c *comparison) schema(l, r *Resource, left, right *yaml.Node, path, keywor
 		start := len(c.changes)
 		breaking := keyword == "$ref" || a != nil
 		if exactNumber(keyword) && a != nil && b != nil {
-			if order, ok := numericOrder(a.Value, b.Value); ok && order == 0 {
+			if order, ok := schemavalue.NumericOrder(a.Value, b.Value); ok && order == 0 {
 				continue
 			}
 		}
@@ -362,39 +362,6 @@ func sameNode(a, b *yaml.Node) bool {
 
 var literalKeywords = [...]string{"type", "enum", "const", "examples", "default", "$vocabulary"}
 
-// encodedLiteral retains typed values in report records and their hashes.
-func encodedLiteral(n *yaml.Node) string {
-	if n == nil {
-		return ""
-	}
-	switch n.Kind {
-	case yaml.MappingNode:
-		fields := make([]string, 0, len(n.Content)/2)
-		for i := 0; i < len(n.Content); i += 2 {
-			key, _ := json.Marshal(n.Content[i].Value)
-			fields = append(fields, string(key)+":"+encodedLiteral(n.Content[i+1]))
-		}
-		slices.Sort(fields)
-		return "{" + strings.Join(fields, ",") + "}"
-	case yaml.SequenceNode:
-		values := make([]string, 0, len(n.Content))
-		for _, child := range n.Content {
-			values = append(values, encodedLiteral(child))
-		}
-		return "[" + strings.Join(values, ",") + "]"
-	}
-	switch n.ShortTag() {
-	case "!!int", "!!float":
-		return n.Value
-	case "!!null":
-		return "null"
-	case "!!bool":
-		return strings.ToLower(n.Value)
-	}
-	quoted, _ := json.Marshal(n.Value)
-	return string(quoted)
-}
-
 func (c *comparison) recordValue(l, r *Resource, path, keyword string, a, b *yaml.Node, breaking bool) {
 	kind := wc.Modified
 	if a == nil {
@@ -404,7 +371,7 @@ func (c *comparison) recordValue(l, r *Resource, path, keyword string, a, b *yam
 	}
 	wc.CreateChange(&c.changes, kind, keyword, a, b, breaking, nil, nil)
 	ch := c.changes[len(c.changes)-1]
-	ch.OriginalEncoded, ch.NewEncoded = encodedLiteral(a), encodedLiteral(b)
+	ch.OriginalEncoded, ch.NewEncoded = schemavalue.Encode(a), schemavalue.Encode(b)
 	c.finish(ch, l, r, PropertyPath(path, keyword), keyword, 1, breaking)
 }
 
@@ -423,7 +390,7 @@ func (c *comparison) compareEnum(l, r *Resource, path string, a, b *yaml.Node, p
 		}
 		return
 	}
-	ids := literalIDs(values)
+	ids := schemavalue.IDs(values)
 	old, current := make(map[int]bool, boundary), make(map[int]bool, len(values)-boundary)
 	for i, id := range ids {
 		if i < boundary {
@@ -449,29 +416,8 @@ func sameLiteral(a, b *yaml.Node) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	ids := literalIDs([]*yaml.Node{a, b})
+	ids := schemavalue.IDs([]*yaml.Node{a, b})
 	return ids[0] == ids[1]
-}
-
-func literalIDs(nodes []*yaml.Node) []int {
-	ids := utils.JSONValueIDs(nodes)
-	var fallback map[string]int
-	for i, id := range ids {
-		if id != 0 {
-			continue
-		}
-		// The shared interner bounds arbitrary-precision arithmetic. Keep distinct
-		// out-of-range literals distinguishable without expanding their exponents.
-		if fallback == nil {
-			fallback = make(map[string]int)
-		}
-		wire := encodedLiteral(nodes[i])
-		if fallback[wire] == 0 {
-			fallback[wire] = -len(fallback) - 1
-		}
-		ids[i] = fallback[wire]
-	}
-	return ids
 }
 
 func typeAllows(n *yaml.Node, typ string) bool {
@@ -529,7 +475,7 @@ func validationChange(keyword string, a, b *yaml.Node, polarity int) (breaking, 
 			break
 		}
 		// An unknown order is breaking under any polarity.
-		order, ok := numericOrder(a.Value, b.Value)
+		order, ok := schemavalue.NumericOrder(a.Value, b.Value)
 		if strings.HasPrefix(keyword, "max") || keyword == "exclusiveMaximum" {
 			order = -order
 		}
@@ -538,17 +484,6 @@ func validationChange(keyword string, a, b *yaml.Node, polarity int) (breaking, 
 		return false, false
 	}
 	return polarity == 0 || breaking, true
-}
-
-// numericOrder compares two authored numbers exactly and returns the sign of
-// b-a. It reports false for a literal beyond the exact-arithmetic limits.
-func numericOrder(a, b string) (int, bool) {
-	x, ok1 := utils.ParseBoundedRat(a)
-	y, ok2 := utils.ParseBoundedRat(b)
-	if !ok1 || !ok2 {
-		return 0, false
-	}
-	return y.Cmp(x), true
 }
 
 func (c *comparison) childMembership(keyword string, whole, added bool, polarity int) bool {

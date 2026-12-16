@@ -486,3 +486,12 @@ func TestSchemaDynamicValue_HashSeparatesSides(t *testing.T) {
 	assert.NotEqual(t, a.Hash(), b.Hash())
 	assert.Equal(t, a.Hash(), (&SchemaDynamicValue[string, string]{N: 0, A: "same"}).Hash())
 }
+
+func TestSchemaHashExactBounds(t *testing.T) {
+	for _, key := range []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"} {
+		t.Run(key, func(t *testing.T) {
+			assertSchemaHashesDiffer(t, key+": 18014398509481984", key+": 18014398509481985")
+			assertSchemaHashesMatch(t, key+": 100", key+": 1.0e+2")
+		})
+	}
+}

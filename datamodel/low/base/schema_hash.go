@@ -14,6 +14,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/index"
 	"github.com/pb33f/libopenapi/orderedmap"
+	"github.com/pb33f/libopenapi/utils"
 )
 
 // Hash will generate a stable hash of the SchemaDynamicValue
@@ -99,13 +100,13 @@ func (s *Schema) hashProperties(h *maphash.Hash) {
 		low.HashString(h, "title", s.Title.Value)
 	}
 	if !s.MultipleOf.IsEmpty() {
-		hashSchemaFloat(h, "multipleOf", s.MultipleOf.Value)
+		hashSchemaNumber(h, "multipleOf", s.MultipleOf.Value, s.MultipleOf.ValueNode)
 	}
 	if !s.Maximum.IsEmpty() {
-		hashSchemaFloat(h, "maximum", s.Maximum.Value)
+		hashSchemaNumber(h, "maximum", s.Maximum.Value, s.Maximum.ValueNode)
 	}
 	if !s.Minimum.IsEmpty() {
-		hashSchemaFloat(h, "minimum", s.Minimum.Value)
+		hashSchemaNumber(h, "minimum", s.Minimum.Value, s.Minimum.ValueNode)
 	}
 	if !s.MaxLength.IsEmpty() {
 		hashSchemaInt(h, "maxLength", s.MaxLength.Value)
@@ -168,13 +169,13 @@ func (s *Schema) hashProperties(h *maphash.Hash) {
 		hashSchemaBool(h, "exclusiveMaximum", s.ExclusiveMaximum.Value.A)
 	}
 	if !s.ExclusiveMaximum.IsEmpty() && s.ExclusiveMaximum.Value.IsB() {
-		hashSchemaFloat(h, "exclusiveMaximum", s.ExclusiveMaximum.Value.B)
+		hashSchemaNumber(h, "exclusiveMaximum", s.ExclusiveMaximum.Value.B, s.ExclusiveMaximum.ValueNode)
 	}
 	if !s.ExclusiveMinimum.IsEmpty() && s.ExclusiveMinimum.Value.IsA() {
 		hashSchemaBool(h, "exclusiveMinimum", s.ExclusiveMinimum.Value.A)
 	}
 	if !s.ExclusiveMinimum.IsEmpty() && s.ExclusiveMinimum.Value.IsB() {
-		hashSchemaFloat(h, "exclusiveMinimum", s.ExclusiveMinimum.Value.B)
+		hashSchemaNumber(h, "exclusiveMinimum", s.ExclusiveMinimum.Value.B, s.ExclusiveMinimum.ValueNode)
 	}
 	// a single type is written as a one entry list, as it means the same as a type array holding only that type.
 	if !s.Type.IsEmpty() && s.Type.Value.IsA() {
@@ -340,6 +341,22 @@ func hashSchemaBool(h *maphash.Hash, label string, value bool) {
 func hashSchemaInt(h *maphash.Hash, label string, value int64) {
 	var buf [20]byte
 	hashSchemaText(h, label, strconv.AppendInt(buf[:0], value, 10))
+}
+
+// Keep the original precision of parsed bounds. Programmatically constructed
+// and edited values may have no matching source token.
+func hashSchemaNumber(h *maphash.Hash, label string, value float64, node *yaml.Node) {
+	if node != nil {
+		token := utils.NodeAlias(node).Value
+		if parsed, err := strconv.ParseFloat(token, 64); err == nil && parsed == value {
+			if n, ok := utils.ParseBoundedRat(token); ok {
+				token = n.RatString()
+			}
+			low.HashString(h, label, token)
+			return
+		}
+	}
+	hashSchemaFloat(h, label, value)
 }
 
 func hashSchemaFloat(h *maphash.Hash, label string, value float64) {
