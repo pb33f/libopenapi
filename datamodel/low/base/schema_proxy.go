@@ -326,6 +326,42 @@ func (sp *SchemaProxy) Hash() uint64 {
 	return hash
 }
 
+// Comparison scans visit many inline schemas that never need a public model.
+// Only child proxies built inside a temporary schema inherit this context.
+type comparisonHashContext struct{ context.Context }
+
+var hashSchemas = sync.Pool{New: func() any { return new(Schema) }}
+
+// HashForComparison returns the same hash as Hash, without materializing the
+// entire inline schema tree for a one-time equality check. Use Hash for
+// repeated access or when the resolved schema will be needed afterwards.
+func (sp *SchemaProxy) HashForComparison() uint64 {
+	if sp.rendered.Load() == nil && !sp.IsReference() && sp.ctx != nil {
+		if cfg := sp.getSpecConfig(); cfg != nil && cfg.UseSchemaQuickHash {
+			return sp.Hash()
+		}
+		if cfg := sp.rolodexConfig(); cfg != nil && cfg.MergeReferencedProperties {
+			return sp.Hash()
+		}
+		if h, ok := sp.hashInline(comparisonHashContext{sp.ctx}); ok {
+			return h
+		}
+	}
+	return sp.Hash()
+}
+
+func (sp *SchemaProxy) hashInline(ctx comparisonHashContext) (uint64, bool) {
+	s := hashSchemas.Get().(*Schema)
+	err := s.build(ctx, sp.vn, sp.idx, false)
+	var h uint64
+	if err == nil {
+		h = s.Hash()
+	}
+	*s = Schema{}
+	hashSchemas.Put(s)
+	return h, err == nil
+}
+
 // computeHash contains the actual hash computation logic, called outside the hash lock.
 func (sp *SchemaProxy) computeHash() uint64 {
 	// for unresolved references, hash the ref string without resolving the target schema
@@ -342,6 +378,11 @@ func (sp *SchemaProxy) computeHash() uint64 {
 	}
 
 	if !sp.IsReference() {
+		if ctx, transient := sp.ctx.(comparisonHashContext); transient {
+			if h, ok := sp.hashInline(ctx); ok {
+				return h
+			}
+		}
 		sch = sp.Schema()
 		if sch != nil {
 			useQuickHash := sp.getSpecConfig() != nil && sp.getSpecConfig().UseSchemaQuickHash

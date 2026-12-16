@@ -46,8 +46,12 @@ func buildHashTestSchemas(t *testing.T, snippets ...string) []*Schema {
 		// Widget is the first key and value, so snippet i starts at index 2+2i.
 		proxy := new(SchemaProxy)
 		require.NoError(t, proxy.Build(context.Background(), schemas.Content[2+2*i], schemas.Content[3+2*i], idx))
+		hash := proxy.HashForComparison()
 		built[i] = proxy.Schema()
 		require.NotNil(t, built[i], "snippet %d did not build: %v", i, proxy.GetBuildError())
+		if !proxy.IsReference() {
+			require.Equal(t, built[i].Hash(), hash, "lazy hash differs for %s", snippets[i])
+		}
 	}
 	return built
 }

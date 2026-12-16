@@ -40,6 +40,10 @@ import (
 //   - UnevaluatedProperties
 //   - Anchor
 func (s *Schema) Build(ctx context.Context, root *yaml.Node, idx *index.SpecIndex) error {
+	return s.build(ctx, root, idx, true)
+}
+
+func (s *Schema) build(ctx context.Context, root *yaml.Node, idx *index.SpecIndex, trackNodes bool) error {
 	if root == nil {
 		return fmt.Errorf("cannot build schema from a nil node")
 	}
@@ -47,12 +51,14 @@ func (s *Schema) Build(ctx context.Context, root *yaml.Node, idx *index.SpecInde
 
 	s.reference = low.Reference{}
 	s.Reference = &s.reference
-	s.nodeStore = low.NodeLines{}
-	s.Nodes = &s.nodeStore
-	if root != nil && len(root.Content) > 0 {
-		s.NodeMap.ExtractNodes(root, false)
-	} else if root != nil {
-		s.AddNode(root.Line, root)
+	if trackNodes {
+		s.nodeStore = low.NodeLines{}
+		s.Nodes = &s.nodeStore
+		if root != nil && len(root.Content) > 0 {
+			s.NodeMap.ExtractNodes(root, false)
+		} else if root != nil {
+			s.AddNode(root.Line, root)
+		}
 	}
 	s.Index = idx
 	s.RootNode = root
@@ -112,7 +118,12 @@ func (s *Schema) Build(ctx context.Context, root *yaml.Node, idx *index.SpecInde
 	// BooleanSchema describes the root shape, never an object keyword.
 	s.BooleanSchema = low.NodeReference[bool]{}
 
-	s.extractExtensions(root)
+	// A temporary hash needs no empty extension map. For schemas made up
+	// only of simple fields, BuildModel and the type decoder below suffice.
+	simple := !trackNodes && onlySimpleFields(root)
+	if !simple {
+		s.extractExtensions(root)
+	}
 
 	if s.Required.Value != nil {
 		for _, r := range s.Required.Value {
@@ -153,6 +164,9 @@ func (s *Schema) Build(ctx context.Context, root *yaml.Node, idx *index.SpecInde
 		}
 	}
 
+	if simple {
+		return nil
+	}
 	_, exMinLabel, exMinValue := utils.FindKeyNodeFullTop(ExclusiveMinimumLabel, root.Content)
 	_, exMaxLabel, exMaxValue := utils.FindKeyNodeFullTop(ExclusiveMaximumLabel, root.Content)
 	if exMinValue != nil || exMaxValue != nil {
@@ -584,4 +598,18 @@ func (s *Schema) Build(ctx context.Context, root *yaml.Node, idx *index.SpecInde
 		}
 	}
 	return nil
+}
+
+func onlySimpleFields(root *yaml.Node) bool {
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		switch utils.NodeAlias(root.Content[i]).Value {
+		case "type", "title", "description", "format", "pattern", "minimum", "maximum",
+			"multipleOf", "minLength", "maxLength", "minItems", "maxItems", "minProperties",
+			"maxProperties", "required", "enum", "readOnly", "writeOnly", "nullable", "deprecated",
+			"default", "const", "uniqueItems":
+		default:
+			return false
+		}
+	}
+	return true
 }
