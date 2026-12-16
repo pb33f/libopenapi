@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pb33f/go-yaml"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
@@ -32,37 +33,54 @@ type ChangeUse struct {
 // Each edge is a field and optional map key or array index. Backlinks let a
 // comparison materialize only the paths leading to an actual edit.
 type useEdge struct {
-	parent    *yaml.Node
+	parent    *useVertex
 	object    usageObject
 	ambiguous bool
 	key, name string
 }
 
+// Incoming edges point directly at their parent. The dense id lets each
+// worker track cycles without a node lookup at every step.
+type useVertex struct {
+	node        *yaml.Node
+	edges       []useEdge
+	first       [1]useEdge
+	id          int
+	unsafeScope bool
+	origin      atomic.Pointer[useOrigin]
+}
+
 type contractIndex struct {
 	schemaUsage
-	parents       map[*yaml.Node][]useEdge
+	vertices      map[*yaml.Node]*useVertex
 	targets       map[*yaml.Node]*yaml.Node
 	nullable      bool
 	unsupported   bool
-	unsafeScope   map[*yaml.Node]bool
 	aliases       bool
-	origins       sync.Map  // outermost schema reference -> *useOrigin
-	visits        sync.Pool // reusable per-walk reference sets
-	propertySites sync.Map  // referenced schema -> func() []useSite
+	scratchMu     sync.Mutex
+	scratch       []*traceScratch
+	original      bool
+	propertySites sync.Map // referenced schema -> func() []useSite
 }
 
 func indexContract(idx *index.SpecIndex) *contractIndex {
-	g := &contractIndex{parents: make(map[*yaml.Node][]useEdge)}
+	g := &contractIndex{vertices: make(map[*yaml.Node]*useVertex)}
 	g.schemaUsage = walkSchemaUsage(idx, g)
 	return g
 }
 
-func (g *contractIndex) link(node *yaml.Node, edge useEdge) {
-	parents := g.parents[node]
-	// A target may be expanded once in each direction.
-	if len(parents) == 0 || parents[len(parents)-1] != edge {
-		g.parents[node] = append(parents, edge)
+func (g *contractIndex) link(node *yaml.Node, edge useEdge) *useVertex {
+	v := g.vertices[node]
+	if v == nil {
+		v = &useVertex{node: node, id: len(g.vertices)}
+		v.edges = v.first[:0]
+		g.vertices[node] = v
 	}
+	// A target may be expanded once in each direction.
+	if len(v.edges) == 0 || v.edges[len(v.edges)-1] != edge {
+		v.edges = append(v.edges, edge)
+	}
+	return v
 }
 
 // A reference occurrence has a single location unless it is aliased.
@@ -90,11 +108,11 @@ type contractRoute struct {
 	nested, negated, uncertain bool
 }
 
-func (r contractRoute) ascend(g *contractIndex, e useEdge) contractRoute {
+func (r contractRoute) ascend(e useEdge) contractRoute {
 	if e.object != schemaObject {
 		return r
 	}
-	r.uncertain = r.uncertain || g.unsafeScope[e.parent]
+	r.uncertain = r.uncertain || e.parent.unsafeScope
 	switch e.key {
 	case v3.NotLabel:
 		r.negated = !r.negated
@@ -104,8 +122,8 @@ func (r contractRoute) ascend(g *contractIndex, e useEdge) contractRoute {
 	case v3.IfLabel, v3.ContainsLabel:
 		r.uncertain = true
 	case v3.AllOfLabel, v3.RefLabel:
-		if !r.nested && (e.key != v3.RefLabel || len(e.parent.Content) > 2) {
-			r.scope = e.parent
+		if !r.nested && (e.key != v3.RefLabel || len(e.parent.node.Content) > 2) {
+			r.scope = e.parent.node
 		}
 	default:
 		r.nested = true
@@ -120,13 +138,16 @@ func (g *contractIndex) sites(node *yaml.Node) []useSite {
 	if g.unsupported {
 		return nil
 	}
-	node = utils.NodeAlias(node)
-	if edges := g.parents[node]; len(edges) == 1 && edges[0].object == schemaObject && edges[0].key == v3.PropertiesLabel && !g.unsafeScope[node] {
+	v := g.vertices[utils.NodeAlias(node)]
+	if v == nil {
+		return nil
+	}
+	if edges := v.edges; len(edges) == 1 && edges[0].object == schemaObject && edges[0].key == v3.PropertiesLabel && !v.unsafeScope {
 		owner := edges[0].parent
 		if cached, ok := g.propertySites.Load(owner); ok {
 			return cached.(func() []useSite)()
 		}
-		refs := g.parents[owner]
+		refs := owner.edges
 		if len(refs) > 0 && !slices.ContainsFunc(refs, func(e useEdge) bool { return e.key != v3.RefLabel }) {
 			load, _ := g.propertySites.LoadOrStore(owner, sync.OnceValue(func() []useSite {
 				return g.trace(owner, true)
@@ -134,44 +155,122 @@ func (g *contractIndex) sites(node *yaml.Node) []useSite {
 			return load.(func() []useSite)()
 		}
 	}
-	return g.trace(node, false)
+	return g.trace(v, false)
+}
+
+// Each concurrent traversal owns its scratch space. The index and its
+// buffers live only for the duration of a single document comparison.
+type traceScratch struct {
+	marks   []traceMark
+	touched []int
+	reached map[visitKey]bool
+	path    []useEdge
+	refs    []string
+	chains  []string
+	sites   []useSite
+}
+
+// Buffers contain pointers into the document. Keep them on the index so
+// the garbage collector can release both immediately after comparison.
+func (g *contractIndex) takeScratch() *traceScratch {
+	g.scratchMu.Lock()
+	defer g.scratchMu.Unlock()
+	if n := len(g.scratch); n != 0 {
+		t := g.scratch[n-1]
+		g.scratch = g.scratch[:n-1]
+		return t
+	}
+	return &traceScratch{marks: make([]traceMark, len(g.vertices))}
+}
+
+// Give each reference chain a disjoint, capacity-limited slice. On large
+// walks, back many short chains with one allocation. Published slots are
+// never overwritten, including when the worker starts another traversal.
+func (t *traceScratch) chain(refs []string, count int) []string {
+	n := len(refs)
+	if len(t.chains) < n {
+		if count < 8 {
+			t.chains = make([]string, n)
+		} else {
+			t.chains = make([]string, max(256, n))
+		}
+	}
+	dst := t.chains[:n:n]
+	t.chains = t.chains[n:]
+	for i, ref := range refs {
+		dst[n-1-i] = ref
+	}
+	return dst
+}
+
+type traceMark struct {
+	active    bool
+	nested    bool
+	uncertain bool
+}
+
+// Below a property, the scope stays fixed. Remember the two common routes
+// by vertex and use the full key for other scopes and negated branches.
+func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute) bool {
+	if r.nested && !r.negated && r.scope == start {
+		m := &t.marks[parent.id]
+		hit := &m.nested
+		if r.uncertain {
+			hit = &m.uncertain
+		}
+		if *hit {
+			return true
+		}
+		if !m.nested && !m.uncertain {
+			t.touched = append(t.touched, parent.id)
+		}
+		*hit = true
+		return false
+	}
+	k := visitKey{parent, r}
+	if t.reached[k] {
+		return true
+	}
+	if t.reached == nil {
+		t.reached = make(map[visitKey]bool)
+	}
+	t.reached[k] = true
+	return false
 }
 
 type visitKey struct {
-	ref *yaml.Node
+	ref *useVertex
 	contractRoute
 }
 
 // Walk back to each operation. Once paths meet at a shared reference with
 // identical constraints, its ancestors need to be expanded only once.
-func (g *contractIndex) trace(node *yaml.Node, nested bool) []useSite {
-	var path []useEdge
-	var refs []string
-	var sites []useSite
-	active := make(map[*yaml.Node]bool)
-	reached, _ := g.visits.Get().(map[visitKey]bool)
-	if reached == nil {
-		reached = make(map[visitKey]bool)
-	}
-	var visit func(*yaml.Node, contractRoute)
-	visit = func(n *yaml.Node, r contractRoute) {
-		if active[n] {
+func (g *contractIndex) trace(root *useVertex, nested bool) []useSite {
+	node := root.node
+	t := g.takeScratch()
+	path, refs, sites := t.path[:0], t.refs[:0], t.sites[:0]
+	var visit func(*useVertex, contractRoute)
+	visit = func(n *useVertex, r contractRoute) {
+		if t.marks[n.id].active {
 			return
 		}
-		active[n] = true
-		for _, e := range g.parents[n] {
-			next := r.ascend(g, e)
+		t.marks[n.id].active = true
+		for _, e := range n.edges {
+			next := r.ascend(e)
 			if e.key == v3.RefLabel {
-				key := visitKey{e.parent, next}
-				if reached[key] {
+				if t.seen(e.parent, node, next) {
 					continue
 				}
-				reached[key] = true
 				refs = append(refs, e.name)
 			}
 			path = append(path, e)
 			if e.parent == nil {
-				sites = append(sites, g.site(node, path, refs, next))
+				site := g.site(node, path, len(refs) > 0, next)
+				// Only the new reference chain is part of a retained use.
+				if !g.original && len(refs) > 0 {
+					site.refs = t.chain(refs, len(sites))
+				}
+				sites = append(sites, site)
 			} else {
 				visit(e.parent, next)
 			}
@@ -180,13 +279,9 @@ func (g *contractIndex) trace(node *yaml.Node, nested bool) []useSite {
 				refs = refs[:len(refs)-1]
 			}
 		}
-		delete(active, n)
+		t.marks[n.id].active = false
 	}
-	visit(node, contractRoute{scope: node, nested: nested, uncertain: g.unsafeScope[node]})
-	if len(reached) > 0 {
-		clear(reached)
-		g.visits.Put(reached)
-	}
+	visit(root, contractRoute{scope: node, nested: nested, uncertain: root.unsafeScope})
 	if nested {
 		// Bind the actual property node when the edit is evaluated.
 		for i := range sites {
@@ -194,31 +289,38 @@ func (g *contractIndex) trace(node *yaml.Node, nested bool) []useSite {
 		}
 	}
 	slices.SortFunc(sites, func(a, b useSite) int { return strings.Compare(a.identity, b.identity) })
-	return slices.CompactFunc(sites, func(a, b useSite) bool {
+	sites = slices.CompactFunc(sites, func(a, b useSite) bool {
 		return a.identity == b.identity && a.scope == b.scope && a.negated == b.negated
 	})
+	result := slices.Clone(sites)
+	for _, id := range t.touched {
+		t.marks[id] = traceMark{}
+	}
+	t.touched = t.touched[:0]
+	clear(t.reached)
+	t.path, t.refs, t.sites = path, refs, sites
+	g.scratchMu.Lock()
+	g.scratch = append(g.scratch, t)
+	g.scratchMu.Unlock()
+	return result
 }
 
-func (g *contractIndex) site(node *yaml.Node, path []useEdge, refs []string, r contractRoute) useSite {
+func (g *contractIndex) site(node *yaml.Node, path []useEdge, referenced bool, r contractRoute) useSite {
 	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain}
-	var origin *yaml.Node
-	if len(refs) > 0 {
-		site.refs = slices.Clone(refs)
-		slices.Reverse(site.refs)
-		if !g.aliases && r.scope == node {
-			for i := len(path) - 1; i >= 0; i-- {
-				if path[i].key == v3.RefLabel {
-					if path[i].object == schemaObject {
-						origin = path[i].parent
-					}
-					break
+	var outer *useVertex
+	if referenced && !g.aliases && r.scope == node {
+		for i := len(path) - 1; i >= 0; i-- {
+			if path[i].key == v3.RefLabel {
+				if path[i].object == schemaObject {
+					outer = path[i].parent
 				}
+				break
 			}
-			if origin != nil {
-				if cached, ok := g.origins.Load(origin); ok {
-					site.useOrigin = cached.(*useOrigin)
-					return site
-				}
+		}
+		if outer != nil {
+			if cached := outer.origin.Load(); cached != nil {
+				site.useOrigin = cached
+				return site
 			}
 		}
 	}
@@ -231,7 +333,7 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, refs []string, r c
 	for i := len(path) - 1; i >= 0; i-- {
 		e := path[i]
 		if withinRef && seenRef {
-			if e.parent == site.scope {
+			if e.parent.node == site.scope {
 				withinRef = false
 			} else if e.key != v3.RefLabel {
 				writePointer(&nested, e.key)
@@ -259,12 +361,12 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, refs []string, r c
 			}
 		case v3.RefLabel:
 			if !seenRef && site.node == node {
-				site.node = e.parent
+				site.node = e.parent.node
 			}
 			seenRef = true
 			continue
 		}
-		if e.parent == site.scope && e.object == schemaObject && !seenRef && e.key == v3.AllOfLabel {
+		if e.object == schemaObject && e.parent.node == site.scope && !seenRef && e.key == v3.AllOfLabel {
 			site.node = site.scope
 		}
 		if seenRef || site.node != node {
@@ -275,7 +377,7 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, refs []string, r c
 			start := b.Len()
 			writePointer(&b, e.name)
 			if e.key == v3.ParametersLabel && i > 0 {
-				parameter := path[i-1].parent
+				parameter := path[i-1].parent.node
 				if ref := usageField(parameter, v3.RefLabel); ref != nil {
 					parameter = g.targets[ref]
 				}
@@ -300,8 +402,8 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, refs []string, r c
 	if nested.Len() > 0 {
 		site.identity += "#" + nested.String()
 	}
-	if origin != nil {
-		g.origins.Store(origin, site.useOrigin)
+	if outer != nil {
+		outer.origin.Store(site.useOrigin)
 	}
 	return site
 }

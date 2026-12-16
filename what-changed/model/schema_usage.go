@@ -29,7 +29,11 @@ type documentComparison struct {
 func newDocumentComparison(left, right *index.SpecIndex) documentComparison {
 	return documentComparison{
 		rules: GetActiveBreakingRulesConfig(),
-		left:  sync.OnceValue(func() *contractIndex { return indexContract(left) }),
+		left: sync.OnceValue(func() *contractIndex {
+			g := indexContract(left)
+			g.original = true
+			return g
+		}),
 		right: sync.OnceValue(func() *contractIndex { return indexContract(right) }),
 	}
 }
@@ -283,11 +287,12 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	if (w.unknown && w.graph == nil) || node == nil || node.Kind != yaml.MappingNode {
 		return
 	}
+	var vertex *useVertex
 	if w.graph != nil {
 		// Record the incoming edge even on a cache hit. Descendants of a shared
 		// declaration need only one expansion for all the paths that reach it.
 		w.graph.aliases = w.graph.aliases || aliased
-		w.graph.link(node, w.edge)
+		vertex = w.graph.link(node, w.edge)
 		prior := w.edge
 		defer func() { w.edge = prior }()
 	}
@@ -350,12 +355,9 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	}
 	for key, value := range usageFields(node) {
 		if w.graph != nil {
-			w.edge = useEdge{parent: node, key: key, object: object}
+			w.edge = useEdge{parent: vertex, key: key, object: object}
 			if object == schemaObject && (key == v3.DynamicRefLabel || key == "$recursiveRef" || key == "$id" || key == v3.DiscriminatorLabel || key == v3.SchemaDialectLabel && !knownUsageDialect(value)) {
-				if w.graph.unsafeScope == nil {
-					w.graph.unsafeScope = make(map[*yaml.Node]bool)
-				}
-				w.graph.unsafeScope[node] = true
+				vertex.unsafeScope = true
 			}
 		}
 		if key == v3.RefLabel {

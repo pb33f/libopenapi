@@ -133,7 +133,10 @@ func (s useSite) partTypes(e *v3.Encoding) mediaRanges {
 	if !e.ContentType.IsEmpty() {
 		return parseMediaRanges(e.ContentType.Value)
 	}
-	schema := s.partSchema(usageField(s.part.parent, v3.SchemaLabel))
+	if s.part.parent == nil {
+		return nil
+	}
+	schema := s.partSchema(usageField(s.part.parent.node, v3.SchemaLabel))
 	switch s.part.key {
 	case v3.EncodingLabel:
 		schema = s.partSchema(usageField(usageField(schema, v3.PropertiesLabel), s.part.name))
@@ -141,7 +144,7 @@ func (s useSite) partTypes(e *v3.Encoding) mediaRanges {
 			schema = usageField(schema, v3.ItemsLabel)
 		}
 	case v3.ItemEncodingLabel:
-		if item := usageField(s.part.parent, v3.ItemSchemaLabel); item != nil {
+		if item := usageField(s.part.parent.node, v3.ItemSchemaLabel); item != nil {
 			schema = item
 		} else {
 			schema = usageField(schema, v3.ItemsLabel)
