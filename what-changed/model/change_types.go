@@ -78,7 +78,7 @@ type Change struct {
 	// Explicit rule overrides affect Breaking on the change, independent of this evidence.
 	Uses *[]ChangeUse `json:"uses,omitempty" yaml:"uses,omitempty"`
 
-	// SchemaResource identifies the defining resource for a standalone JSON Schema edit.
+	// SchemaResource identifies the defining resource for an external or standalone schema edit.
 	SchemaResource string `json:"schemaResource,omitempty" yaml:"schemaResource,omitempty"`
 	// Context represents the lines and column numbers of the original and new values
 	// It's worth noting that these values may frequently be different and are not used to calculate

@@ -29,6 +29,9 @@ func CreateOverallReport(changes *model.DocumentChanges) *OverallReport {
 	}
 
 	mergeRootPropertyChanges(changedReport, changes.PropertyChanges)
+	for _, schema := range changes.ExternalSchemaChanges {
+		mergeChangedModel(changedReport, "externalSchemas", createChangedModel(schema))
+	}
 	if changes.InfoChanges != nil {
 		mergeChangedModel(changedReport, v3.InfoLabel, createChangedModel(changes.InfoChanges))
 	}

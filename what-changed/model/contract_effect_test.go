@@ -364,7 +364,7 @@ func TestExternalComponentUses(t *testing.T) {
 	}
 	c := CompareDocuments(load("ready"), load("ready, paused"))
 	require.NotNil(t, c)
-	require.Positive(t, c.TotalChanges())
+	require.Equal(t, 1, c.TotalChanges())
 	for _, ch := range c.GetAllChanges() {
 		require.Equal(t, "enum", ch.Property)
 		require.True(t, ch.Breaking)

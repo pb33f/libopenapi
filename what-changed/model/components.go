@@ -246,7 +246,8 @@ func (d documentComparison) compareComponentSchemas(
 		for i := start; i < len(pairs); i += workers {
 			p := &pairs[i]
 			a, b := p.before.Value, p.after.Value
-			if a != nil && b != nil && a.HashForComparison() == b.HashForComparison() {
+			if a != nil && b != nil && a.HashForComparison() == b.HashForComparison() &&
+				!(d.indexes != nil && d.indexes.external != nil && a.GetReference() != b.GetReference()) {
 				continue
 			}
 			c := schemaComparison{documentComparison: d, serial: workers > 1}

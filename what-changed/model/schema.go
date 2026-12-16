@@ -437,6 +437,11 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 
 	if l != nil && r != nil {
 
+		if c.indexes != nil && c.indexes.external != nil && !l.IsReference() && !r.IsReference() {
+			if owner := c.indexes.external.roots[schemaComparisonPair{l.GetValueNode(), r.GetValueNode()}]; owner != nil && owner != l {
+				return nil
+			}
+		}
 		// if left proxy is a reference and right is a reference (we won't recurse into circular references here)
 		if l.IsReference() && r.IsReference() {
 
@@ -454,7 +459,7 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 				}
 				// A named root file also compares its own components. Following
 				// the same declaration here would repeat the edit and all its uses.
-				if c.indexes != nil && c.indexes.left.ownsSchema(l) && c.indexes.right.ownsSchema(r) {
+				if c.indexes != nil && (c.indexes.ownsExternal(l, r) || c.indexes.left.ownsSchema(l) && c.indexes.right.ownsSchema(r)) {
 					return nil
 				}
 
@@ -466,7 +471,7 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 					l.GetValueNode().Content[1], r.GetValueNode().Content[1], BreakingModified(CompSchema, PropRef), l.GetReference(),
 					r.GetReference())
 
-				if !canCompareBehindRefChange(l, r) || low.AreEqual(l.Schema(), r.Schema()) {
+				if c.indexes != nil && c.indexes.ownsExternal(l, r) || !canCompareBehindRefChange(l, r) || low.AreEqual(l.Schema(), r.Schema()) {
 					sc.PropertyChanges = NewPropertyChanges(changes)
 					return sc
 				}
@@ -634,6 +639,15 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 		}
 
 		c.classifySchema(lSchema, rSchema, changes)
+		// Enum members and required names do not store their owner in
+		// NewObject. Capture the source path while the schema is in scope.
+		if len(changes) > 0 && c.indexes != nil && c.indexes.external != nil && rSchema != nil {
+			if path := c.indexes.external.paths[rSchema.RootNode]; path != "" {
+				for _, ch := range changes {
+					ch.Path = path
+				}
+			}
+		}
 	}
 	// done
 	if changes != nil {
