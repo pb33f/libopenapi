@@ -319,8 +319,6 @@ func createDocument(info *datamodel.SpecInfo, config *datamodel.DocumentConfigur
 			return &doc, errors.Join(errs...)
 		}
 	}
-	var wg sync.WaitGroup
-
 	var cacheMap sync.Map
 	modelContext := base.ModelContext{SchemaCache: &cacheMap}
 	ctx := context.WithValue(context.Background(), "modelCtx", &modelContext)
@@ -357,23 +355,32 @@ func createDocument(info *datamodel.SpecInfo, config *datamodel.DocumentConfigur
 		extractWebhooks,
 	}
 
-	wg.Add(len(extractionFuncs))
-	var errsMu sync.Mutex
 	if config.Logger != nil {
 		config.Logger.Debug("running extractions")
 	}
 	now = time.Now()
-	for _, f := range extractionFuncs {
-		go func(runFunc func(ctx context.Context, root *yaml.Node, n documentTopLevelNodes, d *Document, idx *index.SpecIndex) error) {
-			defer wg.Done()
-			if er := runFunc(ctx, rootNode, topNodes, &doc, rolodex.GetRootIndex()); er != nil {
-				errsMu.Lock()
-				errs = append(errs, er)
-				errsMu.Unlock()
+	// Worker handoff costs more than these short walks on small inputs.
+	if info.SpecBytes != nil && len(*info.SpecBytes) <= 8192 {
+		for _, f := range extractionFuncs {
+			if err := f(ctx, rootNode, topNodes, &doc, doc.Index); err != nil {
+				errs = append(errs, err)
 			}
-		}(f)
+		}
+	} else {
+		var wg sync.WaitGroup
+		results := make([]error, len(extractionFuncs))
+		for i, f := range extractionFuncs {
+			wg.Go(func() {
+				results[i] = f(ctx, rootNode, topNodes, &doc, doc.Index)
+			})
+		}
+		wg.Wait()
+		for _, err := range results {
+			if err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
-	wg.Wait()
 	done = time.Duration(time.Since(now).Milliseconds())
 	if config.Logger != nil {
 		config.Logger.Debug("extractions complete", "time", done)
