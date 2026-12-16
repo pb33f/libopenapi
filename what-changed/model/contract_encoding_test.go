@@ -74,3 +74,28 @@ func TestStreamedResponseParts(t *testing.T) {
 	}
 	require.Zero(t, compareUsageDocuments(t, b, a).TotalBreakingChanges())
 }
+
+func TestMultipartDefaultBehindReferences(t *testing.T) {
+	const op = `      requestBody:
+        content:
+          multipart/form-data:
+            schema: {$ref: '#/components/schemas/Widget'}
+            encoding:
+              notes: {contentType: text/plain}
+      responses:
+        '204': {description: ok}`
+	const defs = `    Widget:
+      type: object
+      properties:
+        notes: {$ref: '#/components/schemas/Notes'}
+    Notes: {type: array, items: {$ref: '#/components/schemas/Note'}}
+    Note: {type: string}`
+	a := usageSpec(op, defs)
+	b := strings.Replace(a, "contentType: text/plain", "", 1)
+	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		c := compareUsageDocuments(t, pair[0], pair[1])
+		require.Equal(t, 1, c.TotalChanges())
+		require.Equal(t, equivalent, c.GetAllChanges()[0].GetUses()[0].Effect)
+		require.Zero(t, c.TotalBreakingChanges())
+	}
+}
