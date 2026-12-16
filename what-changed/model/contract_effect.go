@@ -39,6 +39,7 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 	}
 	var l, r []useSite
 	var fields *propertyIndex
+	var oldMasks, nextMasks enumMasks
 	for _, ch := range changes {
 		switch ch.Property {
 		case v3.EnumLabel, v3.RequiredLabel, v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel,
@@ -53,14 +54,27 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 				return
 			}
 			if len(changes) > 1 {
-				prepareMasks(l, old)
-				prepareMasks(r, next)
+				if len(old.Enum.Value) > 1 {
+					oldMasks = make(enumMasks)
+				}
+				if len(next.Enum.Value) > 1 {
+					nextMasks = make(enumMasks)
+				}
 			}
 		}
 		if fields == nil && (ch.Property == v3.RequiredLabel || ch.Property == v3.PropertiesLabel) {
 			fields = &propertyIndex{old: exactFields(old), next: exactFields(next)}
 		}
-		d.classify(ch, CompSchema, l, r, func(a, b useSite) string { return schemaEffect(ch, old, next, fields, a, b) })
+		d.classify(ch, CompSchema, l, r, func(a, b useSite) string {
+			if a.scope == nil {
+				a.scope = old.RootNode
+			}
+			if b.scope == nil {
+				b.scope = next.RootNode
+			}
+			a.masks, b.masks = oldMasks, nextMasks
+			return schemaEffect(ch, old, next, fields, a, b)
+		})
 	}
 }
 
@@ -69,6 +83,12 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		return
 	}
 	uses := make([]ChangeUse, 0, len(left))
+	// Keep each change self-contained and allocate its locations together.
+	type location struct {
+		context                          ChangeContext
+		oldLine, oldColumn, line, column int
+	}
+	positions := make([]location, len(left))
 	breaking := false
 	// Match retained uses by operation and parameter identity. Added and
 	// removed operations are classified separately by the document comparator.
@@ -106,7 +126,10 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		}
 		u := ChangeUse{At: b.at, Flow: a.flow, Effect: change, Breaking: breaks, References: b.refs}
 		// Copy positions so a retained report cannot pin an entire parser slab.
-		u.Context = &ChangeContext{OriginalLine: new(a.node.Line), OriginalColumn: new(a.node.Column), NewLine: new(b.node.Line), NewColumn: new(b.node.Column)}
+		pos := &positions[len(uses)]
+		pos.oldLine, pos.oldColumn, pos.line, pos.column = a.node.Line, a.node.Column, b.node.Line, b.node.Column
+		pos.context = ChangeContext{OriginalLine: &pos.oldLine, OriginalColumn: &pos.oldColumn, NewLine: &pos.line, NewColumn: &pos.column}
+		u.Context = &pos.context
 		if b.at != b.identity {
 			u.Identity = b.identity
 		}
@@ -374,16 +397,6 @@ func (s useSite) types(node *yaml.Node) (typeSet, bool) {
 // sibling enum once per side, never sharing mutable state between comparisons.
 type enumMasks map[*yaml.Node]map[*yaml.Node]bool
 
-func prepareMasks(sites []useSite, schema *base.Schema) {
-	if len(schema.Enum.Value) < 2 {
-		return
-	}
-	masks := make(enumMasks)
-	for i := range sites {
-		sites[i].masks = masks
-	}
-}
-
 func (m enumMasks) contains(declaration, mask, value *yaml.Node, members []*yaml.Node) bool {
 	if m != nil && declaration != nil {
 		if found, ok := m[mask][value]; ok {
@@ -427,7 +440,7 @@ func (s useSite) excludes(declaration, value *yaml.Node) bool {
 		}
 		ref := usageField(n, v3.RefLabel)
 		if ref != nil {
-			rejected := rejects(s.graph.targets[ref.Value])
+			rejected := rejects(s.graph.targets[ref])
 			if rejected || s.graph.nullable {
 				return rejected
 			}

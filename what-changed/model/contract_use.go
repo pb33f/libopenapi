@@ -6,6 +6,7 @@ package model
 import (
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/pb33f/go-yaml"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
@@ -39,11 +40,15 @@ type useEdge struct {
 
 type contractIndex struct {
 	schemaUsage
-	parents     map[*yaml.Node][]useEdge
-	targets     map[string]*yaml.Node
-	nullable    bool
-	unsupported bool
-	unsafeScope map[*yaml.Node]bool
+	parents       map[*yaml.Node][]useEdge
+	targets       map[*yaml.Node]*yaml.Node
+	nullable      bool
+	unsupported   bool
+	unsafeScope   map[*yaml.Node]bool
+	aliases       bool
+	origins       sync.Map  // outermost schema reference -> *useOrigin
+	visits        sync.Pool // reusable per-walk reference sets
+	propertySites sync.Map  // referenced schema -> func() []useSite
 }
 
 func indexContract(idx *index.SpecIndex) *contractIndex {
@@ -60,14 +65,21 @@ func (g *contractIndex) link(node *yaml.Node, edge useEdge) {
 	}
 }
 
-type useSite struct {
+// A reference occurrence has a single location unless it is aliased.
+// Share this immutable prefix among edits reached through that occurrence.
+type useOrigin struct {
 	at, flow, identity string
 	media              string
 	part               useEdge
-	refs               []string
-	node, scope        *yaml.Node
-	negated, uncertain bool
+	node               *yaml.Node
 	graph              *contractIndex
+}
+
+type useSite struct {
+	*useOrigin
+	refs               []string
+	scope              *yaml.Node
+	negated, uncertain bool
 	masks              enumMasks
 }
 
@@ -101,21 +113,46 @@ func (r contractRoute) ascend(g *contractIndex, e useEdge) contractRoute {
 	return r
 }
 
-// Walk back to each operation. Once paths meet at a shared reference with
-// identical constraints, its ancestors need to be expanded only once.
+// Collect the uses once for all direct fields of a referenced object. Their
+// value constraints are independent, but their outer route and location are
+// identical. Inline fields retain their own pointer, so never share these.
 func (g *contractIndex) sites(node *yaml.Node) []useSite {
 	if g.unsupported {
 		return nil
 	}
 	node = utils.NodeAlias(node)
+	if edges := g.parents[node]; len(edges) == 1 && edges[0].object == schemaObject && edges[0].key == v3.PropertiesLabel && !g.unsafeScope[node] {
+		owner := edges[0].parent
+		if cached, ok := g.propertySites.Load(owner); ok {
+			return cached.(func() []useSite)()
+		}
+		refs := g.parents[owner]
+		if len(refs) > 0 && !slices.ContainsFunc(refs, func(e useEdge) bool { return e.key != v3.RefLabel }) {
+			load, _ := g.propertySites.LoadOrStore(owner, sync.OnceValue(func() []useSite {
+				return g.trace(owner, true)
+			}))
+			return load.(func() []useSite)()
+		}
+	}
+	return g.trace(node, false)
+}
+
+type visitKey struct {
+	ref *yaml.Node
+	contractRoute
+}
+
+// Walk back to each operation. Once paths meet at a shared reference with
+// identical constraints, its ancestors need to be expanded only once.
+func (g *contractIndex) trace(node *yaml.Node, nested bool) []useSite {
 	var path []useEdge
+	var refs []string
 	var sites []useSite
 	active := make(map[*yaml.Node]bool)
-	type visitKey struct {
-		ref *yaml.Node
-		contractRoute
+	reached, _ := g.visits.Get().(map[visitKey]bool)
+	if reached == nil {
+		reached = make(map[visitKey]bool)
 	}
-	reached := make(map[visitKey]bool)
 	var visit func(*yaml.Node, contractRoute)
 	visit = func(n *yaml.Node, r contractRoute) {
 		if active[n] {
@@ -130,33 +167,70 @@ func (g *contractIndex) sites(node *yaml.Node) []useSite {
 					continue
 				}
 				reached[key] = true
+				refs = append(refs, e.name)
 			}
 			path = append(path, e)
 			if e.parent == nil {
-				sites = append(sites, g.site(node, path, next))
+				sites = append(sites, g.site(node, path, refs, next))
 			} else {
 				visit(e.parent, next)
 			}
 			path = path[:len(path)-1]
+			if e.key == v3.RefLabel {
+				refs = refs[:len(refs)-1]
+			}
 		}
 		delete(active, n)
 	}
-	visit(node, contractRoute{scope: node, uncertain: g.unsafeScope[node]})
+	visit(node, contractRoute{scope: node, nested: nested, uncertain: g.unsafeScope[node]})
+	if len(reached) > 0 {
+		clear(reached)
+		g.visits.Put(reached)
+	}
+	if nested {
+		// Bind the actual property node when the edit is evaluated.
+		for i := range sites {
+			sites[i].scope = nil
+		}
+	}
 	slices.SortFunc(sites, func(a, b useSite) int { return strings.Compare(a.identity, b.identity) })
 	return slices.CompactFunc(sites, func(a, b useSite) bool {
 		return a.identity == b.identity && a.scope == b.scope && a.negated == b.negated
 	})
 }
 
-func (g *contractIndex) site(node *yaml.Node, path []useEdge, r contractRoute) useSite {
-	site := useSite{node: node, scope: r.scope, negated: r.negated, uncertain: r.uncertain, graph: g, flow: "input"}
+func (g *contractIndex) site(node *yaml.Node, path []useEdge, refs []string, r contractRoute) useSite {
+	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain}
+	var origin *yaml.Node
+	if len(refs) > 0 {
+		site.refs = slices.Clone(refs)
+		slices.Reverse(site.refs)
+		if !g.aliases && r.scope == node {
+			for i := len(path) - 1; i >= 0; i-- {
+				if path[i].key == v3.RefLabel {
+					if path[i].object == schemaObject {
+						origin = path[i].parent
+					}
+					break
+				}
+			}
+			if origin != nil {
+				if cached, ok := g.origins.Load(origin); ok {
+					site.useOrigin = cached.(*useOrigin)
+					return site
+				}
+			}
+		}
+	}
+	site.useOrigin = &useOrigin{node: node, graph: g, flow: "input"}
 	var paramStart, paramEnd int
 	var paramName string
 	var b, nested strings.Builder
 	withinRef := site.scope != node
+	seenRef := false
 	for i := len(path) - 1; i >= 0; i-- {
 		e := path[i]
-		if withinRef && len(site.refs) > 0 {
+		if withinRef && seenRef {
 			if e.parent == site.scope {
 				withinRef = false
 			} else if e.key != v3.RefLabel {
@@ -184,16 +258,16 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, r contractRoute) u
 				site.part = e
 			}
 		case v3.RefLabel:
-			site.refs = append(site.refs, usageField(e.parent, v3.RefLabel).Value)
-			if len(site.refs) == 1 && site.node == node {
+			if !seenRef && site.node == node {
 				site.node = e.parent
 			}
+			seenRef = true
 			continue
 		}
-		if e.parent == site.scope && e.object == schemaObject && len(site.refs) == 0 && e.key == v3.AllOfLabel {
+		if e.parent == site.scope && e.object == schemaObject && !seenRef && e.key == v3.AllOfLabel {
 			site.node = site.scope
 		}
-		if len(site.refs) > 0 || site.node != node {
+		if seenRef || site.node != node {
 			continue
 		}
 		writePointer(&b, e.key)
@@ -203,7 +277,7 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, r contractRoute) u
 			if e.key == v3.ParametersLabel && i > 0 {
 				parameter := path[i-1].parent
 				if ref := usageField(parameter, v3.RefLabel); ref != nil {
-					parameter = g.targets[ref.Value]
+					parameter = g.targets[ref]
 				}
 				name, in := usageField(parameter, "name"), usageField(parameter, "in")
 				if name != nil && in != nil {
@@ -225,6 +299,9 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, r contractRoute) u
 	// properties. Keep the real source pointer and qualify the identity.
 	if nested.Len() > 0 {
 		site.identity += "#" + nested.String()
+	}
+	if origin != nil {
+		g.origins.Store(origin, site.useOrigin)
 	}
 	return site
 }

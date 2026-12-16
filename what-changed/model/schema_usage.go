@@ -114,6 +114,7 @@ type usageWalker struct {
 	// as the ones made elsewhere: a oneOf in them is shared.
 	droppedVisited [schemaObject + 1]schemaUsage
 	targets        map[string]*yaml.Node
+	mapped         map[*index.SpecIndex]map[string]*index.Reference
 	unknown        bool
 	// nullable adds null to the types of a schema. Only OpenAPI 3.0 defines it, so it is kept when the version is unknown.
 	nullable bool
@@ -159,7 +160,7 @@ func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
 		if graph != nil && !sharedUnions {
 			w.unknown = len(idx.GetAllSchemaIds()) != 0
 			w.graph = graph
-			graph.targets = w.targets
+			graph.targets = make(map[*yaml.Node]*yaml.Node)
 			graph.nullable = w.nullable
 		}
 		for i := range w.visited {
@@ -285,6 +286,7 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	if w.graph != nil {
 		// Record the incoming edge even on a cache hit. Descendants of a shared
 		// declaration need only one expansion for all the paths that reach it.
+		w.graph.aliases = w.graph.aliases || aliased
 		w.graph.link(node, w.edge)
 		prior := w.edge
 		defer func() { w.edge = prior }()
@@ -358,15 +360,22 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 		}
 		if key == v3.RefLabel {
 			ref := utils.NodeAlias(value).Value
+			w.edge.name = ref
 			// The model does not resolve a $ref whose value is an alias, so the walk reaches what the model does not.
 			if value.Kind == yaml.AliasNode {
 				w.unreadRef = true
 			}
 			if target := w.localTarget(ref); target != nil {
+				if w.graph != nil {
+					w.graph.targets[value] = target
+				}
 				w.walkReached(target, object, sameInstance, true)
 				continue
 			}
 			w.unknown = true
+			if w.graph != nil && utils.IsExternalRef(ref) {
+				w.walkMapped(value, ref, object, sameInstance)
+			}
 			return
 		}
 		if dropped {
@@ -638,4 +647,42 @@ func (w *usageWalker) localTarget(ref string) *yaml.Node {
 		}
 	}
 	return nil
+}
+
+// Follow only references already resolved by the owning index. An authored
+// pointer in an external file is relative to that file, never to the API root.
+// Keep the conservative required-property fallback for multi-file documents.
+func (w *usageWalker) walkMapped(value *yaml.Node, ref string, object usageObject, dir schemaDirection) {
+	if w.mapped == nil {
+		w.mapped = make(map[*index.SpecIndex]map[string]*index.Reference)
+	}
+	refs := w.mapped[w.index]
+	if refs == nil {
+		refs = make(map[string]*index.Reference)
+		for _, pair := range w.index.GetMappedReferencesSequenced() {
+			if pair == nil || pair.OriginalReference == nil || pair.Reference == nil {
+				continue
+			}
+			key := pair.OriginalReference.RawRef
+			if !utils.IsExternalRef(key) {
+				continue
+			}
+			if prior, ok := refs[key]; ok && (prior == nil || prior.Node != pair.Reference.Node) {
+				// The same text can resolve differently under distinct resource IDs.
+				refs[key] = nil
+				continue
+			}
+			refs[key] = pair.Reference
+		}
+		w.mapped[w.index] = refs
+	}
+	target := refs[ref]
+	if target == nil || target.Index == nil || target.Node == nil {
+		return
+	}
+	w.graph.targets[value] = target.Node
+	previous, local := w.index, w.targets
+	w.index, w.targets = target.Index, make(map[string]*yaml.Node)
+	w.walkReached(target.Node, object, dir, true)
+	w.index, w.targets = previous, local
 }
