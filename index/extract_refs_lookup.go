@@ -91,60 +91,7 @@ func (index *SpecIndex) ExtractComponentsFromRefs(ctx context.Context, refs []*R
 		return found
 	}
 
-	var wg sync.WaitGroup
-	var sfGroup singleflight.Group
-	resultsChan := make(chan indexedRef, len(refsToCheck))
-
-	maxConcurrency := runtime.GOMAXPROCS(0)
-	if maxConcurrency < 4 {
-		maxConcurrency = 4
-	}
-	sem := make(chan struct{}, maxConcurrency)
-
-	for i, ref := range refsToCheck {
-		i, ref := i, ref
-		wg.Add(1)
-
-		go func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			defer wg.Done()
-
-			result, _, _ := sfGroup.Do(ref.FullDefinition, func() (interface{}, error) {
-				index.refLock.RLock()
-				if existing := index.allMappedRefs[ref.FullDefinition]; existing != nil {
-					index.refLock.RUnlock()
-					return existing, nil
-				}
-				index.refLock.RUnlock()
-
-				return index.locateRef(ctx, ref), nil
-			})
-
-			located := result.(*Reference)
-			if located != nil {
-				resultsChan <- indexedRef{ref: located, pos: i}
-			} else {
-				resultsChan <- indexedRef{ref: nil, pos: i}
-			}
-		}()
-	}
-
-	go func() {
-		wg.Wait()
-		close(resultsChan)
-	}()
-
-	collected := make([]indexedRef, 0, len(refsToCheck))
-	for r := range resultsChan {
-		collected = append(collected, r)
-	}
-
-	if !preserveLegacyRefOrder {
-		sort.Slice(collected, func(i, j int) bool {
-			return collected[i].pos < collected[j].pos
-		})
-	}
+	collected := index.resolveComponentRefs(ctx, refsToCheck)
 
 	found := make([]*Reference, 0, len(collected))
 
@@ -194,6 +141,72 @@ func (index *SpecIndex) ExtractComponentsFromRefs(ctx context.Context, refs []*R
 	}
 
 	return found
+}
+
+func (index *SpecIndex) lookupComponentRef(ctx context.Context, ref *Reference) *Reference {
+	index.refLock.RLock()
+	if existing := index.allMappedRefs[ref.FullDefinition]; existing != nil {
+		index.refLock.RUnlock()
+		return existing
+	}
+	index.refLock.RUnlock()
+
+	return index.locateRef(ctx, ref)
+}
+
+func (index *SpecIndex) resolveComponentRefs(ctx context.Context, refsToCheck []*Reference) []indexedRef {
+	// A single reference needs neither duplicate suppression nor a worker.
+	if len(refsToCheck) == 1 {
+		return []indexedRef{{ref: index.lookupComponentRef(ctx, refsToCheck[0])}}
+	}
+	var wg sync.WaitGroup
+	var sfGroup singleflight.Group
+	resultsChan := make(chan indexedRef, len(refsToCheck))
+
+	maxConcurrency := runtime.GOMAXPROCS(0)
+	if maxConcurrency < 4 {
+		maxConcurrency = 4
+	}
+	sem := make(chan struct{}, maxConcurrency)
+
+	for i, ref := range refsToCheck {
+		i, ref := i, ref
+		wg.Add(1)
+
+		go func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			defer wg.Done()
+
+			result, _, _ := sfGroup.Do(ref.FullDefinition, func() (interface{}, error) {
+				return index.lookupComponentRef(ctx, ref), nil
+			})
+
+			located := result.(*Reference)
+			if located != nil {
+				resultsChan <- indexedRef{ref: located, pos: i}
+			} else {
+				resultsChan <- indexedRef{ref: nil, pos: i}
+			}
+		}()
+	}
+
+	go func() {
+		wg.Wait()
+		close(resultsChan)
+	}()
+
+	collected := make([]indexedRef, 0, len(refsToCheck))
+	for r := range resultsChan {
+		collected = append(collected, r)
+	}
+
+	if !preserveLegacyRefOrder {
+		sort.Slice(collected, func(i, j int) bool {
+			return collected[i].pos < collected[j].pos
+		})
+	}
+	return collected
 }
 
 func (index *SpecIndex) locateRef(ctx context.Context, ref *Reference) *Reference {

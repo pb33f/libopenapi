@@ -28,18 +28,6 @@ func buildLowPathItem(node *yaml.Node, idx *index.SpecIndex) (*lowV3.PathItem, e
 	return &pi, nil
 }
 
-const (
-	get = iota
-	put
-	post
-	del
-	options
-	head
-	patch
-	trace
-	query
-)
-
 // PathItem represents a high-level OpenAPI 3+ PathItem object backed by a low-level one.
 //
 // Describes the operations available on a single path. A Path Item MAY be empty, due to ACL constraints.
@@ -79,29 +67,22 @@ func NewPathItem(pathItem *lowV3.PathItem) *PathItem {
 	}
 	pi.Servers = servers
 
-	// build operation async
-	type opResult struct {
-		method int
-		op     *Operation
-	}
-	opChan := make(chan opResult)
-	buildOperation := func(method int, op *lowV3.Operation, c chan opResult) {
+	// Paths are already translated in parallel. Build only the operations present.
+	build := func(op *lowV3.Operation) *Operation {
 		if op == nil {
-			c <- opResult{method: method, op: nil}
-			return
+			return nil
 		}
-		c <- opResult{method: method, op: NewOperation(op)}
+		return NewOperation(op)
 	}
-	// build out operations async.
-	go buildOperation(get, pathItem.Get.Value, opChan)
-	go buildOperation(put, pathItem.Put.Value, opChan)
-	go buildOperation(post, pathItem.Post.Value, opChan)
-	go buildOperation(del, pathItem.Delete.Value, opChan)
-	go buildOperation(options, pathItem.Options.Value, opChan)
-	go buildOperation(head, pathItem.Head.Value, opChan)
-	go buildOperation(patch, pathItem.Patch.Value, opChan)
-	go buildOperation(trace, pathItem.Trace.Value, opChan)
-	go buildOperation(query, pathItem.Query.Value, opChan)
+	pi.Get = build(pathItem.Get.Value)
+	pi.Put = build(pathItem.Put.Value)
+	pi.Post = build(pathItem.Post.Value)
+	pi.Delete = build(pathItem.Delete.Value)
+	pi.Options = build(pathItem.Options.Value)
+	pi.Head = build(pathItem.Head.Value)
+	pi.Patch = build(pathItem.Patch.Value)
+	pi.Trace = build(pathItem.Trace.Value)
+	pi.Query = build(pathItem.Query.Value)
 
 	if !pathItem.Parameters.IsEmpty() {
 		params := make([]*Parameter, len(pathItem.Parameters.Value))
@@ -109,37 +90,6 @@ func NewPathItem(pathItem *lowV3.PathItem) *PathItem {
 			params[i] = NewParameter(pathItem.Parameters.Value[i].Value)
 		}
 		pi.Parameters = params
-	}
-
-	complete := false
-	opCount := 0
-	for !complete {
-		opRes := <-opChan
-		switch opRes.method {
-		case get:
-			pi.Get = opRes.op
-		case put:
-			pi.Put = opRes.op
-		case post:
-			pi.Post = opRes.op
-		case del:
-			pi.Delete = opRes.op
-		case options:
-			pi.Options = opRes.op
-		case head:
-			pi.Head = opRes.op
-		case patch:
-			pi.Patch = opRes.op
-		case trace:
-			pi.Trace = opRes.op
-		case query:
-			pi.Query = opRes.op
-		}
-
-		opCount++
-		if opCount == 9 {
-			complete = true
-		}
 	}
 
 	// build additional operations if present

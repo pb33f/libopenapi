@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"hash/maphash"
 	"reflect"
-	"sync"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel"
@@ -169,7 +168,7 @@ func (co *Components) FindMediaType(mediaType string) *low.ValueReference[*Media
 }
 
 // Build converts root YAML node containing components to low level model.
-// Process each component in parallel.
+// Large collections are translated in parallel within extractComponentValues.
 func (co *Components) Build(ctx context.Context, root *yaml.Node, idx *index.SpecIndex) error {
 	root = utils.ResolveMergeNodes(root)
 	co.reference = low.Reference{}
@@ -188,88 +187,27 @@ func (co *Components) Build(ctx context.Context, root *yaml.Node, idx *index.Spe
 	co.index = idx
 	co.context = ctx
 
-	var reterr error
-	var ceMutex sync.Mutex
-	var wg sync.WaitGroup
-	wg.Add(11)
+	return errors.Join(
+		buildComponentGroup(co, SchemasLabel, &co.Schemas),
+		buildComponentGroup(co, ParametersLabel, &co.Parameters),
+		buildComponentGroup(co, ResponsesLabel, &co.Responses),
+		buildComponentGroup(co, base.ExamplesLabel, &co.Examples),
+		buildComponentGroup(co, RequestBodiesLabel, &co.RequestBodies),
+		buildComponentGroup(co, HeadersLabel, &co.Headers),
+		buildComponentGroup(co, SecuritySchemesLabel, &co.SecuritySchemes),
+		buildComponentGroup(co, LinksLabel, &co.Links),
+		buildComponentGroup(co, CallbacksLabel, &co.Callbacks),
+		buildComponentGroup(co, PathItemsLabel, &co.PathItems),
+		buildComponentGroup(co, MediaTypesLabel, &co.MediaTypes),
+	)
+}
 
-	captureError := func(err error) {
-		ceMutex.Lock()
-		defer ceMutex.Unlock()
-		if err != nil {
-			reterr = err
-		}
-	}
-
-	go func() {
-		schemas, err := extractComponentValues[*base.SchemaProxy](ctx, SchemasLabel, root, idx, co)
-		captureError(err)
-		co.Schemas = schemas
-		wg.Done()
-	}()
-	go func() {
-		parameters, err := extractComponentValues[*Parameter](ctx, ParametersLabel, root, idx, co)
-		captureError(err)
-		co.Parameters = parameters
-		wg.Done()
-	}()
-	go func() {
-		responses, err := extractComponentValues[*Response](ctx, ResponsesLabel, root, idx, co)
-		captureError(err)
-		co.Responses = responses
-		wg.Done()
-	}()
-	go func() {
-		examples, err := extractComponentValues[*base.Example](ctx, base.ExamplesLabel, root, idx, co)
-		captureError(err)
-		co.Examples = examples
-		wg.Done()
-	}()
-	go func() {
-		requestBodies, err := extractComponentValues[*RequestBody](ctx, RequestBodiesLabel, root, idx, co)
-		captureError(err)
-		co.RequestBodies = requestBodies
-		wg.Done()
-	}()
-	go func() {
-		headers, err := extractComponentValues[*Header](ctx, HeadersLabel, root, idx, co)
-		captureError(err)
-		co.Headers = headers
-		wg.Done()
-	}()
-	go func() {
-		securitySchemes, err := extractComponentValues[*SecurityScheme](ctx, SecuritySchemesLabel, root, idx, co)
-		captureError(err)
-		co.SecuritySchemes = securitySchemes
-		wg.Done()
-	}()
-	go func() {
-		links, err := extractComponentValues[*Link](ctx, LinksLabel, root, idx, co)
-		captureError(err)
-		co.Links = links
-		wg.Done()
-	}()
-	go func() {
-		callbacks, err := extractComponentValues[*Callback](ctx, CallbacksLabel, root, idx, co)
-		captureError(err)
-		co.Callbacks = callbacks
-		wg.Done()
-	}()
-	go func() {
-		pathItems, err := extractComponentValues[*PathItem](ctx, PathItemsLabel, root, idx, co)
-		captureError(err)
-		co.PathItems = pathItems
-		wg.Done()
-	}()
-	go func() {
-		mediaTypes, err := extractComponentValues[*MediaType](ctx, MediaTypesLabel, root, idx, co)
-		captureError(err)
-		co.MediaTypes = mediaTypes
-		wg.Done()
-	}()
-
-	wg.Wait()
-	return reterr
+func buildComponentGroup[T low.Buildable[N], N any](co *Components, label string,
+	dst *low.NodeReference[*orderedmap.Map[low.KeyReference[string], low.ValueReference[T]]],
+) error {
+	var err error
+	*dst, err = extractComponentValues[T](co.context, label, co.RootNode, co.index, co)
+	return err
 }
 
 // extractComponentValues converts all the YAML nodes of a component type to
