@@ -52,6 +52,10 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 			if len(l) == 0 || len(r) == 0 {
 				return
 			}
+			if len(changes) > 1 {
+				prepareMasks(l, old)
+				prepareMasks(r, next)
+			}
 		}
 		if fields == nil && (ch.Property == v3.RequiredLabel || ch.Property == v3.PropertiesLabel) {
 			fields = &propertyIndex{old: exactFields(old), next: exactFields(next)}
@@ -216,6 +220,9 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 		}
 		return constraintEffect(!added)
 	case v3.TypeLabel, v3.NullableLabel:
+		if sameFiniteDomain(old, next, a, b) {
+			return equivalent
+		}
 		return typeEffect(a, b, old.RootNode, next.RootNode)
 	case v3.AdditionalPropertiesLabel:
 		if !old.UnevaluatedProperties.IsEmpty() || !next.UnevaluatedProperties.IsEmpty() {
@@ -233,25 +240,36 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 	}
 }
 
+// Compare the allowed members of a fixed scalar enum when another
+// constraint changes. The same bound can be redundant at just one use.
+func sameFiniteDomain(old, next *base.Schema, a, b useSite) bool {
+	if len(old.Enum.Value) == 0 || !slices.EqualFunc(old.Enum.Value, next.Enum.Value, func(x, y low.ValueReference[*yaml.Node]) bool {
+		return x.Value.Kind == yaml.ScalarNode && y.Value.Kind == yaml.ScalarNode && x.Value.Value == y.Value.Value && x.Value.Tag == y.Value.Tag
+	}) {
+		return false
+	}
+	for _, v := range old.Enum.Value {
+		if a.excludes(old.RootNode, v.Value) != b.excludes(next.RootNode, v.Value) {
+			return false
+		}
+	}
+	return true
+}
+
 func boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) string {
-	// A finite enum can make a tighter bound redundant. This test applies
-	// only to keywords checked by excludes, and only to a fixed domain.
 	switch ch.Property {
 	case v3.MinLengthLabel, v3.MaxLengthLabel, v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel:
-		if len(old.Enum.Value) > 0 && len(old.Enum.Value) == len(next.Enum.Value) && slices.EqualFunc(old.Enum.Value, next.Enum.Value, func(x, y low.ValueReference[*yaml.Node]) bool {
-			return x.Value.Kind == yaml.ScalarNode && y.Value.Kind == yaml.ScalarNode && x.Value.Value == y.Value.Value && x.Value.Tag == y.Value.Tag
-		}) {
-			masked := true
-			for _, v := range old.Enum.Value {
-				if a.excludes(old.RootNode, v.Value) != b.excludes(next.RootNode, v.Value) {
-					masked = false
-					break
-				}
-			}
-			if masked {
-				return equivalent
-			}
+		if sameFiniteDomain(old, next, a, b) {
+			return equivalent
 		}
+	}
+	// OpenAPI 3.0 uses switches on minimum and maximum. An absent
+	// switch has the same meaning as false.
+	if (ch.Property == v3.ExclusiveMinimumLabel || ch.Property == v3.ExclusiveMaximumLabel) && (a.graph.nullable || b.graph.nullable) {
+		if a.graph.nullable != b.graph.nullable {
+			return unknownEffect
+		}
+		return booleanEffect(strings.EqualFold(ch.Original, "true"), strings.EqualFold(ch.New, "true"))
 	}
 	if ch.ChangeType != Modified {
 		switch ch.Property {
@@ -261,11 +279,6 @@ func boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) s
 			}
 		}
 		return constraintEffect(added)
-	}
-	if ch.Property == v3.ExclusiveMinimumLabel || ch.Property == v3.ExclusiveMaximumLabel {
-		if a.graph.nullable || b.graph.nullable {
-			return booleanEffect(strings.EqualFold(ch.Original, "true"), strings.EqualFold(ch.New, "true"))
-		}
 	}
 	order, ok := schemavalue.NumericOrder(ch.Original, ch.New)
 	if ok && (ch.Property == v3.MaximumLabel || ch.Property == v3.MinimumLabel || ch.Property == v3.ExclusiveMinimumLabel || ch.Property == v3.ExclusiveMaximumLabel) {
@@ -357,6 +370,46 @@ func (s useSite) types(node *yaml.Node) (typeSet, bool) {
 	return w.declaredTypes(utils.NodeAlias(t), nullable != nil && strings.EqualFold(nullable.Value, "true"))
 }
 
+// A single schema comparison can produce many member edits. Intersect each
+// sibling enum once per side, never sharing mutable state between comparisons.
+type enumMasks map[*yaml.Node]map[*yaml.Node]bool
+
+func prepareMasks(sites []useSite, schema *base.Schema) {
+	if len(schema.Enum.Value) < 2 {
+		return
+	}
+	masks := make(enumMasks)
+	for i := range sites {
+		sites[i].masks = masks
+	}
+}
+
+func (m enumMasks) contains(declaration, mask, value *yaml.Node, members []*yaml.Node) bool {
+	if m != nil && declaration != nil {
+		if found, ok := m[mask][value]; ok {
+			return found
+		}
+		if domain := usageField(declaration, v3.EnumLabel); domain != nil && len(domain.Content) > 1 {
+			all := make([]*yaml.Node, 0, len(members)+len(domain.Content))
+			ids := schemavalue.IDs(append(append(all, members...), domain.Content...))
+			accepted := make(map[int]bool, len(members))
+			for _, id := range ids[:len(members)] {
+				accepted[id] = true
+			}
+			matches := make(map[*yaml.Node]bool, len(domain.Content))
+			for i, n := range domain.Content {
+				matches[utils.NodeAlias(n)] = accepted[ids[len(members)+i]]
+			}
+			m[mask] = matches
+			if found, ok := matches[value]; ok {
+				return found
+			}
+		}
+	}
+	ids := schemavalue.IDs(append([]*yaml.Node{value}, members...))
+	return slices.Contains(ids[1:], ids[0])
+}
+
 // excludes checks whether another conjunct rules out this member. Do not
 // search the declaration's own enum again for every changed value.
 func (s useSite) excludes(declaration, value *yaml.Node) bool {
@@ -400,16 +453,7 @@ func (s useSite) excludes(declaration, value *yaml.Node) bool {
 				if key == v3.ConstLabel {
 					members = []*yaml.Node{v}
 				}
-				nodes := append([]*yaml.Node{value}, members...)
-				ids := schemavalue.IDs(nodes)
-				found := false
-				for _, id := range ids[1:] {
-					if ids[0] == id {
-						found = true
-						break
-					}
-				}
-				if !found {
+				if !s.masks.contains(declaration, v, value, members) {
 					return true
 				}
 			case v3.MinLengthLabel, v3.MaxLengthLabel:
@@ -420,16 +464,34 @@ func (s useSite) excludes(declaration, value *yaml.Node) bool {
 					}
 				}
 			case v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel:
-				if utils.IsNodeNumberValue(value) {
-					if order, ok := schemavalue.NumericOrder(v.Value, value.Value); ok && (key == v3.MinimumLabel && order < 0 || key == v3.MaximumLabel && order > 0 || key == v3.ExclusiveMinimumLabel && order <= 0 || key == v3.ExclusiveMaximumLabel && order >= 0) {
-						return true
-					}
+				if utils.IsNodeNumberValue(value) && rejectsNumber(n, key, v, value, s.graph.nullable) {
+					return true
 				}
 			}
 		}
 		return false
 	}
 	return rejects(s.scope)
+}
+
+func rejectsNumber(schema *yaml.Node, keyword string, bound, value *yaml.Node, booleanExclusives bool) bool {
+	order, ok := schemavalue.NumericOrder(bound.Value, value.Value)
+	if !ok {
+		return false
+	}
+	lower := keyword == v3.MinimumLabel || keyword == v3.ExclusiveMinimumLabel
+	if order != 0 {
+		return (order < 0) == lower
+	}
+	if !booleanExclusives {
+		return keyword == v3.ExclusiveMinimumLabel || keyword == v3.ExclusiveMaximumLabel
+	}
+	flag := v3.ExclusiveMaximumLabel
+	if lower {
+		flag = v3.ExclusiveMinimumLabel
+	}
+	v := usageField(schema, flag)
+	return v != nil && strings.EqualFold(v.Value, "true")
 }
 
 func literalType(n *yaml.Node) typeSet {

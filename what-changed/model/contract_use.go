@@ -33,6 +33,7 @@ type ChangeUse struct {
 type useEdge struct {
 	parent    *yaml.Node
 	object    usageObject
+	ambiguous bool
 	key, name string
 }
 
@@ -67,6 +68,7 @@ type useSite struct {
 	node, scope        *yaml.Node
 	negated, uncertain bool
 	graph              *contractIndex
+	masks              enumMasks
 }
 
 // contractRoute tracks constraints that can affect the same value. A property
@@ -85,9 +87,9 @@ func (r contractRoute) ascend(g *contractIndex, e useEdge) contractRoute {
 	case v3.NotLabel:
 		r.negated = !r.negated
 		r.nested = true
-	case v3.OneOfLabel:
-		r.uncertain = r.uncertain || g.schemaUsage[r.scope] == sharedSchema
-	case v3.IfLabel, v3.ContainsLabel, v3.AnyOfLabel:
+	case v3.OneOfLabel, v3.AnyOfLabel:
+		r.uncertain = r.uncertain || e.ambiguous
+	case v3.IfLabel, v3.ContainsLabel:
 		r.uncertain = true
 	case v3.AllOfLabel, v3.RefLabel:
 		if !r.nested && (e.key != v3.RefLabel || len(e.parent.Content) > 2) {
@@ -150,9 +152,20 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, r contractRoute) u
 	site := useSite{node: node, scope: r.scope, negated: r.negated, uncertain: r.uncertain, graph: g, flow: "input"}
 	var paramStart, paramEnd int
 	var paramName string
-	var b strings.Builder
+	var b, nested strings.Builder
+	withinRef := site.scope != node
 	for i := len(path) - 1; i >= 0; i-- {
 		e := path[i]
+		if withinRef && len(site.refs) > 0 {
+			if e.parent == site.scope {
+				withinRef = false
+			} else if e.key != v3.RefLabel {
+				writePointer(&nested, e.key)
+				if e.name != "" {
+					writePointer(&nested, e.name)
+				}
+			}
+		}
 		switch e.key {
 		case v3.WebhooksLabel, v3.CallbacksLabel, v3.ResponsesLabel:
 			if e.object == operationObject || e.parent == nil {
@@ -207,6 +220,11 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, r contractRoute) u
 		writePointer(&key, paramName)
 		key.WriteString(site.at[paramEnd:])
 		site.identity = key.String()
+	}
+	// An outer reference can lead to different constraints on two
+	// properties. Keep the real source pointer and qualify the identity.
+	if nested.Len() > 0 {
+		site.identity += "#" + nested.String()
 	}
 	return site
 }
