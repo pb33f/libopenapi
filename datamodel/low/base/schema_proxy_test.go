@@ -1095,6 +1095,7 @@ func TestComparisonHashDoesNotCacheTemporaryValues(t *testing.T) {
 	p.GetValueNode().Content[1].Value = "integer"
 	after := p.HashForComparison()
 	require.NotEqual(t, before, after)
+	require.NotNil(t, p.rendered.Load(), "the second scan should retain the model")
 	require.Equal(t, after, p.Schema().Hash())
 }
 
