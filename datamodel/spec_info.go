@@ -185,14 +185,19 @@ func extractSpecInfoInternal(spec []byte, bypass bool, skipJSON bool) (*SpecInfo
 
 	specInfo.NumLines = bytes.Count(spec, []byte{'\n'}) + 1
 
-	// Pre-process JSON escapes that YAML parsers do not accept even though
-	// they are valid JSON, while preserving the existing YAML-node parse path.
-	parseBytes := spec
+	// A valid JSON number can exceed float64. Preserve its numeric tag and
+	// source spelling before YAML resolution can turn it into a string.
+	var err error
 	if specInfo.SpecFileType == JSONFileType {
-		parseBytes = normalizeJSONForYAMLParser(spec)
+		if doc, ok := jsonnode.ParseJSON(spec); ok {
+			parsedSpec = *doc
+		} else {
+			err = yaml.Unmarshal(normalizeJSONForYAMLParser(spec), &parsedSpec)
+		}
+	} else {
+		err = yaml.Unmarshal(spec, &parsedSpec)
 	}
 
-	err := jsonnode.Unmarshal(parseBytes, &parsedSpec)
 	if err != nil {
 		if !bypass {
 			return nil, fmt.Errorf("unable to parse specification: %s", err.Error())

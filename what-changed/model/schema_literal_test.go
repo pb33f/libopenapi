@@ -41,3 +41,16 @@ func TestSchemaLiteralEdits(t *testing.T) {
 		require.Equal(t, 1, CompareSchemas(proxy(key+": 100, description: old"), proxy(key+": 1.0e+2, description: new")).TotalChanges())
 	}
 }
+
+func TestCompareLargeJSONExponents(t *testing.T) {
+	doc := func(value string) string {
+		return `{"openapi":"3.1.0","info":{"title":"Metrics","version":"1"},"paths":{"/metrics":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"number","maximum":` + value + `}}}},"responses":{"204":{"description":"ok"}}}}}}`
+	}
+	for _, tt := range []struct{ a, b string }{{"1e310", "1e309"}, {"1e-399", "1e-400"}, {"1e90000000", "1e80000000"}} {
+		ch := compareUsageDocuments(t, doc(tt.a), doc(tt.b))
+		require.NotNil(t, ch)
+		require.Equal(t, 1, ch.TotalBreakingChanges())
+		require.Equal(t, tt.a, ch.GetAllChanges()[0].Original)
+		require.Equal(t, tt.b, ch.GetAllChanges()[0].New)
+	}
+}

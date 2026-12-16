@@ -5,6 +5,7 @@ package base
 
 import (
 	"hash/maphash"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -348,7 +349,7 @@ func hashSchemaInt(h *maphash.Hash, label string, value int64) {
 func hashSchemaNumber(h *maphash.Hash, label string, value float64, node *yaml.Node) {
 	if node != nil {
 		token := utils.NodeAlias(node).Value
-		if parsed, err := strconv.ParseFloat(token, 64); err == nil && parsed == value {
+		if parsed, err := strconv.ParseFloat(token, 64); parsed == value && (err == nil || math.IsInf(parsed, 0)) {
 			if n, ok := utils.ParseBoundedRat(token); ok {
 				token = n.RatString()
 			}
