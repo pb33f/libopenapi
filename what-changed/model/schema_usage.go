@@ -35,20 +35,55 @@ type lazyContract struct {
 	original bool
 	once     sync.Once
 	graph    *contractIndex
+	schemas  func() map[string]*base.SchemaProxy
 }
 
-// Only skip a bare reference resolved to the exact declaration in this
-// document. A fragment in an external file can have the same spelling.
+// Look up declarations in the model being compared. The index can still
+// contain components that failed to build and cannot report their own edits.
+func componentDeclarations(doc *v3.Document) func() map[string]*base.SchemaProxy {
+	if doc.Components.IsEmpty() || doc.Components.Value == nil || doc.Components.Value.Schemas.Value == nil {
+		return nil
+	}
+	schemas := doc.Components.Value.Schemas.Value
+	return sync.OnceValue(func() map[string]*base.SchemaProxy {
+		byName := make(map[string]*base.SchemaProxy, schemas.Len())
+		for name, schema := range schemas.FromOldest() {
+			byName[name.Value] = schema.Value
+		}
+		return byName
+	})
+}
+
+// Only bare local references can defer to the declaration. Some proxies keep
+// the authored reference node, while others already point at the resolved node.
 func (l *lazyContract) ownsSchema(p *base.SchemaProxy) bool {
-	if l.idx == nil || p.GetIndex() != l.idx || !strings.HasPrefix(p.GetReference(), "#/components/schemas/") {
+	if l.schemas == nil || l.idx == nil || p.GetIndex() != l.idx {
 		return false
 	}
 	ref := p.GetReferenceNode()
 	if ref == nil || len(ref.Content) != 2 {
 		return false
 	}
-	target := l.idx.GetAllComponentSchemas()[p.GetReference()]
-	return target != nil && target.Node == p.GetValueNode()
+	const prefix = "#/components/schemas/"
+	name, ok := strings.CutPrefix(p.GetReference(), prefix)
+	if !ok {
+		return false
+	}
+	declarations := l.schemas()
+	for range len(declarations) {
+		target := declarations[name]
+		if target == nil {
+			return false
+		}
+		if !target.IsReference() {
+			return p.GetValueNode() == ref || p.GetValueNode() == target.GetValueNode()
+		}
+		name, ok = strings.CutPrefix(target.GetReference(), prefix)
+		if !ok || len(target.GetReferenceNode().Content) != 2 {
+			return false
+		}
+	}
+	return false
 }
 
 func (l *lazyContract) load() *contractIndex {
@@ -59,12 +94,12 @@ func (l *lazyContract) load() *contractIndex {
 	return l.graph
 }
 
-func newDocumentComparison(left, right *index.SpecIndex) documentComparison {
+func newDocumentComparison(left, right *v3.Document) documentComparison {
 	return documentComparison{
 		rules: GetActiveBreakingRulesConfig(),
 		indexes: &comparisonIndexes{
-			left:  lazyContract{idx: left, original: true},
-			right: lazyContract{idx: right},
+			left:  lazyContract{idx: left.Index, original: true, schemas: componentDeclarations(left)},
+			right: lazyContract{idx: right.Index, schemas: componentDeclarations(right)},
 		},
 	}
 }
