@@ -407,6 +407,11 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 			case v3.UnevaluatedPropertiesLabel:
 				if !(utils.IsNodeBoolValue(value) && utils.NodeAlias(value).Value == "true") {
 					sameInstance = sharedSchema
+					// A branch can be required for its annotations even when
+					// another branch accepts the same object.
+					if vertex != nil {
+						vertex.checksEvaluation = true
+					}
 				}
 			case v3.RefLabel:
 				hasRef = true
@@ -504,10 +509,7 @@ func (w *usageWalker) operationField(key string, value *yaml.Node, inherited sch
 func (w *usageWalker) schemaField(key string, value *yaml.Node, dir, sameInstance schemaDirection) {
 	switch key {
 	case v3.AnyOfLabel:
-		if w.graph != nil {
-			w.edge.ambiguous = !w.exclusiveBranches(value)
-		}
-		w.each(value, schemaObject, sameInstance)
+		w.walkUnion(value, sameInstance, w.graph != nil && w.exclusiveBranches(value))
 	case v3.AllOfLabel, v3.DependentSchemasLabel:
 		w.each(value, schemaObject, sameInstance)
 	case v3.ThenLabel, v3.ElseLabel:
@@ -527,12 +529,12 @@ func (w *usageWalker) schemaField(key string, value *yaml.Node, dir, sameInstanc
 		// match at the same time cannot interfere with each other, so they keep the direction, as with anyOf.
 		// An input and an output can share a union whose branches are disjoint.
 		exclusive := !w.sharedUnions && (sameInstance != sharedSchema || w.graph != nil) && w.exclusiveBranches(value)
-		w.edge.ambiguous = !exclusive
+
 		if exclusive && sameInstance != sharedSchema {
 			w.madeExclusive = true
 			w.each(value, schemaObject, sameInstance)
 		} else {
-			w.each(value, schemaObject, sharedSchema)
+			w.walkUnion(value, sharedSchema, exclusive)
 		}
 	case v3.SchemaDialectLabel:
 		if !knownUsageDialect(value) {

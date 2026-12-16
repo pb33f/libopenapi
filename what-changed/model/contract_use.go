@@ -37,19 +37,21 @@ type ChangeUse struct {
 type useEdge struct {
 	parent    *useVertex
 	object    usageObject
-	ambiguous bool
+	guard     unionGuard
+	overlap   uint32
 	key, name string
 }
 
 // Incoming edges point directly at their parent. The dense id lets each
 // worker track cycles without a node lookup at every step.
 type useVertex struct {
-	node        *yaml.Node
-	edges       []useEdge
-	first       [1]useEdge
-	id          int
-	unsafeScope bool
-	origin      atomic.Pointer[useOrigin]
+	node             *yaml.Node
+	edges            []useEdge
+	first            [1]useEdge
+	id               int
+	unsafeScope      bool
+	checksEvaluation bool
+	origin           atomic.Pointer[useOrigin]
 }
 
 type contractIndex struct {
@@ -60,6 +62,7 @@ type contractIndex struct {
 	aliases       bool
 	scratchMu     sync.Mutex
 	original      bool
+	overlaps      []objectOverlap
 	propertySites sync.Map // referenced schema -> func() []useSite
 }
 
@@ -156,6 +159,8 @@ type useSite struct {
 	refs               []string
 	scope              *yaml.Node
 	negated, uncertain bool
+	mask               unionGuard
+	overlap            uint32
 	masks              enumMasks
 }
 
@@ -164,19 +169,34 @@ type useSite struct {
 type contractRoute struct {
 	scope                      *yaml.Node
 	nested, negated, uncertain bool
+	mask                       unionGuard
+	overlap                    uint32
 }
 
 func (r contractRoute) ascend(e useEdge) contractRoute {
 	if e.object != schemaObject {
 		return r
 	}
-	r.uncertain = r.uncertain || e.parent.unsafeScope
+	r.uncertain = r.uncertain || e.parent.unsafeScope ||
+		e.parent.checksEvaluation && (r.mask != unmasked || e.guard != unmasked)
 	switch e.key {
 	case v3.NotLabel:
 		r.negated = !r.negated
 		r.nested = true
 	case v3.OneOfLabel, v3.AnyOfLabel:
-		r.uncertain = r.uncertain || e.ambiguous
+		if r.nested && r.mask == unmasked && (r.overlap == 0 || e.guard == possibleMask) {
+			r.overlap = e.overlap
+		} else if e.guard == possibleMask {
+			r.overlap = 0
+		}
+		switch e.guard {
+		case possibleMask, fullyMasked:
+			r.mask = max(r.mask, e.guard)
+		case complement:
+			r.negated = !r.negated
+		case unresolved:
+			r.uncertain = true
+		}
 	case v3.IfLabel, v3.ContainsLabel:
 		r.uncertain = true
 	case v3.AllOfLabel, v3.RefLabel:
@@ -268,27 +288,26 @@ func (t *traceScratch) chain(refs []string, count int) []string {
 }
 
 type traceMark struct {
-	active    bool
-	nested    bool
-	uncertain bool
+	active bool
+	routes uint8
 }
 
-// Below a property, the scope stays fixed. Remember the two common routes
+// Below a property, the scope stays fixed. Remember each form of overlap
 // by vertex and use the full key for other scopes and negated branches.
 func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute) bool {
 	if r.nested && !r.negated && r.scope == start {
 		m := &t.marks[parent.id]
-		hit := &m.nested
+		bit := uint8(1) << r.mask
 		if r.uncertain {
-			hit = &m.uncertain
+			bit = 1 << unresolved
 		}
-		if *hit {
+		if m.routes&bit != 0 {
 			return true
 		}
-		if !m.nested && !m.uncertain {
+		if m.routes == 0 {
 			t.touched = append(t.touched, parent.id)
 		}
-		*hit = true
+		m.routes |= bit
 		return false
 	}
 	k := visitKey{parent, r}
@@ -352,7 +371,27 @@ func (g *contractIndex) trace(root *useVertex, nested bool) []useSite {
 			sites[i].scope = nil
 		}
 	}
-	slices.SortFunc(sites, func(a, b useSite) int { return strings.Compare(a.identity, b.identity) })
+	// A direct route remains effective even if a second path to the
+	// same value goes through a union. Preserve unsafe scopes and
+	// prefer the strongest positive proof independent of field order.
+	slices.SortFunc(sites, func(a, b useSite) int {
+		if n := strings.Compare(a.identity, b.identity); n != 0 {
+			return n
+		}
+		if a.negated != b.negated {
+			if a.negated {
+				return 1
+			}
+			return -1
+		}
+		if a.uncertain != b.uncertain {
+			if a.uncertain {
+				return -1
+			}
+			return 1
+		}
+		return int(a.mask) - int(b.mask)
+	})
 	sites = slices.CompactFunc(sites, func(a, b useSite) bool {
 		return a.identity == b.identity && a.scope == b.scope && a.negated == b.negated
 	})
@@ -370,7 +409,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool) []useSite {
 }
 
 func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, referenced bool, r contractRoute) useSite {
-	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain}
+	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain, mask: r.mask, overlap: r.overlap}
 	var outer *useVertex
 	if referenced && !g.aliases && r.scope == node {
 		for i := len(path) - 1; i >= 0; i-- {

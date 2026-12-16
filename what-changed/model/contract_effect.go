@@ -110,6 +110,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	}
 	positions := make([]location, len(left))
 	breaking := false
+	var proof overlapProof
 	// Match retained uses by operation and parameter identity. Added and
 	// removed operations are classified separately by the document comparator.
 	j := 0
@@ -126,7 +127,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			continue
 		}
 		change := unknownEffect
-		if !a.uncertain && !b.uncertain && a.negated == b.negated {
+		if !a.uncertain && !b.uncertain && a.negated == b.negated && (a.mask == fullyMasked) == (b.mask == fullyMasked) {
 			change = effect(a, b)
 			if a.negated {
 				switch change {
@@ -140,9 +141,28 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		if change == "" {
 			return
 		}
+		if a.mask == fullyMasked && b.mask == fullyMasked && !a.uncertain && !b.uncertain {
+			change = equivalent
+		}
 		breaks := change == replaced || change == narrower && a.flow == "input" || change == wider && a.flow == "output"
 		if change == unknownEffect {
 			breaks = ch.Breaking
+		} else if change != equivalent && (a.mask == possibleMask || b.mask == possibleMask) {
+			// An overlapping anyOf can hide the edit. Preserve a safe
+			// direction even when a strict set difference is unproven.
+			guard := possibleMask
+			switch change {
+			case narrower:
+				guard = proof.guard(a, b)
+			case wider:
+				guard = proof.guard(b, a)
+			}
+			switch guard {
+			case fullyMasked:
+				change, breaks = equivalent, false
+			case possibleMask:
+				change = unknownEffect
+			}
 		}
 		u := ChangeUse{At: b.at, Flow: a.flow, Effect: change, Breaking: breaks, References: b.refs}
 		// Copy positions so a retained report cannot pin an entire parser slab.
@@ -270,7 +290,21 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 			return equivalent
 		}
 		return constraintEffect(!added)
-	case v3.TypeLabel, v3.NullableLabel:
+	case v3.NullableLabel:
+		// Nullable changes only membership of null. A simultaneous type
+		// replacement has its own edit and must not be attributed twice.
+		if a.graph.nullable == b.graph.nullable {
+			if !a.graph.nullable {
+				return equivalent
+			}
+			null := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+			before := old.Nullable.Value && !old.Type.IsEmpty() && !a.excludes(nil, null)
+			after := next.Nullable.Value && !next.Type.IsEmpty() && !b.excludes(nil, null)
+			return booleanEffect(after, before)
+		}
+		// A dialect migration can encode the same nullability in type.
+		fallthrough
+	case v3.TypeLabel:
 		if sameFiniteDomain(old, next, a, b) {
 			return equivalent
 		}
