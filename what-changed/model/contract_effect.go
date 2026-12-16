@@ -65,6 +65,10 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 		if fields == nil && (ch.Property == v3.RequiredLabel || ch.Property == v3.PropertiesLabel) {
 			fields = &propertyIndex{old: exactFields(old), next: exactFields(next)}
 		}
+		// A run of references to the same value can share the constraint
+		// evaluation. A local restriction or a different flow starts a new run.
+		var lastOld, lastNew *yaml.Node
+		var lastFlow, result string
 		d.classify(ch, CompSchema, l, r, func(a, b useSite) string {
 			if a.scope == nil {
 				a.scope = old.RootNode
@@ -72,8 +76,12 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 			if b.scope == nil {
 				b.scope = next.RootNode
 			}
-			a.masks, b.masks = oldMasks, nextMasks
-			return schemaEffect(ch, old, next, fields, a, b)
+			if a.scope != lastOld || b.scope != lastNew || a.flow != lastFlow {
+				lastOld, lastNew, lastFlow = a.scope, b.scope, a.flow
+				a.masks, b.masks = oldMasks, nextMasks
+				result = schemaEffect(ch, old, next, fields, a, b)
+			}
+			return result
 		})
 	}
 }
