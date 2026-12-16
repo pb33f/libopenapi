@@ -23,6 +23,8 @@ import (
 
 // DocumentChanges represents all the changes made to an OpenAPI document.
 type DocumentChanges struct {
+	// ExternalSchemaChanges groups edits to retained external schemas by resource reference, including the fragment.
+	ExternalSchemaChanges map[string]*SchemaChanges `json:"externalSchemas,omitempty" yaml:"externalSchemas,omitempty"`
 	*PropertyChanges
 	InfoChanges                *InfoChanges                  `json:"info,omitempty" yaml:"info,omitempty"`
 	PathsChanges               *PathsChanges                 `json:"paths,omitempty" yaml:"paths,omitempty"`
@@ -42,6 +44,9 @@ func (d *DocumentChanges) TotalChanges() int {
 	}
 
 	c := d.PropertyChanges.TotalChanges()
+	for _, ch := range d.ExternalSchemaChanges {
+		c += ch.TotalChanges()
+	}
 	if d.InfoChanges != nil {
 		c += d.InfoChanges.TotalChanges()
 	}
@@ -80,6 +85,9 @@ func (d *DocumentChanges) GetAllChanges() []*Change {
 
 	var changes []*Change
 	changes = append(changes, d.Changes...)
+	for _, ch := range d.ExternalSchemaChanges {
+		changes = append(changes, ch.GetAllChanges()...)
+	}
 	if d.InfoChanges != nil {
 		changes = append(changes, d.InfoChanges.GetAllChanges()...)
 	}
@@ -117,6 +125,9 @@ func (d *DocumentChanges) TotalBreakingChanges() int {
 	}
 
 	c := d.PropertyChanges.TotalBreakingChanges()
+	for _, ch := range d.ExternalSchemaChanges {
+		c += ch.TotalBreakingChanges()
+	}
 	if d.InfoChanges != nil {
 		c += d.InfoChanges.TotalBreakingChanges()
 	}
@@ -240,6 +251,7 @@ func CompareDocuments(l, r any) *DocumentChanges {
 		lDoc := l.(*v3.Document)
 		rDoc := r.(*v3.Document)
 		d := newDocumentComparison(lDoc, rDoc)
+		dc.ExternalSchemaChanges = d.compareExternalSchemas()
 
 		// version
 		addPropertyCheck(&props, lDoc.Version.ValueNode, rDoc.Version.ValueNode,

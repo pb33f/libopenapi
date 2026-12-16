@@ -229,5 +229,8 @@ func (d documentComparison) comparePaths(l, r any) *PathsChanges {
 		pc.ExtensionChanges = CompareExtensions(lExt, rExt)
 	}
 	pc.PropertyChanges = NewPropertyChanges(changes)
+	if d.indexes != nil && d.indexes.external != nil && pc.TotalChanges() == 0 {
+		return nil
+	}
 	return pc
 }

@@ -225,6 +225,14 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 		}
 		return constraintEffect(added)
 	case v3.PropertiesLabel:
+		// Giving an unconstrained output property a type can only restrict
+		// its values. Keep the locations of this compatible change.
+		if added && a.flow == "output" && old.AdditionalProperties.Value == nil &&
+			old.PatternProperties.Value == nil && old.UnevaluatedProperties.IsEmpty() {
+			if field := fields.next[ch.New]; field != nil && usageField(field.GetValueNode(), v3.TypeLabel) != nil {
+				return narrower
+			}
+		}
 		if !added || old.AdditionalProperties.Value == nil || old.PatternProperties.Value != nil {
 			return ""
 		}

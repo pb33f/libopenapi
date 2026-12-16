@@ -1,0 +1,222 @@
+// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// SPDX-License-Identifier: MIT
+
+package model
+
+import (
+	"context"
+	"maps"
+	"net/url"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/libopenapi/datamodel/low/base"
+	"github.com/pb33f/libopenapi/index"
+)
+
+type externalComparison struct {
+	roots map[schemaComparisonPair]*base.SchemaProxy
+	refs  map[string]bool
+	paths map[*yaml.Node]string
+}
+
+type externalSchema struct {
+	name   string
+	target *index.Reference
+}
+
+// Look up only loaded schema references. Examples, extensions and references
+// to other OpenAPI objects must never be compared as schemas.
+func (l *lazyContract) externalSchemas() map[string]externalSchema {
+	idx := l.idx
+	if idx == nil || idx.GetRolodex() == nil || len(idx.GetRolodex().GetIndexes()) == 0 {
+		return nil
+	}
+	result := make(map[string]externalSchema)
+	seen := make(map[*yaml.Node]bool)
+	var mapped externalReferences
+	children := make(map[*index.SpecIndex]map[string][]*yaml.Node)
+	var add func(*index.SpecIndex, string, *yaml.Node)
+	add = func(owner *index.SpecIndex, parent string, n *yaml.Node) {
+		if n == nil || len(n.Content) != 2 || n.Content[0].Value != "$ref" {
+			return
+		}
+		ref := n.Content[1].Value
+		target := mapped.lookup(owner)[ref]
+		if owner != idx && strings.HasPrefix(ref, "#/") {
+			target = owner.FindComponentInRoot(context.Background(), ref)
+		}
+		if target == nil || target.Index == nil || target.Index == idx || target.Node == nil {
+			return
+		}
+		name := externalSchemaName(parent, ref)
+		key := strings.TrimPrefix(name, "./")
+		if prev, ok := result[key]; ok {
+			if prev.target == nil || prev.target.Node != target.Node {
+				result[key] = externalSchema{}
+				return
+			}
+			if prev.name < name {
+				return
+			}
+		}
+		result[key] = externalSchema{name, target}
+		if seen[target.Node] {
+			return
+		}
+		seen[target.Node] = true
+		child := target.Index
+		if children[child] == nil {
+			children[child] = schemaReferencesByFragment(child)
+		}
+		_, frag, _ := strings.Cut(ref, "#")
+		for _, r := range children[child]["#"+frag] {
+			add(child, name, r)
+		}
+	}
+	if l.schemas != nil {
+		for _, p := range l.schemas() {
+			if p != nil {
+				add(idx, "", p.GetReferenceNode())
+			}
+		}
+	}
+	for _, r := range idx.GetAllReferenceSchemas() {
+		add(idx, "", r.Node)
+	}
+	return result
+}
+
+// Index the reference locations once per file. A local definition
+// affects an enclosing schema only when reached by a reference.
+func schemaReferencesByFragment(idx *index.SpecIndex) map[string][]*yaml.Node {
+	byFragment := make(map[string][]*yaml.Node)
+	for _, r := range idx.GetAllReferenceSchemas() {
+		for ptr := r.Definition; ; {
+			slash := strings.LastIndexByte(ptr, '/')
+			if slash < 0 {
+				break
+			}
+			ptr = ptr[:slash]
+			if strings.HasSuffix(ptr, "/$defs") || strings.HasSuffix(ptr, "/definitions") {
+				break
+			}
+			byFragment[ptr] = append(byFragment[ptr], r.Node)
+		}
+	}
+	return byFragment
+}
+
+// Keep the logical resource relative to the entry document, independent
+// of the local directory in which each revision was opened.
+func externalSchemaName(parent, ref string) string {
+	if parent == "" {
+		return ref
+	}
+	if strings.HasPrefix(ref, "#") {
+		base, _, _ := strings.Cut(parent, "#")
+		return base + ref
+	}
+	if base, err := url.Parse(parent); err == nil && base.IsAbs() {
+		if resolved, err := base.Parse(ref); err == nil {
+			return resolved.String()
+		}
+	}
+	if path.IsAbs(ref) || strings.Contains(ref, "://") {
+		return ref
+	}
+	parent, _, _ = strings.Cut(parent, "#")
+	name, fragment, hasFragment := strings.Cut(ref, "#")
+	name = path.Join(path.Dir(parent), name)
+	if hasFragment {
+		name += "#" + fragment
+	}
+	return name
+}
+
+// A stable reference can conceal an edit even when both entry documents
+// hash identically. Register every retained target before comparing any of
+// them. An enclosing object can also contain a separately reached fragment.
+func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
+	left := d.indexes.left.externalSchemas()
+	if len(left) == 0 {
+		return nil
+	}
+	right := d.indexes.right.externalSchemas()
+	type comparison struct {
+		source        externalSchema
+		before, after *base.SchemaProxy
+	}
+	var pending []comparison
+	for _, key := range slices.Sorted(maps.Keys(left)) {
+		a, b := left[key].target, right[key].target
+		if a == nil || b == nil {
+			continue
+		}
+		pair := schemaComparisonPair{a.Node, b.Node}
+		if d.indexes.external != nil && d.indexes.external.roots[pair] != nil {
+			d.indexes.external.refs[key] = true
+			continue
+		}
+		l, r := new(base.SchemaProxy), new(base.SchemaProxy)
+		if l.Build(context.Background(), nil, a.Node, a.Index) != nil ||
+			r.Build(context.Background(), nil, b.Node, b.Index) != nil ||
+			l.IsReference() || r.IsReference() || l.Schema() == nil || r.Schema() == nil {
+			continue
+		}
+		if d.indexes.external == nil {
+			d.indexes.external = &externalComparison{roots: make(map[schemaComparisonPair]*base.SchemaProxy), refs: make(map[string]bool), paths: make(map[*yaml.Node]string)}
+		}
+		d.indexes.external.roots[pair] = l
+		d.indexes.external.refs[key] = true
+		pending = append(pending, comparison{right[key], l, r})
+	}
+	var changes map[string]*SchemaChanges
+	for _, cmp := range pending {
+		name, b := cmp.source.name, cmp.source.target
+		paths := d.indexes.external.paths
+		if _, ok := paths[b.Node]; !ok {
+			paths[b.Node] = b.Path
+			for _, item := range b.Index.GetAllSchemas() {
+				paths[item.Node] = item.Path
+			}
+		}
+		if ch := d.compareSchemas(cmp.before, cmp.after); ch != nil {
+			if changes == nil {
+				changes = make(map[string]*SchemaChanges)
+			}
+			changes[name] = ch
+			for _, edit := range ch.GetAllChanges() {
+				edit.SchemaResource = name
+				edit.Type = "schema"
+				if edit.Path == "" {
+					edit.Path = paths[b.Node]
+				}
+				if edit.Context != nil && edit.Context.DocumentLocation == "" {
+					edit.Context.DocumentLocation = b.Index.GetSpecAbsolutePath()
+				}
+			}
+		}
+	}
+	return changes
+}
+
+// Component proxies can hold the authored mapping. Proxies reached through
+// operations or properties can already point into the external file.
+func (i *comparisonIndexes) ownsExternal(l, r *base.SchemaProxy) bool {
+	if i.external == nil {
+		return false
+	}
+	for _, p := range []*base.SchemaProxy{l, r} {
+		if ref := p.GetReferenceNode(); ref == nil || len(ref.Content) != 2 {
+			return false
+		}
+	}
+	if i.external.roots[schemaComparisonPair{l.GetValueNode(), r.GetValueNode()}] != nil {
+		return true
+	}
+	key := strings.TrimPrefix(l.GetReference(), "./")
+	return l.GetIndex() == i.left.idx && r.GetIndex() == i.right.idx && i.external.refs[key] && key == strings.TrimPrefix(r.GetReference(), "./")
+}

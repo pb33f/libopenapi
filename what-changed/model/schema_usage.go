@@ -28,6 +28,7 @@ type documentComparison struct {
 
 type comparisonIndexes struct {
 	left, right lazyContract
+	external    *externalComparison
 }
 
 type lazyContract struct {
@@ -189,7 +190,7 @@ type usageWalker struct {
 	// as the ones made elsewhere: a oneOf in them is shared.
 	droppedVisited [schemaObject + 1]schemaUsage
 	targets        map[string]*yaml.Node
-	mapped         map[*index.SpecIndex]map[string]*index.Reference
+	mapped         externalReferences
 	unknown        bool
 	// nullable adds null to the types of a schema. Only OpenAPI 3.0 defines it, so it is kept when the version is unknown.
 	nullable bool
@@ -430,7 +431,7 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	for key, value := range usageFields(node) {
 		if w.graph != nil {
 			w.edge = useEdge{parent: vertex, key: key, object: object}
-			if object == schemaObject && (key == v3.DynamicRefLabel || key == "$recursiveRef" || key == "$id" || key == v3.DiscriminatorLabel || key == v3.SchemaDialectLabel && !knownUsageDialect(value)) {
+			if object == schemaObject && (key == v3.DynamicRefLabel || key == "$recursiveRef" || key == "$id" && !isSchemaRoot(w.index, node) || key == v3.DiscriminatorLabel || key == v3.SchemaDialectLabel && !knownUsageDialect(value)) {
 				vertex.unsafeScope = true
 			}
 		}
@@ -729,30 +730,7 @@ func (w *usageWalker) localTarget(ref string) *yaml.Node {
 // pointer in an external file is relative to that file, never to the API root.
 // Keep the conservative required-property fallback for multi-file documents.
 func (w *usageWalker) walkMapped(value *yaml.Node, ref string, object usageObject, dir schemaDirection) {
-	if w.mapped == nil {
-		w.mapped = make(map[*index.SpecIndex]map[string]*index.Reference)
-	}
-	refs := w.mapped[w.index]
-	if refs == nil {
-		refs = make(map[string]*index.Reference)
-		for _, pair := range w.index.GetMappedReferencesSequenced() {
-			if pair == nil || pair.OriginalReference == nil || pair.Reference == nil {
-				continue
-			}
-			key := pair.OriginalReference.RawRef
-			if !utils.IsExternalRef(key) {
-				continue
-			}
-			if prior, ok := refs[key]; ok && (prior == nil || prior.Node != pair.Reference.Node) {
-				// The same text can resolve differently under distinct resource IDs.
-				refs[key] = nil
-				continue
-			}
-			refs[key] = pair.Reference
-		}
-		w.mapped[w.index] = refs
-	}
-	target := refs[ref]
+	target := w.mapped.lookup(w.index)[ref]
 	if target == nil || target.Index == nil || target.Node == nil {
 		return
 	}
@@ -761,4 +739,57 @@ func (w *usageWalker) walkMapped(value *yaml.Node, ref string, object usageObjec
 	w.index, w.targets = target.Index, make(map[string]*yaml.Node)
 	w.walkReached(target.Node, object, dir, true)
 	w.index, w.targets = previous, local
+}
+
+type externalReferences struct {
+	byIndex map[*index.SpecIndex]map[string]*index.Reference
+	owners  map[string]*index.SpecIndex
+}
+
+func (m *externalReferences) lookup(idx *index.SpecIndex) map[string]*index.Reference {
+	if refs := m.byIndex[idx]; refs != nil {
+		return refs
+	}
+	if m.byIndex == nil {
+		m.byIndex = make(map[*index.SpecIndex]map[string]*index.Reference)
+	}
+	refs := make(map[string]*index.Reference)
+	m.byIndex[idx] = refs
+	for _, pair := range idx.GetMappedReferencesSequenced() {
+		if pair == nil || pair.OriginalReference == nil || pair.Reference == nil {
+			continue
+		}
+		key := pair.OriginalReference.RawRef
+		if !utils.IsExternalRef(key) {
+			continue
+		}
+		if prior, ok := refs[key]; ok && (prior == nil || prior.Node != pair.Reference.Node) {
+			// The same text can resolve differently under distinct resource IDs.
+			refs[key] = nil
+			continue
+		}
+		target := pair.Reference
+		// A previously loaded file can supply the target node without its
+		// index. Recover the owner from the same rolodex without reopening
+		// the file or mutating the shared reference.
+		if target.Index == nil && idx.GetRolodex() != nil {
+			if m.owners == nil {
+				m.owners = make(map[string]*index.SpecIndex)
+				for _, owner := range idx.GetRolodex().GetIndexes() {
+					m.owners[owner.GetSpecAbsolutePath()] = owner
+				}
+			}
+			location, _, _ := strings.Cut(target.FullDefinition, "#")
+			if owner := m.owners[location]; owner != nil {
+				target = &index.Reference{Node: target.Node, Index: owner, Path: target.Path}
+			}
+		}
+		refs[key] = target
+	}
+	return refs
+}
+
+func isSchemaRoot(idx *index.SpecIndex, node *yaml.Node) bool {
+	root := idx.GetRootNode()
+	return root == node || root != nil && root.Kind == yaml.DocumentNode && len(root.Content) == 1 && root.Content[0] == node
 }

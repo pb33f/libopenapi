@@ -194,3 +194,262 @@ components:
 		})
 	}
 }
+
+func TestCompareRetainedExternalSchema(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: Rail, version: '1'}
+paths:
+  /bookings:
+    get:
+      responses:
+        '200':
+          description: Booking
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Booking'}
+  /tickets:
+    get:
+      responses:
+        '200':
+          description: Ticket
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Ticket'}
+components:
+  schemas:
+    Booking: {$ref: './booking.json'}
+    Ticket:
+      type: object
+      properties:
+        booking: {$ref: '#/components/schemas/Booking'}
+`
+	const booking = `{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rail.example.com/booking.json",
+  "type": "object",
+  "required": ["seat"],
+  "properties": {
+    "seat": {"type": "string"}
+  }
+}`
+	const ref = "./booking.json"
+	direct := strings.ReplaceAll(spec, "#/components/schemas/Booking", ref)
+	direct = strings.Replace(direct, "    Booking: {$ref: './booking.json'}\n", "", 1)
+	for _, quick := range []bool{false, true} {
+		doc := func(root, schema string) Document {
+			cfg := externalRegressionConfig(t, map[string]string{"booking.json": schema})
+			cfg.SpecFilePath = filepath.Join(cfg.BasePath, "api.yaml")
+			cfg.UseSchemaQuickHash = quick
+			d, err := NewDocumentWithConfiguration([]byte(root), cfg)
+			require.NoError(t, err)
+			t.Cleanup(d.Release)
+			return d
+		}
+		for _, tc := range []struct {
+			name, root, schema, effect string
+			uses, breaks               int
+		}{
+			{"component", spec, strings.Replace(booking, "string", "integer", 1), "replaced", 2, 1},
+			{"direct and nested", direct, strings.Replace(booking, "string", "integer", 1), "replaced", 2, 1},
+			{"repair", spec, strings.Replace(booking, `"seat":`, `"seatNumber": {"type": "integer"}, "seat":`, 1), "narrowed", 2, 0},
+			{"unused", spec[:strings.Index(spec, "paths:")] + "paths: {}\n" + spec[strings.Index(spec, "components:\n"):], strings.Replace(booking, "string", "integer", 1), "", 0, 1},
+		} {
+			t.Run(fmt.Sprintf("%s/quick=%t", tc.name, quick), func(t *testing.T) {
+				changes, err := CompareDocuments(doc(tc.root, booking), doc(tc.root, tc.schema))
+				require.NoError(t, err)
+				require.Equal(t, 1, changes.TotalChanges())
+				require.Equal(t, tc.breaks, changes.TotalBreakingChanges())
+				ch := changes.GetAllChanges()[0]
+				require.Equal(t, "booking.json", filepath.Base(ch.Context.DocumentLocation))
+				require.Len(t, ch.GetUses(), tc.uses)
+				if tc.breaks != 0 {
+					require.Equal(t, "type", ch.Property)
+					require.Equal(t, "integer", ch.New)
+					require.Equal(t, "$.properties.seat", ch.Path)
+				} else {
+					require.Equal(t, "seatNumber", ch.New)
+				}
+				for i, use := range ch.GetUses() {
+					require.Equal(t, tc.effect, use.Effect)
+					require.Equal(t, "output", use.Flow)
+					require.Equal(t, tc.breaks != 0, use.Breaking)
+					require.Equal(t, []int{11, 19}[i], *use.Context.NewLine)
+					require.Equal(t, *use.Context.OriginalLine, *use.Context.NewLine)
+					require.Contains(t, use.At, []string{"~1bookings/", "~1tickets/"}[i])
+					want := []string{ref}
+					if tc.root == spec {
+						want = append([]string{"#/components/schemas/Booking"}, want...)
+					}
+					if i == 1 {
+						want = append([]string{"#/components/schemas/Ticket"}, want...)
+					}
+					require.Equal(t, want, use.References)
+				}
+				same, err := CompareDocuments(doc(tc.root, booking), doc(tc.root, booking))
+				require.NoError(t, err)
+				require.Nil(t, same)
+			})
+		}
+	}
+}
+
+func TestExternalFragmentsAndRefSpelling(t *testing.T) {
+	const source = `openapi: 3.1.0
+info: {title: Rail, version: '1'}
+paths: {}
+components:
+  schemas:
+    Seat: {$ref: './fields.yaml#/$defs/Seat'}
+    Alias: {$ref: './fields.yaml#/$defs/Seat'}
+    Ticket: {$ref: './fields.yaml#/$defs/Ticket'}
+    Other: {$ref: './other.yaml#/$defs/Seat'}
+`
+	for _, quick := range []bool{false, true} {
+		doc := func(api, typ string) Document {
+			content := "$defs:\n  Seat: {type: " + typ + "}\n  Ticket: {type: " + typ + "}\n"
+			cfg := externalRegressionConfig(t, map[string]string{"fields.yaml": content, "other.yaml": content})
+			cfg.SpecFilePath = filepath.Join(cfg.BasePath, "api.yaml")
+			cfg.UseSchemaQuickHash = quick
+			d, err := NewDocumentWithConfiguration([]byte(api), cfg)
+			require.NoError(t, err)
+			t.Cleanup(d.Release)
+			return d
+		}
+		left := doc(source, "string")
+		right := doc(strings.Replace(source, "./other.yaml", "other.yaml", 1), "integer")
+		result, err := CompareDocuments(left, right)
+		require.NoError(t, err)
+		require.Equal(t, 4, result.TotalChanges())
+		require.Equal(t, 3, result.TotalBreakingChanges())
+		var names []string
+		for _, edit := range result.GetAllChanges() {
+			if edit.Property == "$ref" {
+				require.Equal(t, "other.yaml#/$defs/Seat", edit.New)
+				continue
+			}
+			require.Equal(t, "type", edit.Property)
+			require.NotEmpty(t, edit.Path)
+			names = append(names, edit.SchemaResource)
+		}
+		require.ElementsMatch(t, []string{"./fields.yaml#/$defs/Seat", "./fields.yaml#/$defs/Ticket", "other.yaml#/$defs/Seat"}, names)
+	}
+}
+
+func TestTransitiveExternalSchemaComparison(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: Rail, version: '1'}
+paths:
+  /bookings:
+    get:
+      responses:
+        '200':
+          description: Booking
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Booking'}
+components:
+  schemas:
+    Booking: {$ref: './rail/booking.yaml'}
+`
+	for _, quick := range []bool{false, true} {
+		doc := func(api, typ string) Document {
+			cfg := externalRegressionConfig(t, map[string]string{
+				"rail/booking.yaml": "type: object\nproperties:\n  data: {$ref: './fields.yaml'}\n",
+				"rail/fields.yaml":  "type: object\nproperties:\n  seat: {type: " + typ + "}\n",
+			})
+			cfg.UseSchemaQuickHash = quick
+			cfg.SpecFilePath = filepath.Join(cfg.BasePath, "api.yaml")
+			d, err := NewDocumentWithConfiguration([]byte(api), cfg)
+			require.NoError(t, err)
+			t.Cleanup(d.Release)
+			return d
+		}
+		for _, extra := range []string{"", "    Fields: {$ref: './rail/fields.yaml'}\n", "    Seat: {$ref: './rail/fields.yaml#/properties/seat'}\n"} {
+			changes, err := CompareDocuments(doc(spec+extra, "string"), doc(spec+extra, "integer"))
+			require.NoError(t, err)
+			require.Equal(t, 1, changes.TotalChanges(), "quick %v %s", quick, extra)
+			ch := changes.GetAllChanges()[0]
+			require.Equal(t, "fields.yaml", filepath.Base(ch.Context.DocumentLocation))
+			require.Contains(t, ch.SchemaResource, "rail/fields.yaml")
+			require.Equal(t, "$.properties.seat", ch.Path)
+			require.Len(t, ch.GetUses(), 1)
+			require.Equal(t, []string{"#/components/schemas/Booking", "./rail/booking.yaml", "./fields.yaml"}, ch.GetUses()[0].References)
+		}
+		renamed := strings.Replace(spec, "./rail/booking.yaml", "rail/booking.yaml", 1)
+		changes, err := CompareDocuments(doc(spec, "integer"), doc(renamed, "integer"))
+		require.NoError(t, err)
+		require.Equal(t, 1, changes.TotalChanges())
+		require.Equal(t, "$ref", changes.GetAllChanges()[0].Property)
+	}
+}
+
+func TestExternalSchemaEditPaths(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: Rail, version: '1'}
+paths:
+  /bookings:
+    get:
+      responses:
+        '200':
+          description: Booking
+          content:
+            application/json:
+              schema: {$ref: './booking.yaml'}
+`
+	const schema = `type: object
+properties:
+  first: {enum: [a, b]}
+  last: {enum: [a, b]}
+  outbound: {$ref: '#/$defs/Seat'}
+  inbound: {$ref: '#/$defs/Seat'}
+  traveller:
+    type: object
+    properties: {name: {type: string}}
+    required: [name]
+$defs:
+  Seat: {type: string}
+  Unused: {type: boolean}
+`
+	for _, quick := range []bool{false, true} {
+		doc := func(content string) Document {
+			cfg := externalRegressionConfig(t, map[string]string{"booking.yaml": content})
+			cfg.UseSchemaQuickHash = quick
+			cfg.SpecFilePath = filepath.Join(cfg.BasePath, "api.yaml")
+			d, err := NewDocumentWithConfiguration([]byte(spec), cfg)
+			require.NoError(t, err)
+			t.Cleanup(d.Release)
+			return d
+		}
+		for _, tc := range []struct {
+			old, new string
+			count    int
+		}{
+			{"[a, b]", "[a]", 2},
+			{"Seat: {type: string}", "Seat: {type: integer}", 1},
+			{"required: [name]", "required: []", 1},
+			{"Unused: {type: boolean}", "Unused: {type: number}", 0},
+		} {
+			changes, err := CompareDocuments(doc(schema), doc(strings.ReplaceAll(schema, tc.old, tc.new)))
+			require.NoError(t, err)
+			require.Equal(t, tc.count, changes.TotalChanges(), "%s quick=%t", tc.old, quick)
+			var paths []string
+			for _, ch := range changes.GetAllChanges() {
+				require.Len(t, ch.GetUses(), 1)
+				switch ch.Property {
+				case "type":
+					require.Contains(t, ch.Path, "Seat")
+					require.Equal(t, []string{"./booking.yaml", "#/$defs/Seat"}, ch.GetUses()[0].References)
+				case "required":
+					require.Contains(t, ch.Path, "traveller")
+				case "enum":
+					paths = append(paths, ch.Path)
+				default:
+					t.Fatalf("unexpected %s", ch.Property)
+				}
+			}
+			if tc.count == 2 {
+				require.ElementsMatch(t, []string{"$.properties.first", "$.properties.last"}, paths)
+			}
+		}
+	}
+}
