@@ -60,6 +60,20 @@ func checkParse(t testing.TB, data []byte) bool {
 	return true
 }
 
+func TestParseDenseSmallDocument(t *testing.T) {
+	// Force both slabs to refill, including a collection larger than a slab.
+	data := []byte(`{"a":[` + strings.Repeat("1,", 100) + `0],"b":[1,2],"c":[3,4]}`)
+	require.True(t, checkParse(t, data))
+	doc, ok := ParseJSON(data)
+	require.True(t, ok)
+	fields := doc.Content[0].Content
+	for _, i := range []int{1, 3, 5} {
+		require.Equal(t, len(fields[i].Content), cap(fields[i].Content))
+	}
+	fields[3].Content = append(fields[3].Content, &yaml.Node{})
+	require.Equal(t, "3", fields[5].Content[0].Value)
+}
+
 func TestParse_MatchesYAML(t *testing.T) {
 	accepted := []string{
 		`{}`,

@@ -80,7 +80,11 @@ func parse(data []byte, jsonSyntax bool) (*yaml.Node, bool) {
 	if !p.skipSpace(false) || p.pos >= len(data) || (!jsonSyntax && data[p.pos] != '{') {
 		return nil, false
 	}
-	p.strs = make(map[string]string, 256)
+	// Small documents seldom repeat enough strings to repay an intern table.
+	// Size the first slabs for the input. Dense inputs can still grow in slabs.
+	if len(data) >= 4096 {
+		p.strs = make(map[string]string, 256)
+	}
 	doc := &yaml.Node{Kind: yaml.DocumentNode, Line: p.line, Column: p.col}
 	root, ok := p.parseValue()
 	if !ok || !p.skipSpace(false) || p.pos != len(data) {
@@ -92,7 +96,7 @@ func parse(data []byte, jsonSyntax bool) (*yaml.Node, bool) {
 
 func (p *parser) newNode(kind yaml.Kind, style yaml.Style, tag string) *yaml.Node {
 	if len(p.nodes) == cap(p.nodes) {
-		p.nodes = make([]yaml.Node, 0, nodeSlabSize)
+		p.nodes = make([]yaml.Node, 0, min(nodeSlabSize, 8+len(p.data)/12))
 	}
 	p.nodes = append(p.nodes, yaml.Node{Kind: kind, Style: style, Tag: tag, Line: p.line, Column: p.col})
 	return &p.nodes[len(p.nodes)-1]
@@ -103,7 +107,7 @@ func (p *parser) newNode(kind yaml.Kind, style yaml.Style, tag string) *yaml.Nod
 func (p *parser) carve(children []*yaml.Node) []*yaml.Node {
 	n := len(children)
 	if cap(p.content)-len(p.content) < n {
-		p.content = make([]*yaml.Node, 0, max(contentSlabSize, n))
+		p.content = make([]*yaml.Node, 0, max(n, min(contentSlabSize, 8+len(p.data)/12)))
 	}
 	start := len(p.content)
 	p.content = append(p.content, children...)
@@ -111,7 +115,7 @@ func (p *parser) carve(children []*yaml.Node) []*yaml.Node {
 }
 
 func (p *parser) intern(b []byte) string {
-	if len(b) > internLimit {
+	if p.strs == nil || len(b) > internLimit {
 		return string(b)
 	}
 	if s, ok := p.strs[string(b)]; ok {
