@@ -61,6 +61,7 @@ type SchemaProxy struct {
 	vn             *yaml.Node
 	idx            *index.SpecIndex
 	schemaOnce     sync.Once              // guards lazy Schema() build
+	buildStarted   atomic.Bool            // a failed build is final, too
 	rendered       atomic.Pointer[Schema] // atomic for safe reads from any goroutine
 	buildError     error                  // protected by schemaOnce (write-once)
 	ctx            context.Context
@@ -221,6 +222,7 @@ func applySchemaIdScope(ctx context.Context, node *yaml.Node, idx *index.SpecInd
 // be retrieved by using GetBuildError()
 func (sp *SchemaProxy) Schema() *Schema {
 	sp.schemaOnce.Do(func() {
+		sp.buildStarted.Store(true)
 		cfg := sp.getSpecConfig()
 
 		// if this proxy represents an unresolved external ref, return nil without error
@@ -249,18 +251,24 @@ func (sp *SchemaProxy) Schema() *Schema {
 		}
 		schema.ParentProxy = sp // https://github.com/pb33f/libopenapi/issues/29
 
-		// Store rendered FIRST — must happen before NodeMap copy.
-		// If AddNode() runs during the Range window, it sees rendered != nil
-		// and writes directly to the schema instead of NodeMap (where it would be missed).
-		sp.rendered.Store(schema)
-
-		// Copy accumulated nodes to the built schema
+		// Publish and transfer any pending source nodes under the same lock
+		// as AddNode so a write cannot land in the proxy after the transfer.
+		sp.hashMu.Lock()
+		defer sp.hashMu.Unlock()
 		if sp.NodeMap != nil {
 			sp.NodeMap.Nodes.Range(func(line int, value any) bool {
-				schema.AddNode(line, value.(*yaml.Node))
+				switch n := value.(type) {
+				case *yaml.Node:
+					schema.AddNode(line, n)
+				case []*yaml.Node:
+					for _, node := range n {
+						schema.AddNode(line, node)
+					}
+				}
 				return true
 			})
 		}
+		sp.rendered.Store(schema)
 	})
 	return sp.rendered.Load()
 }
@@ -336,18 +344,36 @@ var hashSchemas = sync.Pool{New: func() any { return new(Schema) }}
 // entire inline schema tree for a one-time equality check. Use Hash for
 // repeated access or when the resolved schema will be needed afterwards.
 func (sp *SchemaProxy) HashForComparison() uint64 {
-	if sp.rendered.Load() == nil && !sp.IsReference() && sp.ctx != nil {
-		if cfg := sp.getSpecConfig(); cfg != nil && cfg.UseSchemaQuickHash {
-			return sp.Hash()
-		}
-		if cfg := sp.rolodexConfig(); cfg != nil && cfg.MergeReferencedProperties {
-			return sp.Hash()
-		}
-		if h, ok := sp.hashInline(comparisonHashContext{sp.ctx}); ok {
-			return h
-		}
+	if h, ok := sp.tryInlineHash(); ok {
+		return h
 	}
 	return sp.Hash()
+}
+
+// ResolvedHash computes the hash of the target schema, following a reference
+// even when normal proxy hashing would use its name. The second result is
+// false when no schema can be built.
+func (sp *SchemaProxy) ResolvedHash() (uint64, bool) {
+	if h, ok := sp.tryInlineHash(); ok {
+		return h, true
+	}
+	if s := sp.Schema(); s != nil {
+		return s.Hash(), true
+	}
+	return 0, false
+}
+
+func (sp *SchemaProxy) tryInlineHash() (uint64, bool) {
+	if sp.buildStarted.Load() || sp.rendered.Load() != nil || sp.IsReference() || sp.ctx == nil {
+		return 0, false
+	}
+	if cfg := sp.getSpecConfig(); cfg != nil && cfg.UseSchemaQuickHash {
+		return 0, false
+	}
+	if cfg := sp.rolodexConfig(); cfg != nil && cfg.MergeReferencedProperties {
+		return 0, false
+	}
+	return sp.hashInline(comparisonHashContext{sp.ctx})
 }
 
 func (sp *SchemaProxy) hashInline(ctx comparisonHashContext) (uint64, bool) {
@@ -446,12 +472,11 @@ func (sp *SchemaProxy) AddNode(key int, node *yaml.Node) {
 	sp.hashMu.Lock()
 	sp.cachedHash = nil
 	sp.hashGen++
-	sp.hashMu.Unlock()
-
+	defer sp.hashMu.Unlock()
 	if sch := sp.rendered.Load(); sch != nil {
 		sch.AddNode(key, node)
 	} else {
-		sp.Nodes.Store(key, node)
+		sp.NodeMap.AddNode(key, node)
 	}
 }
 

@@ -5,9 +5,9 @@ package v3
 
 import (
 	"context"
-	"fmt"
 	"hash/maphash"
 	"slices"
+	"strconv"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low"
@@ -190,8 +190,10 @@ func (p *Parameter) Hash() uint64 {
 		h.WriteByte(low.HASH_PIPE)
 		low.HashBool(h, p.AllowReserved.Value)
 		h.WriteByte(low.HASH_PIPE)
-		if p.Schema.Value != nil && p.Schema.Value.Schema() != nil {
-			low.HashString(h, "schema", fmt.Sprintf("%x", p.Schema.Value.Schema().Hash()))
+		if p.Schema.Value != nil {
+			if hash, ok := p.Schema.Value.ResolvedHash(); ok {
+				low.HashString(h, "schema", strconv.FormatUint(hash, 16))
+			}
 		}
 		if p.Example.Value != nil && !p.Example.Value.IsZero() {
 			low.HashString(h, "example", low.GenerateHashString(p.Example.Value))

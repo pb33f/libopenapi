@@ -602,7 +602,12 @@ func (s *Schema) build(ctx context.Context, root *yaml.Node, idx *index.SpecInde
 
 func onlySimpleFields(root *yaml.Node) bool {
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		switch utils.NodeAlias(root.Content[i]).Value {
+		// The model builder and individual keyword decoders handle
+		// aliased keys differently. Run both decoders for those keys.
+		if root.Content[i].Kind != yaml.ScalarNode {
+			return false
+		}
+		switch root.Content[i].Value {
 		case "type", "title", "description", "format", "pattern", "minimum", "maximum",
 			"multipleOf", "minLength", "maxLength", "minItems", "maxItems", "minProperties",
 			"maxProperties", "required", "enum", "readOnly", "writeOnly", "nullable", "deprecated",
