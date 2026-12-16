@@ -480,6 +480,14 @@ func TestSchemaUsageOneOfBranches(t *testing.T) {
 }
 
 func BenchmarkBuildSchemaUsageOneOfProperties(b *testing.B) {
+	benchmarkOneOfUsage(b, false)
+}
+
+func BenchmarkIndexContractOneOfProperties(b *testing.B) {
+	benchmarkOneOfUsage(b, true)
+}
+
+func benchmarkOneOfUsage(b *testing.B, indexUses bool) {
 	var properties strings.Builder
 	for i := 0; i < 128; i++ {
 		fmt.Fprintf(&properties, "\n        p%d: {oneOf: [{$ref: '#/components/schemas/Text'}, {$ref: '#/components/schemas/Count'}]}", i)
@@ -494,6 +502,12 @@ func BenchmarkBuildSchemaUsageOneOfProperties(b *testing.B) {
 	require.NotNil(b, buildSchemaUsage(idx))
 	b.ReportAllocs()
 	b.ResetTimer()
+	if indexUses {
+		for i := 0; i < b.N; i++ {
+			indexContract(idx)
+		}
+		return
+	}
 	for i := 0; i < b.N; i++ {
 		buildSchemaUsage(idx)
 	}

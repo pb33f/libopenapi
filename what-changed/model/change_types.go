@@ -76,7 +76,7 @@ func (c *ChangeContext) HasChanged() bool {
 type Change struct {
 	// Uses describes the contract effect at each known provider input or output.
 	// Explicit rule overrides affect Breaking on the change, independent of this evidence.
-	Uses []ChangeUse `json:"uses,omitempty" yaml:"uses,omitempty"`
+	Uses *[]ChangeUse `json:"uses,omitempty" yaml:"uses,omitempty"`
 
 	// SchemaResource identifies the defining resource for a standalone JSON Schema edit.
 	SchemaResource string `json:"schemaResource,omitempty" yaml:"schemaResource,omitempty"`
@@ -124,6 +124,15 @@ type Change struct {
 	Reference string `json:"reference,omitempty"`
 }
 
+// GetUses returns the provider uses of this edit in stable order. A standalone
+// comparison or a declaration with no known use returns nil.
+func (c *Change) GetUses() []ChangeUse {
+	if c == nil || c.Uses == nil {
+		return nil
+	}
+	return *c.Uses
+}
+
 // MarshalJSON is a custom JSON marshaller for the Change object.
 func (c *Change) MarshalJSON() ([]byte, error) {
 	changeType := ""
@@ -146,7 +155,7 @@ func (c *Change) MarshalJSON() ([]byte, error) {
 		"breaking":   c.Breaking,
 	}
 
-	if len(c.Uses) > 0 {
+	if c.Uses != nil {
 		data["uses"] = c.Uses
 	}
 	if c.Original != "" {

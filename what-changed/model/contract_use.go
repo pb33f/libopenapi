@@ -14,9 +14,12 @@ import (
 )
 
 // ChangeUse describes one use of a changed constraint. At is a JSON Pointer
-// in the API document. Flow is input or output from the provider's perspective.
+// in the API document. Identity replaces positional parameter indexes with
+// their location and name when available. Flow is input or output from the provider's perspective.
 // Effect describes the accepted set at this use before policy overrides.
 type ChangeUse struct {
+	Identity   string         `json:"identity,omitempty" yaml:"identity,omitempty"`
+	OriginalAt string         `json:"originalAt,omitempty" yaml:"originalAt,omitempty"`
 	At         string         `json:"at" yaml:"at"`
 	Flow       string         `json:"flow" yaml:"flow"`
 	Effect     string         `json:"effect" yaml:"effect"`
@@ -35,9 +38,11 @@ type useEdge struct {
 
 type contractIndex struct {
 	schemaUsage
-	parents  map[*yaml.Node][]useEdge
-	targets  map[string]*yaml.Node
-	nullable bool
+	parents     map[*yaml.Node][]useEdge
+	targets     map[string]*yaml.Node
+	nullable    bool
+	unsupported bool
+	unsafeScope map[*yaml.Node]bool
 }
 
 func indexContract(idx *index.SpecIndex) *contractIndex {
@@ -55,7 +60,7 @@ func (g *contractIndex) link(node *yaml.Node, edge useEdge) {
 }
 
 type useSite struct {
-	at, flow           string
+	at, flow, identity string
 	media              string
 	part               useEdge
 	refs               []string
@@ -64,69 +69,87 @@ type useSite struct {
 	graph              *contractIndex
 }
 
-// Walk back to each operation, cutting recursive references at the first
-// repeated node. Bound path expansion on multiply connected graphs.
+// contractRoute tracks constraints that can affect the same value. A property
+// or item starts a new instance, but polarity still follows every ancestor.
+type contractRoute struct {
+	scope                      *yaml.Node
+	nested, negated, uncertain bool
+}
+
+func (r contractRoute) ascend(g *contractIndex, e useEdge) contractRoute {
+	if e.object != schemaObject {
+		return r
+	}
+	r.uncertain = r.uncertain || g.unsafeScope[e.parent]
+	switch e.key {
+	case v3.NotLabel:
+		r.negated = !r.negated
+		r.nested = true
+	case v3.OneOfLabel:
+		r.uncertain = r.uncertain || g.schemaUsage[r.scope] == sharedSchema
+	case v3.IfLabel, v3.ContainsLabel, v3.AnyOfLabel:
+		r.uncertain = true
+	case v3.AllOfLabel, v3.RefLabel:
+		if !r.nested && (e.key != v3.RefLabel || len(e.parent.Content) > 2) {
+			r.scope = e.parent
+		}
+	default:
+		r.nested = true
+	}
+	return r
+}
+
+// Walk back to each operation. Once paths meet at a shared reference with
+// identical constraints, its ancestors need to be expanded only once.
 func (g *contractIndex) sites(node *yaml.Node) []useSite {
-	if g.schemaUsage == nil {
+	if g.unsupported {
 		return nil
 	}
 	node = utils.NodeAlias(node)
 	var path []useEdge
 	var sites []useSite
 	active := make(map[*yaml.Node]bool)
-	remaining := 100000
-	var visit func(*yaml.Node)
-	visit = func(n *yaml.Node) {
+	type visitKey struct {
+		ref *yaml.Node
+		contractRoute
+	}
+	reached := make(map[visitKey]bool)
+	var visit func(*yaml.Node, contractRoute)
+	visit = func(n *yaml.Node, r contractRoute) {
 		if active[n] {
 			return
 		}
 		active[n] = true
 		for _, e := range g.parents[n] {
-			remaining--
-			if remaining < 0 {
-				break
+			next := r.ascend(g, e)
+			if e.key == v3.RefLabel {
+				key := visitKey{e.parent, next}
+				if reached[key] {
+					continue
+				}
+				reached[key] = true
 			}
 			path = append(path, e)
 			if e.parent == nil {
-				sites = append(sites, g.site(node, path))
+				sites = append(sites, g.site(node, path, next))
 			} else {
-				visit(e.parent)
+				visit(e.parent, next)
 			}
 			path = path[:len(path)-1]
 		}
 		delete(active, n)
 	}
-	visit(node)
-	if remaining < 0 {
-		return nil
-	}
-	slices.SortFunc(sites, func(a, b useSite) int { return strings.Compare(a.at, b.at) })
-	return slices.CompactFunc(sites, func(a, b useSite) bool { return a.at == b.at && a.flow == b.flow && a.scope == b.scope })
+	visit(node, contractRoute{scope: node, uncertain: g.unsafeScope[node]})
+	slices.SortFunc(sites, func(a, b useSite) int { return strings.Compare(a.identity, b.identity) })
+	return slices.CompactFunc(sites, func(a, b useSite) bool {
+		return a.identity == b.identity && a.scope == b.scope && a.negated == b.negated
+	})
 }
 
-func (g *contractIndex) site(node *yaml.Node, path []useEdge) useSite {
-	site := useSite{node: node, scope: node, graph: g, flow: "input"}
-	// Only applicators on the same instance can mask an enum member.
-scope:
-	for _, e := range path {
-		if e.object != schemaObject {
-			break
-		}
-		switch e.key {
-		case v3.NotLabel:
-			site.negated = !site.negated
-		case v3.AllOfLabel, v3.RefLabel:
-		case v3.OneOfLabel:
-			if g.schemaUsage[node] == sharedSchema {
-				site.uncertain = true
-			}
-		case v3.IfLabel, v3.ContainsLabel, v3.AnyOfLabel:
-			site.uncertain = true
-		default:
-			break scope
-		}
-		site.scope = e.parent
-	}
+func (g *contractIndex) site(node *yaml.Node, path []useEdge, r contractRoute) useSite {
+	site := useSite{node: node, scope: r.scope, negated: r.negated, uncertain: r.uncertain, graph: g, flow: "input"}
+	var paramStart, paramEnd int
+	var paramName string
 	var b strings.Builder
 	for i := len(path) - 1; i >= 0; i-- {
 		e := path[i]
@@ -162,10 +185,29 @@ scope:
 		}
 		writePointer(&b, e.key)
 		if e.name != "" {
+			start := b.Len()
 			writePointer(&b, e.name)
+			if e.key == v3.ParametersLabel && i > 0 {
+				parameter := path[i-1].parent
+				if ref := usageField(parameter, v3.RefLabel); ref != nil {
+					parameter = g.targets[ref.Value]
+				}
+				name, in := usageField(parameter, "name"), usageField(parameter, "in")
+				if name != nil && in != nil {
+					paramStart, paramEnd, paramName = start, b.Len(), in.Value+"="+name.Value
+				}
+			}
 		}
 	}
 	site.at = b.String()
+	site.identity = site.at
+	if paramName != "" {
+		var key strings.Builder
+		key.WriteString(site.at[:paramStart])
+		writePointer(&key, paramName)
+		key.WriteString(site.at[paramEnd:])
+		site.identity = key.String()
+	}
 	return site
 }
 

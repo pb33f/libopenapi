@@ -140,7 +140,7 @@ func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
 }
 
 func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
-	if idx == nil || idx.GetRootNode() == nil || len(idx.GetAllSchemaIds()) != 0 {
+	if idx == nil || idx.GetRootNode() == nil || graph == nil && len(idx.GetAllSchemaIds()) != 0 {
 		return nil
 	}
 	root := idx.GetRootNode()
@@ -157,6 +157,7 @@ func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
 			sharedUnions: sharedUnions,
 		}
 		if graph != nil && !sharedUnions {
+			w.unknown = len(idx.GetAllSchemaIds()) != 0
 			w.graph = graph
 			graph.targets = w.targets
 			graph.nullable = w.nullable
@@ -170,6 +171,9 @@ func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
 			case v3.JSONSchemaDialectLabel:
 				if !knownUsageDialect(value) {
 					w.unknown = true
+					if graph != nil {
+						graph.unsupported = true
+					}
 					return w
 				}
 			case v3.PathsLabel:
@@ -275,7 +279,7 @@ func (w *usageWalker) walk(node *yaml.Node, object usageObject, dir schemaDirect
 func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schemaDirection, referenced bool) {
 	aliased := node != nil && node.Kind == yaml.AliasNode
 	node = utils.NodeAlias(node)
-	if w.unknown || node == nil || node.Kind != yaml.MappingNode {
+	if (w.unknown && w.graph == nil) || node == nil || node.Kind != yaml.MappingNode {
 		return
 	}
 	if w.graph != nil {
@@ -345,6 +349,12 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	for key, value := range usageFields(node) {
 		if w.graph != nil {
 			w.edge = useEdge{parent: node, key: key, object: object}
+			if object == schemaObject && (key == v3.DynamicRefLabel || key == "$recursiveRef" || key == "$id" || key == v3.DiscriminatorLabel || key == v3.SchemaDialectLabel && !knownUsageDialect(value)) {
+				if w.graph.unsafeScope == nil {
+					w.graph.unsafeScope = make(map[*yaml.Node]bool)
+				}
+				w.graph.unsafeScope[node] = true
+			}
 		}
 		if key == v3.RefLabel {
 			ref := utils.NodeAlias(value).Value

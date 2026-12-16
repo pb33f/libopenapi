@@ -4,11 +4,14 @@
 package model
 
 import (
+	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/libopenapi/internal/schemavalue"
@@ -35,6 +38,7 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 		return
 	}
 	var l, r []useSite
+	var fields *propertyIndex
 	for _, ch := range changes {
 		switch ch.Property {
 		case v3.EnumLabel, v3.RequiredLabel, v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel,
@@ -45,24 +49,37 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 		}
 		if l == nil {
 			l, r = d.left().sites(old.RootNode), d.right().sites(next.RootNode)
-			if len(l) == 0 || len(l) != len(r) {
+			if len(l) == 0 || len(r) == 0 {
 				return
 			}
 		}
-		d.classify(ch, CompSchema, l, r, func(a, b useSite) string { return schemaEffect(ch, old, next, a, b) })
+		if fields == nil && (ch.Property == v3.RequiredLabel || ch.Property == v3.PropertiesLabel) {
+			fields = &propertyIndex{old: exactFields(old), next: exactFields(next)}
+		}
+		d.classify(ch, CompSchema, l, r, func(a, b useSite) string { return schemaEffect(ch, old, next, fields, a, b) })
 	}
 }
 
 func (d documentComparison) classify(ch *Change, component string, left, right []useSite, effect func(useSite, useSite) string) {
-	if len(left) == 0 || len(left) != len(right) {
+	if len(left) == 0 || len(right) == 0 {
 		return
 	}
 	uses := make([]ChangeUse, 0, len(left))
 	breaking := false
-	for i, a := range left {
-		b := right[i]
-		if a.at != b.at || a.flow != b.flow {
-			return
+	// Match retained uses by operation and parameter identity. Added and
+	// removed operations are classified separately by the document comparator.
+	j := 0
+	for _, a := range left {
+		for j < len(right) && right[j].identity < a.identity {
+			j++
+		}
+		if j == len(right) || right[j].identity != a.identity {
+			continue
+		}
+		b := right[j]
+		j++
+		if a.flow != b.flow {
+			continue
 		}
 		change := unknownEffect
 		if !a.uncertain && !b.uncertain && a.negated == b.negated {
@@ -83,14 +100,32 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		if change == unknownEffect {
 			breaks = ch.Breaking
 		}
-		uses = append(uses, ChangeUse{At: a.at, Flow: a.flow, Effect: change, Breaking: breaks, Context: CreateContext(a.node, b.node), References: b.refs})
+		u := ChangeUse{At: b.at, Flow: a.flow, Effect: change, Breaking: breaks, References: b.refs}
+		// Copy positions so a retained report cannot pin an entire parser slab.
+		u.Context = &ChangeContext{OriginalLine: new(a.node.Line), OriginalColumn: new(a.node.Column), NewLine: new(b.node.Line), NewColumn: new(b.node.Column)}
+		if b.at != b.identity {
+			u.Identity = b.identity
+		}
+		if a.at != b.at {
+			u.OriginalAt = a.at
+		}
+		uses = append(uses, u)
 		breaking = breaking || breaks
 	}
-	ch.Uses = uses
+	if len(uses) == 0 {
+		return
+	}
+	ch.Uses = &uses
 	// Required already checks both directions and closed objects. Keep its
 	// conservative verdict when a parent applicator can change that proof.
-	if ch.Property == v3.RequiredLabel && ch.Breaking && uses[0].Effect != equivalent {
-		breaking = true
+	if ch.Property == v3.RequiredLabel && ch.Breaking && !breaking {
+		for i := range uses {
+			if uses[i].Effect != equivalent {
+				uses[i].Effect = unknownEffect
+				uses[i].Breaking = true
+				breaking = true
+			}
+		}
 	}
 	if override := d.rules.explicitAction(component, ch.Property, ch.ChangeType); override != nil {
 		breaking = *override
@@ -125,7 +160,7 @@ func (rules *BreakingRulesConfig) explicitAction(component, property string, kin
 	return v
 }
 
-func schemaEffect(ch *Change, old, next *base.Schema, a, b useSite) string {
+func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, b useSite) string {
 	added := ch.ChangeType == PropertyAdded || ch.ChangeType == ObjectAdded
 	switch ch.Property {
 	case v3.RequiredLabel:
@@ -133,17 +168,29 @@ func schemaEffect(ch *Change, old, next *base.Schema, a, b useSite) string {
 		if !added {
 			name = ch.Original
 		}
-		if hiddenProperty(old, name, a.flow) && hiddenProperty(next, name, b.flow) {
+		if hiddenProperty(fields.old[name], a.flow) && hiddenProperty(fields.next[name], b.flow) {
 			return equivalent
 		}
-		if added && a.flow == "output" && old.FindProperty(name) == nil && (restrictsProperties(old.AdditionalProperties.Value) || restrictsProperties(old.UnevaluatedProperties.Value)) {
+		if added && a.flow == "output" && fields.old[name] == nil && (restrictsProperties(old.AdditionalProperties.Value) || restrictsProperties(old.UnevaluatedProperties.Value)) {
 			if ch.Breaking {
 				return replaced
 			}
 		}
 		return constraintEffect(added)
 	case v3.PropertiesLabel:
-		if !added || !restrictsProperties(old.AdditionalProperties.Value) {
+		if !added || old.AdditionalProperties.Value == nil || old.PatternProperties.Value != nil {
+			return ""
+		}
+		if extra := old.AdditionalProperties.Value; extra.IsA() {
+			from, to := extra.A.Schema(), fields.next[ch.New]
+			if from == nil || to == nil || to.Schema() == nil {
+				return unknownEffect
+			}
+			if schemaNodeHasSingleKey(from.RootNode, v3.TypeLabel) && schemaNodeHasSingleKey(to.Schema().RootNode, v3.TypeLabel) {
+				return typeEffect(a, b, from.RootNode, to.Schema().RootNode)
+			}
+			return unknownEffect
+		} else if extra.B {
 			return ""
 		}
 		// A required addition on a closed object already carries this break.
@@ -152,7 +199,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, a, b useSite) string {
 				return ""
 			}
 		}
-		if hiddenProperty(next, ch.New, b.flow) {
+		if hiddenProperty(fields.next[ch.New], b.flow) {
 			return equivalent
 		}
 		return wider
@@ -169,27 +216,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, a, b useSite) string {
 		}
 		return constraintEffect(!added)
 	case v3.TypeLabel, v3.NullableLabel:
-		x, ok := a.types(old.RootNode)
-		y, valid := b.types(next.RootNode)
-		if !ok || !valid {
-			return unknownEffect
-		}
-		if x^y == nullType {
-			null := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
-			if x&nullType != 0 && a.excludes(nil, null) || y&nullType != 0 && b.excludes(nil, null) {
-				return equivalent
-			}
-		}
-		switch {
-		case x == y:
-			return equivalent
-		case x&y == x:
-			return wider
-		case x&y == y:
-			return narrower
-		default:
-			return replaced
-		}
+		return typeEffect(a, b, old.RootNode, next.RootNode)
 	case v3.AdditionalPropertiesLabel:
 		if !old.UnevaluatedProperties.IsEmpty() || !next.UnevaluatedProperties.IsEmpty() {
 			return unknownEffect
@@ -202,24 +229,72 @@ func schemaEffect(ch *Change, old, next *base.Schema, a, b useSite) string {
 	case v3.UniqueItemsLabel:
 		return booleanEffect(old.UniqueItems.Value, next.UniqueItems.Value)
 	default:
-		if ch.ChangeType != Modified {
-			return constraintEffect(added)
-		}
-		if ch.Property == v3.ExclusiveMinimumLabel || ch.Property == v3.ExclusiveMaximumLabel {
-			if a.graph.nullable || b.graph.nullable {
-				return booleanEffect(strings.EqualFold(ch.Original, "true"), strings.EqualFold(ch.New, "true"))
+		return boundEffect(ch, old, next, a, b, added)
+	}
+}
+
+func boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) string {
+	// A finite enum can make a tighter bound redundant. This test applies
+	// only to keywords checked by excludes, and only to a fixed domain.
+	switch ch.Property {
+	case v3.MinLengthLabel, v3.MaxLengthLabel, v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel:
+		if len(old.Enum.Value) > 0 && len(old.Enum.Value) == len(next.Enum.Value) && slices.EqualFunc(old.Enum.Value, next.Enum.Value, func(x, y low.ValueReference[*yaml.Node]) bool {
+			return x.Value.Kind == yaml.ScalarNode && y.Value.Kind == yaml.ScalarNode && x.Value.Value == y.Value.Value && x.Value.Tag == y.Value.Tag
+		}) {
+			masked := true
+			for _, v := range old.Enum.Value {
+				if a.excludes(old.RootNode, v.Value) != b.excludes(next.RootNode, v.Value) {
+					masked = false
+					break
+				}
+			}
+			if masked {
+				return equivalent
 			}
 		}
-		order, ok := schemavalue.NumericOrder(ch.Original, ch.New)
-		if !ok {
-			return unknownEffect
-		}
-		if order == 0 {
-			return equivalent
-		}
-		upper := strings.HasPrefix(ch.Property, "max") || ch.Property == v3.ExclusiveMaximumLabel
-		return constraintEffect((order < 0) == upper)
 	}
+	if ch.ChangeType != Modified {
+		switch ch.Property {
+		case v3.MinLengthLabel, v3.MinItemsLabel, v3.MinPropertiesLabel:
+			if ch.New == "0" || ch.Original == "0" {
+				return equivalent
+			}
+		}
+		return constraintEffect(added)
+	}
+	if ch.Property == v3.ExclusiveMinimumLabel || ch.Property == v3.ExclusiveMaximumLabel {
+		if a.graph.nullable || b.graph.nullable {
+			return booleanEffect(strings.EqualFold(ch.Original, "true"), strings.EqualFold(ch.New, "true"))
+		}
+	}
+	order, ok := schemavalue.NumericOrder(ch.Original, ch.New)
+	if ok && (ch.Property == v3.MaximumLabel || ch.Property == v3.MinimumLabel || ch.Property == v3.ExclusiveMinimumLabel || ch.Property == v3.ExclusiveMaximumLabel) {
+		x, _ := a.types(old.RootNode)
+		y, _ := b.types(next.RootNode)
+		if x == integerType && y == integerType {
+			l, r := integerLimit(ch.Property, ch.Original), integerLimit(ch.Property, ch.New)
+			order = r.Cmp(l)
+		}
+	}
+	if !ok {
+		return unknownEffect
+	}
+	if order == 0 {
+		return equivalent
+	}
+	upper := strings.HasPrefix(ch.Property, "max") || ch.Property == v3.ExclusiveMaximumLabel
+	return constraintEffect((order < 0) == upper)
+}
+
+// integerLimit compares floor for maximum and ceiling for minimum. The
+// corresponding exclusive bounds use the opposite rounding direction.
+func integerLimit(keyword, token string) *big.Int {
+	n, _ := utils.ParseBoundedRat(token)
+	if keyword == v3.MaximumLabel || keyword == v3.ExclusiveMinimumLabel {
+		return new(big.Int).Div(n.Num(), n.Denom())
+	}
+	x := new(big.Int).Neg(n.Num())
+	return x.Neg(x.Div(x, n.Denom()))
 }
 
 func booleanEffect(old, next bool) string {
@@ -229,10 +304,44 @@ func booleanEffect(old, next bool) string {
 	return constraintEffect(next)
 }
 
-func hiddenProperty(s *base.Schema, name, flow string) bool {
-	if p := s.FindProperty(name); p != nil && p.Value != nil {
-		if property := p.Value.Schema(); property != nil {
-			return flow == "input" && property.ReadOnly.Value || flow == "output" && property.WriteOnly.Value
+func typeEffect(a, b useSite, old, next *yaml.Node) string {
+	x, ok := a.types(old)
+	y, valid := b.types(next)
+	if !ok || !valid {
+		return unknownEffect
+	}
+	if x^y == nullType {
+		null := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+		if x&nullType != 0 && a.excludes(nil, null) || y&nullType != 0 && b.excludes(nil, null) {
+			return equivalent
+		}
+	}
+	switch {
+	case x == y:
+		return equivalent
+	case x&y == x:
+		return wider
+	case x&y == y:
+		return narrower
+	default:
+		return replaced
+	}
+}
+
+type propertyIndex struct{ old, next map[string]*base.SchemaProxy }
+
+func exactFields(s *base.Schema) map[string]*base.SchemaProxy {
+	fields := make(map[string]*base.SchemaProxy)
+	for k, p := range s.Properties.Value.FromOldest() {
+		fields[k.Value] = p.Value
+	}
+	return fields
+}
+
+func hiddenProperty(p *base.SchemaProxy, flow string) bool {
+	if p != nil {
+		if field := p.Schema(); field != nil {
+			return flow == "input" && field.ReadOnly.Value || flow == "output" && field.WriteOnly.Value
 		}
 	}
 	return false
