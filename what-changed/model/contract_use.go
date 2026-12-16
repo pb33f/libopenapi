@@ -56,6 +56,8 @@ func (g *contractIndex) link(node *yaml.Node, edge useEdge) {
 
 type useSite struct {
 	at, flow           string
+	media              string
+	part               useEdge
 	refs               []string
 	node, scope        *yaml.Node
 	negated, uncertain bool
@@ -136,6 +138,14 @@ scope:
 				} else {
 					site.flow = "input"
 				}
+			}
+		case v3.ContentLabel:
+			if e.object == payloadObject {
+				site.media = e.name
+			}
+		case v3.EncodingLabel, v3.ItemEncodingLabel, v3.PrefixEncodingLabel:
+			if e.object == payloadObject {
+				site.part = e
 			}
 		case v3.RefLabel:
 			site.refs = append(site.refs, usageField(e.parent, v3.RefLabel).Value)
