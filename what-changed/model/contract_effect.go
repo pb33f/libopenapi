@@ -279,8 +279,10 @@ func sameFiniteDomain(old, next *base.Schema, a, b useSite) bool {
 	}) {
 		return false
 	}
-	for _, v := range old.Enum.Value {
-		if a.excludes(old.RootNode, v.Value) != b.excludes(next.RootNode, v.Value) {
+	// The values are equal, but sibling enum masks are indexed by the
+	// member nodes in their own document. Keep each lookup on its side.
+	for i, v := range old.Enum.Value {
+		if a.excludes(old.RootNode, v.Value) != b.excludes(next.RootNode, next.Enum.Value[i].Value) {
 			return false
 		}
 	}

@@ -284,7 +284,33 @@ func TestNestedReferenceMasks(t *testing.T) {
 	}
 }
 
+func TestFixedEnumBoundAtRestrictedUses(t *testing.T) {
+	for _, tc := range []struct{ mask, effect string }{
+		{"east, west", equivalent},
+		{"east, west, north", narrower},
+	} {
+		op := strings.Replace(usageRequestOnly, "{$ref: '#/components/schemas/Widget'}",
+			"{allOf: [{$ref: '#/components/schemas/Widget'}, {enum: ["+tc.mask+"]}]}", 1)
+		old := usageSpec(op, "    Widget: {type: string, enum: [east, west, north], maxLength: 5}")
+		next := strings.Replace(old, "maxLength: 5", "maxLength: 4", 1)
+		changes := compareUsageDocuments(t, old, next).GetAllChanges()
+		require.Len(t, changes, 1)
+		uses := changes[0].GetUses()
+		require.Len(t, uses, 1)
+		require.Equal(t, tc.effect, uses[0].Effect)
+		require.Equal(t, tc.effect == narrower, changes[0].Breaking)
+	}
+}
+
 func BenchmarkEnumIntersection(b *testing.B) {
+	benchmarkEnumIntersection(b, false)
+}
+
+func BenchmarkEnumIntersectionBound(b *testing.B) {
+	benchmarkEnumIntersection(b, true)
+}
+
+func benchmarkEnumIntersection(b *testing.B, fixedDomain bool) {
 	for _, count := range []int{512, 1024} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
 			var values strings.Builder
@@ -295,6 +321,12 @@ func BenchmarkEnumIntersection(b *testing.B) {
 			op := strings.Replace(usageResponseOnly, "{$ref: '#/components/schemas/Widget'}", "{allOf: [{$ref: '#/components/schemas/Widget'}, {enum: "+list+"}]}", 1)
 			left := usageSpec(op, "    Widget: {type: string, enum: [base]}")
 			right := strings.Replace(left, "enum: [base]", "enum: "+list, 1)
+			expected := count
+			if fixedDomain {
+				left = usageSpec(op, "    Widget: {type: string, enum: "+list+", maxLength: 10}")
+				right = strings.Replace(left, "maxLength: 10", "maxLength: 9", 1)
+				expected = 0
+			}
 			parse := func(src string) *v3.Document {
 				info, err := datamodel.ExtractSpecInfo([]byte(src))
 				require.NoError(b, err)
@@ -305,8 +337,9 @@ func BenchmarkEnumIntersection(b *testing.B) {
 			l, r := parse(left), parse(right)
 			b.ReportAllocs()
 			for b.Loop() {
-				if got := CompareDocuments(l, r).TotalBreakingChanges(); got != count {
-					b.Fatal(got)
+				changes := CompareDocuments(l, r)
+				if changes == nil || changes.TotalBreakingChanges() != expected {
+					b.Fatalf("expected %d breaks", expected)
 				}
 			}
 		})
