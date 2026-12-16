@@ -38,8 +38,8 @@ func TestMultipartContentTypes(t *testing.T) {
 		c := compareUsageDocuments(t, build(tc.old), build(tc.next))
 		require.Equal(t, 1, c.TotalChanges())
 		ch := c.GetAllChanges()[0]
-		require.Len(t, ch.Uses, 1)
-		u := ch.Uses[0]
+		require.Len(t, ch.GetUses(), 1)
+		u := ch.GetUses()[0]
 		require.Equal(t, "/paths/~1widgets/post/requestBody/content/multipart~1form-data/encoding/notes", u.At)
 		require.Equal(t, tc.change, u.Effect)
 		require.Equal(t, tc.change == narrower || tc.change == replaced || tc.change == unknownEffect, ch.Breaking)
@@ -68,9 +68,9 @@ func TestStreamedResponseParts(t *testing.T) {
 	c := compareUsageDocuments(t, a, b)
 	require.Equal(t, 2, c.TotalBreakingChanges())
 	for _, ch := range c.GetAllChanges() {
-		require.Len(t, ch.Uses, 1)
-		require.Equal(t, "output", ch.Uses[0].Flow)
-		require.Equal(t, wider, ch.Uses[0].Effect)
+		require.Len(t, ch.GetUses(), 1)
+		require.Equal(t, "output", ch.GetUses()[0].Flow)
+		require.Equal(t, wider, ch.GetUses()[0].Effect)
 	}
 	require.Zero(t, compareUsageDocuments(t, b, a).TotalBreakingChanges())
 }
