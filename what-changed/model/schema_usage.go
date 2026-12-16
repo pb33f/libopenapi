@@ -37,6 +37,20 @@ type lazyContract struct {
 	graph    *contractIndex
 }
 
+// Only skip a bare reference resolved to the exact declaration in this
+// document. A fragment in an external file can have the same spelling.
+func (l *lazyContract) ownsSchema(p *base.SchemaProxy) bool {
+	if l.idx == nil || p.GetIndex() != l.idx || !strings.HasPrefix(p.GetReference(), "#/components/schemas/") {
+		return false
+	}
+	ref := p.GetReferenceNode()
+	if ref == nil || len(ref.Content) != 2 {
+		return false
+	}
+	target := l.idx.GetAllComponentSchemas()[p.GetReference()]
+	return target != nil && target.Node == p.GetValueNode()
+}
+
 func (l *lazyContract) load() *contractIndex {
 	l.once.Do(func() {
 		l.graph = indexContract(l.idx)
