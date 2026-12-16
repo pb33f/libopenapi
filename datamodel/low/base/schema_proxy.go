@@ -61,7 +61,7 @@ type SchemaProxy struct {
 	vn             *yaml.Node
 	idx            *index.SpecIndex
 	schemaOnce     sync.Once              // guards lazy Schema() build
-	buildStarted   atomic.Bool            // a failed build is final, too
+	retainSchema   atomic.Bool            // repeated scans use the persistent build, including any error
 	rendered       atomic.Pointer[Schema] // atomic for safe reads from any goroutine
 	buildError     error                  // protected by schemaOnce (write-once)
 	ctx            context.Context
@@ -222,7 +222,7 @@ func applySchemaIdScope(ctx context.Context, node *yaml.Node, idx *index.SpecInd
 // be retrieved by using GetBuildError()
 func (sp *SchemaProxy) Schema() *Schema {
 	sp.schemaOnce.Do(func() {
-		sp.buildStarted.Store(true)
+		sp.retainSchema.Store(true)
 		cfg := sp.getSpecConfig()
 
 		// if this proxy represents an unresolved external ref, return nil without error
@@ -341,8 +341,8 @@ type comparisonHashContext struct{ context.Context }
 var hashSchemas = sync.Pool{New: func() any { return new(Schema) }}
 
 // HashForComparison returns the same hash as Hash, without materializing the
-// entire inline schema tree for a one-time equality check. Use Hash for
-// repeated access or when the resolved schema will be needed afterwards.
+// entire inline schema tree for a one-time equality check. Repeated scans
+// reuse the ordinary model cache. Hash always resolves inline schemas.
 func (sp *SchemaProxy) HashForComparison() uint64 {
 	if h, ok := sp.tryInlineHash(); ok {
 		return h
@@ -364,7 +364,9 @@ func (sp *SchemaProxy) ResolvedHash() (uint64, bool) {
 }
 
 func (sp *SchemaProxy) tryInlineHash() (uint64, bool) {
-	if sp.buildStarted.Load() || sp.rendered.Load() != nil || sp.IsReference() || sp.ctx == nil {
+	// Repeated comparisons of the same model should pay for at most one
+	// transient pass. The next access gets the ordinary cached schema.
+	if sp.IsReference() || sp.ctx == nil || sp.rendered.Load() != nil || sp.retainSchema.Swap(true) {
 		return 0, false
 	}
 	if cfg := sp.getSpecConfig(); cfg != nil && cfg.UseSchemaQuickHash {

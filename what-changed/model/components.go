@@ -5,6 +5,8 @@ package model
 
 import (
 	"reflect"
+	"runtime"
+	"sync"
 
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
@@ -122,19 +124,8 @@ func (d documentComparison) compareComponents(l, r any) *ComponentsChanges {
 		lComponents := l.(*v3.Components)
 		rComponents := r.(*v3.Components)
 
-		//if low.AreEqual(lComponents, rComponents) {
-		//	return nil
-		//}
-
 		doneChan := make(chan componentComparison)
 		comparisons := 0
-
-		// run as fast as we can, thread all the things.
-		if !lComponents.Schemas.IsEmpty() || !rComponents.Schemas.IsEmpty() {
-			comparisons++
-			go runComparison(lComponents.Schemas.Value, rComponents.Schemas.Value,
-				&changes, v3.SchemasLabel, d.compareSchemas, doneChan)
-		}
 
 		if !lComponents.Responses.IsEmpty() || !rComponents.Responses.IsEmpty() {
 			comparisons++
@@ -190,15 +181,16 @@ func (d documentComparison) compareComponents(l, r any) *ComponentsChanges {
 				&changes, v3.MediaTypesLabel, d.compareMediaTypes, doneChan)
 		}
 
+		// Compare schemas on this goroutine while the other collections run.
+		if !lComponents.Schemas.IsEmpty() || !rComponents.Schemas.IsEmpty() {
+			cc.SchemaChanges = d.compareComponentSchemas(lComponents.Schemas.Value, rComponents.Schemas.Value, &changes)
+		}
 		cc.ExtensionChanges = CompareExtensions(lComponents.Extensions, rComponents.Extensions)
 
 		completedComponents := 0
 		for completedComponents < comparisons {
 			res := <-doneChan
 			switch res.prop {
-			case v3.SchemasLabel:
-				completedComponents++
-				cc.SchemaChanges = res.result.(map[string]*SchemaChanges)
 			case v3.SecuritySchemesLabel:
 				completedComponents++
 				cc.SecuritySchemeChanges = res.result.(map[string]*SecuritySchemeChanges)
@@ -216,6 +208,68 @@ func (d documentComparison) compareComponents(l, r any) *ComponentsChanges {
 	return cc
 }
 
+// Compare independent declarations in bounded workers. Each root has its
+// own visited pairs. Keep child comparisons serial while roots run in parallel.
+func (d documentComparison) compareComponentSchemas(
+	left, right *orderedmap.Map[low.KeyReference[string], low.ValueReference[*base.SchemaProxy]],
+	changes *[]*Change,
+) map[string]*SchemaChanges {
+	type pair struct {
+		name          string
+		before, after low.ValueReference[*base.SchemaProxy]
+		change        *SchemaChanges
+	}
+	old := make(map[string]low.ValueReference[*base.SchemaProxy], orderedmap.Len(left))
+	for k, v := range left.FromOldest() {
+		old[k.Value] = v
+	}
+	next := make(map[string]low.ValueReference[*base.SchemaProxy], orderedmap.Len(right))
+	for k, v := range right.FromOldest() {
+		next[k.Value] = v
+	}
+	pairs := make([]pair, 0, min(len(old), len(next)))
+	for name, prev := range old {
+		if v, ok := next[name]; ok {
+			pairs = append(pairs, pair{name: name, before: prev, after: v})
+		} else {
+			CreateChange(changes, ObjectRemoved, v3.SchemasLabel, keyedValueNode(prev.ValueNode, name), nil, true, prev.Value, nil)
+		}
+	}
+	for name, v := range next {
+		if _, ok := old[name]; !ok {
+			CreateChange(changes, ObjectAdded, v3.SchemasLabel, nil, keyedValueNode(v.ValueNode, name), false, nil, v.Value)
+		}
+	}
+
+	workers := min(len(pairs), runtime.GOMAXPROCS(0), 4)
+	run := func(start int) {
+		for i := start; i < len(pairs); i += workers {
+			p := &pairs[i]
+			a, b := p.before.Value, p.after.Value
+			if a != nil && b != nil && a.HashForComparison() == b.HashForComparison() {
+				continue
+			}
+			c := schemaComparison{documentComparison: d, serial: workers > 1}
+			p.change = c.compareSchemas(a, b)
+		}
+	}
+	var group sync.WaitGroup
+	for w := 1; w < workers; w++ {
+		group.Go(func() { run(w) })
+	}
+	run(0)
+	group.Wait()
+	result := make(map[string]*SchemaChanges)
+	for i := range pairs {
+		p := &pairs[i]
+		if p.change != nil {
+			SetReferenceIfExists(&p.before, p.change)
+			result[p.name] = p.change
+		}
+	}
+	return result
+}
+
 type componentComparison struct {
 	prop   string
 	result any
@@ -225,8 +279,7 @@ type componentComparison struct {
 func runComparison[T any, R any](l, r *orderedmap.Map[low.KeyReference[string], low.ValueReference[T]],
 	changes *[]*Change, label string, compareFunc func(l, r T) R, doneChan chan componentComparison,
 ) {
-	// for schemas
-	if label == v3.SchemasLabel || label == v2.DefinitionsLabel || label == v3.SecuritySchemesLabel {
+	if label == v3.SecuritySchemesLabel {
 		doneChan <- componentComparison{
 			prop:   label,
 			result: CheckMapForChanges(l, r, changes, label, compareFunc),
