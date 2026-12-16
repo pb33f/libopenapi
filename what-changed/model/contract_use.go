@@ -19,6 +19,8 @@ import (
 // in the API document. Identity replaces positional parameter indexes with
 // their location and name when available. Flow is input or output from the provider's perspective.
 // Effect describes the accepted set at this use before policy overrides.
+// References is the outermost-first chain of references. Treat it as
+// read-only, since edits in one declaration can share a chain.
 type ChangeUse struct {
 	Identity   string         `json:"identity,omitempty" yaml:"identity,omitempty"`
 	OriginalAt string         `json:"originalAt,omitempty" yaml:"originalAt,omitempty"`
@@ -52,27 +54,83 @@ type useVertex struct {
 
 type contractIndex struct {
 	schemaUsage
-	vertices      map[*yaml.Node]*useVertex
-	targets       map[*yaml.Node]*yaml.Node
+	*contractStorage
 	nullable      bool
 	unsupported   bool
 	aliases       bool
 	scratchMu     sync.Mutex
-	scratch       []*traceScratch
 	original      bool
 	propertySites sync.Map // referenced schema -> func() []useSite
 }
 
+// Only recycle storage for small graphs. Large documents own their blocks
+// until the comparison finishes, without increasing the pool's working set.
+const vertexBlock = 32
+
+type contractStorage struct {
+	vertices map[*yaml.Node]*useVertex
+	targets  map[*yaml.Node]*yaml.Node
+	visited  [schemaObject + 1]schemaUsage
+	local    map[string]*yaml.Node
+	block    []useVertex
+	scratch  []*traceScratch
+}
+
+var contractBuffers = sync.Pool{New: func() any {
+	s := &contractStorage{
+		vertices: make(map[*yaml.Node]*useVertex),
+		targets:  make(map[*yaml.Node]*yaml.Node),
+		local:    make(map[string]*yaml.Node),
+		block:    make([]useVertex, vertexBlock),
+	}
+	for i := range s.visited {
+		s.visited[i] = make(schemaUsage)
+	}
+	return s
+}}
+
 func indexContract(idx *index.SpecIndex) *contractIndex {
-	g := &contractIndex{vertices: make(map[*yaml.Node]*useVertex)}
+	g := &contractIndex{contractStorage: contractBuffers.Get().(*contractStorage)}
 	g.schemaUsage = walkSchemaUsage(idx, g)
 	return g
+}
+
+// All workers have finished. No returned change refers to the graph. Drop
+// every source pointer and any unused portion of a published reference chain.
+func (g *contractIndex) release() {
+	if g == nil || len(g.vertices) > vertexBlock {
+		return
+	}
+	for _, t := range g.scratch {
+		if cap(t.sites) > 128 || cap(t.touched) > 128 {
+			return
+		}
+		clear(t.path[:cap(t.path)])
+		clear(t.refs[:cap(t.refs)])
+		clear(t.sites[:cap(t.sites)])
+		clear(t.origins[:])
+		t.used = 0
+		t.chains = nil
+	}
+	clear(g.block)
+	clear(g.vertices)
+	clear(g.targets)
+	clear(g.local)
+	for _, visited := range g.visited {
+		clear(visited)
+	}
+	contractBuffers.Put(g.contractStorage)
 }
 
 func (g *contractIndex) link(node *yaml.Node, edge useEdge) *useVertex {
 	v := g.vertices[node]
 	if v == nil {
-		v = &useVertex{node: node, id: len(g.vertices)}
+		id := len(g.vertices)
+		if id != 0 && id%vertexBlock == 0 {
+			g.block = make([]useVertex, vertexBlock)
+		}
+		v = &g.block[id%vertexBlock]
+		v.node, v.id = node, id
 		v.edges = v.first[:0]
 		g.vertices[node] = v
 	}
@@ -168,6 +226,8 @@ type traceScratch struct {
 	refs    []string
 	chains  []string
 	sites   []useSite
+	origins [8]useOrigin
+	used    int
 }
 
 // Buffers contain pointers into the document. Keep them on the index so
@@ -178,9 +238,13 @@ func (g *contractIndex) takeScratch() *traceScratch {
 	if n := len(g.scratch); n != 0 {
 		t := g.scratch[n-1]
 		g.scratch = g.scratch[:n-1]
+		// The previous document may have had fewer vertices.
+		if len(t.marks) < len(g.vertices) {
+			t.marks = make([]traceMark, len(g.vertices))
+		}
 		return t
 	}
-	return &traceScratch{marks: make([]traceMark, len(g.vertices))}
+	return &traceScratch{marks: make([]traceMark, max(vertexBlock, len(g.vertices)))}
 }
 
 // Give each reference chain a disjoint, capacity-limited slice. On large
@@ -265,7 +329,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool) []useSite {
 			}
 			path = append(path, e)
 			if e.parent == nil {
-				site := g.site(node, path, len(refs) > 0, next)
+				site := g.site(t, node, path, len(refs) > 0, next)
 				// Only the new reference chain is part of a retained use.
 				if !g.original && len(refs) > 0 {
 					site.refs = t.chain(refs, len(sites))
@@ -305,7 +369,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool) []useSite {
 	return result
 }
 
-func (g *contractIndex) site(node *yaml.Node, path []useEdge, referenced bool, r contractRoute) useSite {
+func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, referenced bool, r contractRoute) useSite {
 	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain}
 	var outer *useVertex
 	if referenced && !g.aliases && r.scope == node {
@@ -324,10 +388,24 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, referenced bool, r
 			}
 		}
 	}
-	site.useOrigin = &useOrigin{node: node, graph: g, flow: "input"}
+	if t.used < len(t.origins) {
+		site.useOrigin = &t.origins[t.used]
+		t.used++
+	} else {
+		site.useOrigin = new(useOrigin)
+	}
+	site.node, site.graph, site.flow = node, g, "input"
 	var paramStart, paramEnd int
 	var paramName string
 	var b, nested strings.Builder
+	size := 0
+	for i := len(path) - 1; i >= 0 && path[i].key != v3.RefLabel; i-- {
+		size += 1 + len(path[i].key)
+		if path[i].name != "" {
+			size += 1 + len(path[i].name) + strings.Count(path[i].name, "/") + strings.Count(path[i].name, "~")
+		}
+	}
+	b.Grow(size)
 	withinRef := site.scope != node
 	seenRef := false
 	for i := len(path) - 1; i >= 0; i-- {
@@ -410,5 +488,18 @@ func (g *contractIndex) site(node *yaml.Node, path []useEdge, referenced bool, r
 
 func writePointer(b *strings.Builder, part string) {
 	b.WriteByte('/')
-	b.WriteString(strings.ReplaceAll(strings.ReplaceAll(part, "~", "~0"), "/", "~1"))
+	for {
+		i := strings.IndexAny(part, "~/")
+		if i < 0 {
+			b.WriteString(part)
+			return
+		}
+		b.WriteString(part[:i])
+		if part[i] == '~' {
+			b.WriteString("~0")
+		} else {
+			b.WriteString("~1")
+		}
+		part = part[i+1:]
+	}
 }

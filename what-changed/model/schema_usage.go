@@ -22,20 +22,42 @@ import (
 // Each document comparison shares one lazy usage map per side across its workers.
 // Standalone comparisons have no document context.
 type documentComparison struct {
-	left, right func() *contractIndex
-	rules       *BreakingRulesConfig
+	indexes *comparisonIndexes
+	rules   *BreakingRulesConfig
+}
+
+type comparisonIndexes struct {
+	left, right lazyContract
+}
+
+type lazyContract struct {
+	idx      *index.SpecIndex
+	original bool
+	once     sync.Once
+	graph    *contractIndex
+}
+
+func (l *lazyContract) load() *contractIndex {
+	l.once.Do(func() {
+		l.graph = indexContract(l.idx)
+		l.graph.original = l.original
+	})
+	return l.graph
 }
 
 func newDocumentComparison(left, right *index.SpecIndex) documentComparison {
 	return documentComparison{
 		rules: GetActiveBreakingRulesConfig(),
-		left: sync.OnceValue(func() *contractIndex {
-			g := indexContract(left)
-			g.original = true
-			return g
-		}),
-		right: sync.OnceValue(func() *contractIndex { return indexContract(right) }),
+		indexes: &comparisonIndexes{
+			left:  lazyContract{idx: left, original: true},
+			right: lazyContract{idx: right},
+		},
 	}
+}
+
+func (d documentComparison) release() {
+	d.indexes.left.graph.release()
+	d.indexes.right.graph.release()
 }
 
 func (d documentComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges {
@@ -54,8 +76,8 @@ const (
 type schemaUsage map[*yaml.Node]schemaDirection
 
 func (d documentComparison) exclusively(l, r *base.SchemaProxy, direction schemaDirection) bool {
-	return d.left != nil && l != nil && r != nil &&
-		d.left().direction(l) == direction && d.right().direction(r) == direction
+	return d.indexes != nil && l != nil && r != nil &&
+		d.indexes.left.load().direction(l) == direction && d.indexes.right.load().direction(r) == direction
 }
 
 // requiredAdditionRule checks a closed response's declared names once, even when many become required.
@@ -156,7 +178,6 @@ func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
 	walk := func(sharedUnions bool) *usageWalker {
 		w := &usageWalker{
 			index:        idx,
-			targets:      make(map[string]*yaml.Node),
 			nullable:     !known || version < 3.1,
 			siblings:     known && version >= 3.1 && idx.GetConfig() != nil && idx.GetConfig().TransformSiblingRefs,
 			sharedUnions: sharedUnions,
@@ -164,11 +185,15 @@ func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
 		if graph != nil && !sharedUnions {
 			w.unknown = len(idx.GetAllSchemaIds()) != 0
 			w.graph = graph
-			graph.targets = make(map[*yaml.Node]*yaml.Node)
+			w.visited = graph.visited
+			w.targets = graph.local
 			graph.nullable = w.nullable
 		}
-		for i := range w.visited {
-			w.visited[i] = make(schemaUsage)
+		if w.targets == nil {
+			w.targets = make(map[string]*yaml.Node)
+			for i := range w.visited {
+				w.visited[i] = make(schemaUsage)
+			}
 		}
 		for key, value := range usageFields(root) {
 			w.edge = useEdge{key: key}
