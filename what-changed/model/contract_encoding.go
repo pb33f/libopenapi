@@ -113,14 +113,30 @@ func parseMediaRanges(value string) mediaRanges {
 	return out
 }
 
+// Resolve pure local references. Each hop must consume a distinct target,
+// so the number of indexed targets also bounds cyclic inputs.
+func (s useSite) partSchema(n *yaml.Node) *yaml.Node {
+	for i := 0; i <= len(s.graph.targets); i++ {
+		ref := usageField(n, v3.RefLabel)
+		if ref == nil {
+			return n
+		}
+		if len(n.Content) != 2 {
+			return nil
+		}
+		n = s.graph.targets[ref.Value]
+	}
+	return nil
+}
+
 func (s useSite) partTypes(e *v3.Encoding) mediaRanges {
 	if !e.ContentType.IsEmpty() {
 		return parseMediaRanges(e.ContentType.Value)
 	}
-	schema := usageField(s.part.parent, v3.SchemaLabel)
+	schema := s.partSchema(usageField(s.part.parent, v3.SchemaLabel))
 	switch s.part.key {
 	case v3.EncodingLabel:
-		schema = usageField(usageField(schema, v3.PropertiesLabel), s.part.name)
+		schema = s.partSchema(usageField(usageField(schema, v3.PropertiesLabel), s.part.name))
 		if t := usageField(schema, v3.TypeLabel); t != nil && t.Value == "array" {
 			schema = usageField(schema, v3.ItemsLabel)
 		}
@@ -138,7 +154,8 @@ func (s useSite) partTypes(e *v3.Encoding) mediaRanges {
 		}
 		schema = parts.Content[i]
 	}
-	if schema == nil || schema.Kind != yaml.MappingNode || usageField(schema, v3.RefLabel) != nil {
+	schema = s.partSchema(schema)
+	if schema == nil || schema.Kind != yaml.MappingNode {
 		return nil
 	}
 	t := usageField(schema, v3.TypeLabel)
