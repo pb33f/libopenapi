@@ -13,6 +13,7 @@ import (
 // public comparison, but scoring never marks a pair visited in the report.
 type schemaComparison struct {
 	documentComparison
+	authored  map[*yaml.Node]*yaml.Node // read-only within the current normalized sibling subtree
 	visited   map[schemaComparisonPair]struct{}
 	inherited map[schemaComparisonPair]struct{}
 	previous  map[schemaComparisonPair]struct{}
@@ -48,7 +49,7 @@ func (c *schemaComparison) branch(count int, task func(int, *schemaComparison)) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			fork := schemaComparison{documentComparison: c.documentComparison, inherited: c.visited, scores: c.scores, serial: true}
+			fork := schemaComparison{documentComparison: c.documentComparison, authored: c.authored, inherited: c.visited, scores: c.scores, serial: true}
 			for i := worker; i < count; i += workers {
 				fork.visited = nil
 				task(i, &fork)
@@ -174,7 +175,7 @@ func (c *schemaComparison) score(left, right *base.SchemaProxy) schemaScore {
 	}
 	// Each candidate must see a complete comparison, independent of earlier
 	// candidates and report placement. Keep only its counts, not its report nodes.
-	candidate := schemaComparison{documentComparison: c.documentComparison, scores: c.scores, scoring: c.scoring, serial: true}
+	candidate := schemaComparison{documentComparison: c.documentComparison, authored: c.authored, scores: c.scores, scoring: c.scoring, serial: true}
 	var score schemaScore
 	if changes := candidate.compareSchemas(left, right); changes != nil {
 		score = schemaScore{changes.TotalChanges(), changes.TotalBreakingChanges()}
@@ -206,4 +207,34 @@ func (c *schemaComparison) visit(left, right *base.SchemaProxy) bool {
 	}
 	c.visited[pair] = struct{}{}
 	return true
+}
+
+// The sibling transformer clones the keywords beside a reference into the
+// first allOf member. Relate copied schemas to the exact original node, even
+// when every field in the document shares a line.
+func (c *schemaComparison) bindSiblings(sources map[*yaml.Node]*yaml.Node, p *base.SchemaProxy, member *yaml.Node) {
+	source := p.TransformedRef
+	if parent := c.authored[source]; parent != nil {
+		source = parent
+	}
+	sources[member] = source
+	for key, child := range keywordFields(member) {
+		if len(child.Content) > 0 {
+			bindSiblingTree(sources, child, usageField(source, key))
+		}
+	}
+}
+
+func bindSiblingTree(sources map[*yaml.Node]*yaml.Node, copied, source *yaml.Node) {
+	if source == nil || source.Kind != copied.Kind || len(source.Content) != len(copied.Content) {
+		return
+	}
+	if copied.Kind == yaml.MappingNode {
+		sources[copied] = source
+	}
+	for i, child := range copied.Content {
+		if len(child.Content) > 0 {
+			bindSiblingTree(sources, child, source.Content[i])
+		}
+	}
 }

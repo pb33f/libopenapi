@@ -50,7 +50,7 @@ func (g *contractIndex) schemaSites(schema *base.Schema, match *retargetMatch) [
 	return sites
 }
 
-func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Change, retarget bool, authored *schemaComparisonPair) {
+func (d *schemaComparison) classifySchema(old, next *base.Schema, changes []*Change, retarget bool) {
 	if d.indexes == nil || old == nil || next == nil {
 		return
 	}
@@ -66,8 +66,8 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 		}
 		if l == nil {
 			left, right := d.indexes.left.load(), d.indexes.right.load()
-			if authored != nil {
-				l, r = left.sites(authored.left), right.sites(authored.right)
+			if d.authored[old.RootNode] != nil && d.authored[next.RootNode] != nil {
+				l, r = left.sites(d.authored[old.RootNode]), right.sites(d.authored[next.RootNode])
 			} else if retarget {
 				l = left.schemaSites(old, &retargetMatch{right, next.RootNode})
 				r = right.schemaSites(next, &retargetMatch{left, old.RootNode})
@@ -79,10 +79,11 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 			}
 			// Even a single bound edit can test an entire enum against
 			// the same sibling constraint in sameFiniteDomain.
-			if len(old.Enum.Value) > 1 {
+			cache := len(changes) > 1 || ch.Property != v3.EnumLabel
+			if cache && len(old.Enum.Value) > 1 {
 				checks.oldMasks = make(enumMasks)
 			}
-			if len(next.Enum.Value) > 1 {
+			if cache && len(next.Enum.Value) > 1 {
 				checks.nextMasks = make(enumMasks)
 			}
 		}
@@ -127,6 +128,9 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	positions := make([]location, len(left))
 	breaking := false
 	var proof overlapProof
+	var prior schemaComparisonPair
+	var membershipEffect string
+	var known bool
 	// Match retained uses by operation and parameter identity. Added and
 	// removed operations are classified separately by the document comparator.
 	j := 0
@@ -146,7 +150,12 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		removedOutput := false
 		exact := false
 		if a.union != nil && b.union != nil && member != nil && member.value != nil {
-			change, exact = member.effect(a, b)
+			// Shared unions accept the same literal in either flow.
+			if a.union != prior.left || b.union != prior.right {
+				prior = schemaComparisonPair{a.union, b.union}
+				membershipEffect, known = member.effect(a, b)
+			}
+			change, exact = membershipEffect, known
 		}
 		if !exact && !a.uncertain && !b.uncertain && a.negated == b.negated && (a.mask == fullyMasked) == (b.mask == fullyMasked) {
 			change = effect(a, b)
@@ -527,6 +536,25 @@ func (g *contractIndex) types(node *yaml.Node) (typeSet, bool) {
 type enumMasks map[*yaml.Node]map[*yaml.Node]bool
 
 func (m enumMasks) contains(declaration, mask, value *yaml.Node, members []*yaml.Node) bool {
+	// A singleton (including const) only needs a pair comparison.
+	// Indexing an entire domain per rival makes a wide union quadratic.
+	if len(members) == 1 {
+		other := utils.NodeAlias(members[0])
+		if value.ShortTag() == other.ShortTag() {
+			switch value.ShortTag() {
+			case "!!str":
+				return value.Value == other.Value
+			case "!!int":
+				a, err := strconv.ParseInt(value.Value, 0, 64)
+				b, err2 := strconv.ParseInt(other.Value, 0, 64)
+				if err == nil && err2 == nil {
+					return a == b
+				}
+			}
+		}
+		ids := schemavalue.IDs([]*yaml.Node{value, other})
+		return ids[0] == ids[1]
+	}
 	if m != nil && declaration != nil {
 		if found, ok := m[mask][value]; ok {
 			return found
