@@ -56,7 +56,6 @@ type useVertex struct {
 
 type contractIndex struct {
 	schemaUsage
-	*contractStorage
 	nullable      bool
 	unsupported   bool
 	aliases       bool
@@ -64,23 +63,20 @@ type contractIndex struct {
 	original      bool
 	overlaps      []objectOverlap
 	propertySites sync.Map // referenced schema -> func() []useSite
+	vertices      map[*yaml.Node]*useVertex
+	targets       map[*yaml.Node]*yaml.Node
+	visited       [schemaObject + 1]schemaUsage
+	local         map[string]*yaml.Node
+	block         []useVertex
+	scratch       []*traceScratch
 }
 
 // Only recycle storage for small graphs. Large documents own their blocks
 // until the comparison finishes, without increasing the pool's working set.
 const vertexBlock = 32
 
-type contractStorage struct {
-	vertices map[*yaml.Node]*useVertex
-	targets  map[*yaml.Node]*yaml.Node
-	visited  [schemaObject + 1]schemaUsage
-	local    map[string]*yaml.Node
-	block    []useVertex
-	scratch  []*traceScratch
-}
-
 var contractBuffers = sync.Pool{New: func() any {
-	s := &contractStorage{
+	s := &contractIndex{
 		vertices: make(map[*yaml.Node]*useVertex),
 		targets:  make(map[*yaml.Node]*yaml.Node),
 		local:    make(map[string]*yaml.Node),
@@ -93,7 +89,7 @@ var contractBuffers = sync.Pool{New: func() any {
 }}
 
 func indexContract(idx *index.SpecIndex) *contractIndex {
-	g := &contractIndex{contractStorage: contractBuffers.Get().(*contractStorage)}
+	g := contractBuffers.Get().(*contractIndex)
 	g.schemaUsage = walkSchemaUsage(idx, g)
 	return g
 }
@@ -101,12 +97,18 @@ func indexContract(idx *index.SpecIndex) *contractIndex {
 // All workers have finished. No returned change refers to the graph. Drop
 // every source pointer and any unused portion of a published reference chain.
 func (g *contractIndex) release() {
-	if g == nil || len(g.vertices) > vertexBlock {
-		return
+	if g != nil && g.reset() {
+		contractBuffers.Put(g)
+	}
+}
+
+func (g *contractIndex) reset() bool {
+	if len(g.vertices) > vertexBlock || cap(g.overlaps) > vertexBlock {
+		return false
 	}
 	for _, t := range g.scratch {
 		if cap(t.sites) > 128 || cap(t.touched) > 128 {
-			return
+			return false
 		}
 		clear(t.path[:cap(t.path)])
 		clear(t.refs[:cap(t.refs)])
@@ -115,6 +117,11 @@ func (g *contractIndex) release() {
 		t.used = 0
 		t.chains = nil
 	}
+	g.schemaUsage = nil
+	g.nullable, g.unsupported, g.aliases, g.original = false, false, false, false
+	g.propertySites = sync.Map{}
+	clear(g.overlaps)
+	g.overlaps = g.overlaps[:0]
 	clear(g.block)
 	clear(g.vertices)
 	clear(g.targets)
@@ -122,7 +129,7 @@ func (g *contractIndex) release() {
 	for _, visited := range g.visited {
 		clear(visited)
 	}
-	contractBuffers.Put(g.contractStorage)
+	return true
 }
 
 func (g *contractIndex) link(node *yaml.Node, edge useEdge) *useVertex {
