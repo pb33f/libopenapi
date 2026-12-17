@@ -2054,20 +2054,33 @@ func checkExamples(lSchema, rSchema *base.Schema, changes *[]*Change) {
 		}
 		return s.Examples.ValueNode.Content
 	}
+	add := func(kind int, l, r *yaml.Node, breaking bool) {
+		var old, next any
+		if l != nil {
+			old = l.Value
+		}
+		if r != nil {
+			next = r.Value
+		}
+		CreateChange(changes, kind, v3.ExamplesLabel, l, r, breaking, old, next)
+		c := (*changes)[len(*changes)-1]
+		c.OriginalEncoded = schemavalue.Encode(l)
+		c.NewEncoded = schemavalue.Encode(r)
+	}
 	left, right := examples(lSchema), examples(rSchema)
 	common := min(len(left), len(right))
 	for i := 0; i < common; i++ {
 		l, r := left[i], right[i]
 		ids := schemavalue.IDs([]*yaml.Node{l, r})
 		if ids[0] != ids[1] {
-			CreateChangeWithEncoding(changes, Modified, v3.ExamplesLabel, l, r, BreakingModified(CompSchema, PropExamples), l.Value, r.Value)
+			add(Modified, l, r, BreakingModified(CompSchema, PropExamples))
 		}
 	}
 	for _, l := range left[common:] {
-		CreateChangeWithEncoding(changes, ObjectRemoved, v3.ExamplesLabel, l, nil, BreakingRemoved(CompSchema, PropExamples), l.Value, nil)
+		add(ObjectRemoved, l, nil, BreakingRemoved(CompSchema, PropExamples))
 	}
 	for _, r := range right[common:] {
-		CreateChangeWithEncoding(changes, ObjectAdded, v3.ExamplesLabel, nil, r, BreakingAdded(CompSchema, PropExamples), nil, r.Value)
+		add(ObjectAdded, nil, r, BreakingAdded(CompSchema, PropExamples))
 	}
 }
 
