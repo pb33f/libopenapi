@@ -162,8 +162,20 @@ func (mt *MediaType) Build(ctx context.Context, keyNode, root *yaml.Node, idx *i
 
 // Hash will return a consistent Hash of the MediaType object
 func (mt *MediaType) Hash() uint64 {
+	return mt.hash(true)
+}
+
+// HashWithoutSchema hashes every field that contributes to Hash except
+// schema. It includes itemSchema, examples, encodings and extensions.
+// When two media types differ only in schema, a comparator can descend
+// directly to the changed fields without hashing the schema a second time.
+func (mt *MediaType) HashWithoutSchema() uint64 {
+	return mt.hash(false)
+}
+
+func (mt *MediaType) hash(includeSchema bool) uint64 {
 	return low.WithHasher(func(h *maphash.Hash) uint64 {
-		if mt.Schema.Value != nil {
+		if includeSchema && mt.Schema.Value != nil {
 			low.HashString(h, "schema", strconv.FormatUint(mt.Schema.Value.HashForComparison(), 16))
 		}
 		if mt.ItemSchema.Value != nil {

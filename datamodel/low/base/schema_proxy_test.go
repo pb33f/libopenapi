@@ -1069,6 +1069,20 @@ func TestSchemaProxy_CachedQuickHash_Declines(t *testing.T) {
 
 func TestComparisonHashMatchesResolvedSchema(t *testing.T) {
 	for _, input := range []string{
+		`{type: string, format: uuid}`,
+		`{format: uuid, type: string}`,
+		`{description: 'left | right', type: string}`,
+		`{type: string, description: ''}`,
+		`{type: string, description: 12}`,
+		`{type: string, minLength: 0}`,
+		`{maxLength: 9007199254740993, type: string}`,
+		`{type: string, maxLength: 9223372036854775808}`,
+		`{type: string, maxLength: 2.0}`,
+		`{type: string, maxLength: '2'}`,
+		`{type: string, description: [a]}`,
+		`{description: example, format: text}`,
+		`{type: [string], format: uuid}`,
+		`{type: string, type: number}`,
 		`{type: string}`,
 		`{type: 'null'}`,
 		`{type: [string]}`,

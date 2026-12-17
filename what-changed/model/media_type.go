@@ -107,18 +107,19 @@ func (m *MediaTypeChanges) TotalBreakingChanges() int {
 // CompareMediaTypes compares a left and a right MediaType object for any changes. If found, a pointer to a
 // MediaTypeChanges instance is returned; otherwise nothing is returned.
 func CompareMediaTypes(l, r *v3.MediaType) *MediaTypeChanges {
+	if low.AreEqual(l, r) {
+		return nil
+	}
 	return documentComparison{}.compareMediaTypes(l, r)
 }
 
+// Both CompareMediaTypes and the content map comparator have already
+// established that the media type hashes differ.
 func (d documentComparison) compareMediaTypes(l, r *v3.MediaType) *MediaTypeChanges {
 	var props []*PropertyCheck
 	var changes []*Change
 
 	mc := new(MediaTypeChanges)
-
-	if low.AreEqual(l, r) {
-		return nil
-	}
 
 	// Example
 	CheckPropertyAdditionOrRemovalWithEncoding(l.Example.ValueNode, r.Example.ValueNode,
@@ -133,7 +134,9 @@ func (d documentComparison) compareMediaTypes(l, r *v3.MediaType) *MediaTypeChan
 
 	// schema
 	if !l.Schema.IsEmpty() && !r.Schema.IsEmpty() {
-		mc.SchemaChanges = d.compareSchemas(l.Schema.Value, r.Schema.Value)
+		c := schemaComparison{documentComparison: d}
+		distinct := l.HashWithoutSchema() == r.HashWithoutSchema()
+		mc.SchemaChanges = c.compareSchemaPair(l.Schema.Value, r.Schema.Value, distinct)
 	}
 	if !l.Schema.IsEmpty() && r.Schema.IsEmpty() {
 		CreateChange(&changes, ObjectRemoved, v3.SchemaLabel, l.Schema.ValueNode,
