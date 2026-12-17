@@ -557,3 +557,29 @@ func TestRetargetInsideSharedUnionKeepsFieldAndOperation(t *testing.T) {
 		before, after = after, before
 	}
 }
+
+func TestMergeIntoGeneratedRulesPreservesExplicitPolicy(t *testing.T) {
+	ResetDefaultBreakingRules()
+	defer ResetDefaultBreakingRules()
+	defer ResetActiveBreakingRulesConfig()
+	defaults := GenerateDefaultBreakingRules()
+	defaults.Merge(&BreakingRulesConfig{Schema: &SchemaRules{MinLength: &BreakingChangeRule{Modified: boolPtr(false)}}})
+	// A subsequent merge must preserve earlier overrides and the identity of inherited rules.
+	defaults.Merge(&BreakingRulesConfig{Schema: &SchemaRules{Enum: &BreakingChangeRule{Added: boolPtr(false)}}})
+	SetActiveBreakingRulesConfig(defaults)
+	require.False(t, BreakingModified(CompSchema, PropMinLength))
+	for _, tc := range []struct {
+		op, before, after string
+		breaking          bool
+	}{
+		{usageRequestOnly, "type: string, minLength: 1", "type: string, minLength: 2", false},
+		{usageResponseOnly, "enum: [red]", "enum: [red, blue]", false},
+		{usageRequestOnly, "type: integer", "type: integer, maximum: 9", true},
+	} {
+		build := func(body string) string { return usageSpec(tc.op, "    Widget: {"+body+"}") }
+		changes := compareUsageDocuments(t, build(tc.before), build(tc.after)).GetAllChanges()
+		require.Len(t, changes, 1)
+		require.Equal(t, tc.breaking, changes[0].Breaking)
+		require.True(t, changes[0].GetUses()[0].Breaking)
+	}
+}
