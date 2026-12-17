@@ -5,6 +5,7 @@ package model
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -246,12 +247,12 @@ func (g *contractIndex) sites(node *yaml.Node) []useSite {
 		refs := owner.edges
 		if len(refs) > 0 && !slices.ContainsFunc(refs, func(e useEdge) bool { return e.key != v3.RefLabel }) {
 			load, _ := g.propertySites.LoadOrStore(owner, sync.OnceValue(func() []useSite {
-				return g.trace(owner, propertyTrace)
+				return g.trace(owner, true, nil)
 			}))
 			return load.(func() []useSite)()
 		}
 	}
-	return g.trace(v, schemaTrace)
+	return g.trace(v, false, nil)
 }
 
 // Each concurrent traversal owns its scratch space. The index and its
@@ -312,8 +313,8 @@ type traceMark struct {
 
 // Below a property, the scope stays fixed. Remember each form of overlap
 // by vertex and use the full key for other scopes and negated branches.
-func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute, via *useVertex) bool {
-	if via == nil && r.nested && !r.exactOne && !r.negated && r.scope == start {
+func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute) bool {
+	if r.nested && !r.exactOne && !r.negated && r.scope == start {
 		m := &t.marks[parent.id]
 		bit := uint8(1) << r.mask
 		if r.uncertain {
@@ -328,7 +329,7 @@ func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute
 		m.routes |= bit
 		return false
 	}
-	k := visitKey{parent, via, r}
+	k := visitKey{parent, r}
 	if t.reached[k] {
 		return true
 	}
@@ -340,22 +341,57 @@ func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute
 }
 
 type visitKey struct {
-	ref, via *useVertex
+	ref *useVertex
 	contractRoute
 }
 
-type traceMode uint8
+func (t *traceScratch) resetRoutes() {
+	for _, id := range t.touched {
+		t.marks[id].routes = 0
+	}
+	t.touched = t.touched[:0]
+	clear(t.reached)
+}
 
-const (
-	schemaTrace traceMode = iota
-	propertyTrace
-	retargetTrace
-)
+// A target may have many references that did not change. Test the
+// field in its nearest named owner before expanding all of its uses.
+type retargetMatch struct {
+	other  *contractIndex
+	target *yaml.Node
+}
+
+func (m *retargetMatch) unrelated(owner string, path []useEdge) bool {
+	n := m.other.local[owner]
+	if n == nil || len(path) < 2 || path[0].key != v3.RefLabel {
+		return false
+	}
+	for j := len(path) - 1; j > 0; j-- {
+		field := path[j]
+		n = usageField(n, field.key)
+		if n == nil {
+			return false
+		}
+		if field.name == "" {
+			continue
+		}
+		if n.Kind == yaml.SequenceNode {
+			i, err := strconv.Atoi(field.name)
+			if err != nil || i < 0 || i >= len(n.Content) {
+				return false
+			}
+			n = n.Content[i]
+		} else {
+			n = usageField(n, field.name)
+		}
+	}
+	ref := usageField(n, v3.RefLabel)
+	to := m.other.targets[ref]
+	return to != nil && to != m.target
+}
 
 // Walk back to each operation. Once paths meet at a shared reference with
 // identical constraints, its ancestors need to be expanded only once.
-func (g *contractIndex) trace(root *useVertex, mode traceMode) []useSite {
-	nested := mode == propertyTrace
+func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch) []useSite {
 	node := root.node
 	t := g.takeScratch()
 	path, refs, sites := t.path[:0], t.refs[:0], t.sites[:0]
@@ -368,20 +404,17 @@ func (g *contractIndex) trace(root *useVertex, mode traceMode) []useSite {
 		for _, e := range n.edges {
 			next := r.ascend(e, len(refs) != 0)
 			if e.key == v3.RefLabel {
-				// Distinct reference sites can point to both targets in
-				// both documents. Match the actual field that switched.
-				var via *useVertex
-				if mode == retargetTrace && len(path) > 0 {
-					via = path[0].parent
+				if match != nil && len(refs) == 1 && g.local[e.name] == n.node && match.unrelated(e.name, path) {
+					continue
 				}
-				if t.seen(e.parent, node, next, via) {
+				if t.seen(e.parent, node, next) {
 					continue
 				}
 				refs = append(refs, e.name)
 			}
 			path = append(path, e)
 			if e.parent == nil {
-				site := g.site(t, node, path, len(refs) > 0, next, mode == retargetTrace)
+				site := g.site(t, node, path, len(refs) > 0, next, match != nil)
 				// Only the new reference chain is part of a retained use.
 				if !g.original && len(refs) > 0 {
 					site.refs = t.chain(refs, len(sites))
@@ -393,6 +426,11 @@ func (g *contractIndex) trace(root *useVertex, mode traceMode) []useSite {
 			path = path[:len(path)-1]
 			if e.key == v3.RefLabel {
 				refs = refs[:len(refs)-1]
+				if match != nil && n == root && len(root.edges) > 1 {
+					// Each incoming reference can be a different field that
+					// switched targets. Merge equivalent routes only within it.
+					t.resetRoutes()
+				}
 			}
 		}
 		t.marks[n.id].active = false
@@ -429,11 +467,7 @@ func (g *contractIndex) trace(root *useVertex, mode traceMode) []useSite {
 		return a.identity == b.identity && a.scope == b.scope && a.negated == b.negated
 	})
 	result := slices.Clone(sites)
-	for _, id := range t.touched {
-		t.marks[id] = traceMark{}
-	}
-	t.touched = t.touched[:0]
-	clear(t.reached)
+	t.resetRoutes()
 	t.path, t.refs, t.sites = path, refs, sites
 	g.scratchMu.Lock()
 	g.scratch = append(g.scratch, t)

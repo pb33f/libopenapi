@@ -24,10 +24,15 @@ func TestTraceSeparatesLocalConstraintsAndPolarity(t *testing.T) {
 		{scope: other, nested: true},
 		{scope: start},
 	} {
-		require.False(t, scratch.seen(v, start, r, nil))
-		require.True(t, scratch.seen(v, start, r, nil))
+		require.False(t, scratch.seen(v, start, r))
+		require.True(t, scratch.seen(v, start, r))
 	}
 	require.Equal(t, []int{0}, scratch.touched)
+	scratch.marks[0].active = true
+	scratch.resetRoutes()
+	require.True(t, scratch.marks[0].active)
+	require.False(t, scratch.seen(v, start, contractRoute{scope: start, nested: true}))
+	require.False(t, scratch.seen(v, start, contractRoute{scope: other, nested: true}))
 }
 
 func TestReferencedPropertiesRetainAllUses(t *testing.T) {
@@ -197,4 +202,29 @@ func TestReferenceUnderNestedResourceStaysConservative(t *testing.T) {
 	require.True(t, contractRoute{}.ascend(ref, false).uncertain)
 	parent.unsafeScope = true
 	require.True(t, contractRoute{}.ascend(property, false).uncertain)
+}
+
+func TestRetargetSkipsOnlyProvenUnrelatedReferences(t *testing.T) {
+	var owner yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("properties: {value: {items: {anyOf: [{$ref: '#/components/schemas/A'}]}}}"), &owner))
+	n := owner.Content[0]
+	value := usageField(usageField(n, "properties"), "value")
+	ref := usageField(usageField(usageField(value, "items"), "anyOf").Content[0], "$ref")
+	target := &yaml.Node{}
+	other := &contractIndex{local: map[string]*yaml.Node{"owner": n}, targets: map[*yaml.Node]*yaml.Node{ref: target}}
+	m := retargetMatch{other: other, target: &yaml.Node{}}
+	edges := []useEdge{{key: "$ref"}, {key: "anyOf", name: "0"}, {key: "items"}, {key: "properties", name: "value"}}
+	require.True(t, m.unrelated("owner", edges))
+	require.False(t, m.unrelated("owner", edges[:1]))
+	require.False(t, m.unrelated("external", edges))
+	m.target = target
+	require.False(t, m.unrelated("owner", edges))
+	m.target = &yaml.Node{}
+	for _, idx := range []string{"bad", "-1", "1"} {
+		edges[1].name = idx
+		require.False(t, m.unrelated("owner", edges))
+	}
+	edges[1].name = "0"
+	edges[3].name = "missing"
+	require.False(t, m.unrelated("owner", edges))
 }

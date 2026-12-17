@@ -525,3 +525,35 @@ func TestRetargetMatchesOnlyChangedFields(t *testing.T) {
 		before, after = after, before
 	}
 }
+
+func TestRetargetInsideSharedUnionKeepsFieldAndOperation(t *testing.T) {
+	before := usageSpec(usageShared, `    Widget:
+      type: object
+      properties:
+        billing: {$ref: '#/components/schemas/Options'}
+        shipping: {$ref: '#/components/schemas/Options'}
+    Options:
+      type: object
+      properties:
+        stable: {anyOf: [{$ref: '#/components/schemas/From'}, {type: 'null'}]}
+        next: {anyOf: [{$ref: '#/components/schemas/To'}, {type: 'null'}]}
+        changed: {anyOf: [{$ref: '#/components/schemas/From'}, {type: 'null'}]}
+    From: {type: object, properties: {obsolete: {type: string}}}
+    To: {type: object, properties: {}}`)
+	after := strings.Replace(before, "changed: {anyOf: [{$ref: '#/components/schemas/From'", "changed: {anyOf: [{$ref: '#/components/schemas/To'", 1)
+	for _, target := range []string{"To", "From"} {
+		var uses []ChangeUse
+		for _, ch := range compareUsageDocuments(t, before, after).GetAllChanges() {
+			if ch.Property == "properties" {
+				uses = append(uses, ch.GetUses()...)
+			}
+		}
+		require.Len(t, uses, 2)
+		require.NotEqual(t, uses[0].Flow, uses[1].Flow)
+		for _, use := range uses {
+			require.Equal(t, use.At+"#/components/schemas/Options/properties/changed/anyOf/0", use.Identity)
+			require.Equal(t, []string{"#/components/schemas/Widget", "#/components/schemas/Options", "#/components/schemas/" + target}, use.References)
+		}
+		before, after = after, before
+	}
+}
