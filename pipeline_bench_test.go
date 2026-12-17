@@ -15,13 +15,14 @@ import (
 	"github.com/pb33f/libopenapi/bundler"
 	"github.com/pb33f/libopenapi/datamodel"
 	"github.com/pb33f/libopenapi/datamodel/high/base"
+	"github.com/pb33f/testify/require"
 )
 
 // Pipeline benchmarks exercise the full public entry points against large, real-world specifications.
 // Each benchmark also reports "retained-B/op": the live heap left behind by one iteration's result after a
 // forced GC, which is the memory a long-lived consumer pays to hold the model.
 
-func pipelineSpec(b *testing.B, path string) []byte {
+func pipelineSpec(b testing.TB, path string) []byte {
 	b.Helper()
 	spec, err := os.ReadFile(path)
 	if err != nil {
@@ -149,14 +150,65 @@ func BenchmarkPipeline_Render_DocuSignJSON(b *testing.B) {
 	}
 }
 
-func BenchmarkPipeline_Compare_Stripe(b *testing.B) {
-	left := pipelineSpec(b, "test_specs/stripe.yaml")
+func stripeComparisonPair(t testing.TB) ([]byte, []byte) {
+	t.Helper()
+	left := pipelineSpec(t, "test_specs/stripe.yaml")
 	// mutate a slice of the spec so the comparison has real changes to report, not just an identity walk.
 	right := bytes.Replace(left, []byte("type: string"), []byte("type: integer"), 200)
 	right = bytes.Replace(right, []byte("nullable: true"), []byte("nullable: false"), 300)
 	// a required entry takes the usage walk over the schemas of the document to tell what its change breaks.
 	right = bytes.Replace(right, []byte("      required:\n        - id\n        - object\n"),
 		[]byte("      required:\n        - id\n        - object\n        - livemode\n"), 100)
+	return left, right
+}
+
+// All changed fields in this benchmark are outputs.
+// Replacing a string with an integer breaks the contract. Removing null or
+// requiring a field cannot widen the response, even at a shared alternative.
+func TestPipelineCompareStripe(t *testing.T) {
+	left, right := stripeComparisonPair(t)
+	doc := func(spec []byte) libopenapi.Document {
+		d, err := libopenapi.NewDocumentWithConfiguration(spec, pipelineConfig())
+		require.NoError(t, err)
+		t.Cleanup(d.Release)
+		return d
+	}
+	result, err := libopenapi.CompareDocuments(doc(left), doc(right))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 504, result.TotalChanges())
+	require.Equal(t, 200, result.TotalBreakingChanges())
+	fields := make(map[string]int)
+	effects := make(map[[2]string]int)
+	sites := make(map[string]bool)
+	for _, change := range result.GetAllChanges() {
+		fields[change.Property]++
+		breaks := change.Property == "type"
+		require.Equal(t, breaks, change.Breaking)
+		uses := change.GetUses()
+		require.NotEmpty(t, uses)
+		clear(sites)
+		for _, u := range uses {
+			if u.At == "" || sites[u.At] || u.Flow != "output" || u.Breaking != breaks ||
+				u.Context == nil || u.Context.OriginalLine == nil || u.Context.NewLine == nil ||
+				u.Context.OriginalColumn == nil || u.Context.NewColumn == nil {
+				t.Fatalf("invalid or repeated %s use at %q", change.Property, u.At)
+			}
+			sites[u.At] = true
+			effects[[2]string{change.Property, u.Effect}]++
+		}
+	}
+	require.Equal(t, map[string]int{"type": 200, "nullable": 300, "required": 4}, fields)
+	require.Equal(t, map[[2]string]int{
+		{"type", "replaced"}:      121_073,
+		{"nullable", "narrowed"}:  119_869,
+		{"nullable", "unchanged"}: 37_289,
+		{"required", "narrowed"}:  2_371,
+	}, effects)
+}
+
+func BenchmarkPipeline_Compare_Stripe(b *testing.B) {
+	left, right := stripeComparisonPair(b)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
