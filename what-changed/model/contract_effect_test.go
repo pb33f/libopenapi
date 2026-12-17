@@ -674,6 +674,15 @@ func TestConjunctiveNumericDomains(t *testing.T) {
 		version, left, right, sibling string
 		breaking                      bool
 	}{
+		{"3.0.3", "type: number, maximum: 10", "type: number, maximum: 10, exclusiveMaximum: true", "type: number, maximum: 5", false},
+		{"3.0.3", "type: number, maximum: 10", "type: number, maximum: 10, exclusiveMaximum: true", "type: number, maximum: 10", true},
+		{"3.0.3", "type: integer, maximum: 9.5", "type: integer, maximum: 9.5, exclusiveMaximum: true", "type: integer", false},
+		{"3.0.3", "type: integer, minimum: -9.5", "type: integer, minimum: -9.5, exclusiveMinimum: true", "type: integer", false},
+		{"3.0.3", "type: number, minimum: -10", "type: number, minimum: -10, exclusiveMinimum: true", "type: number, minimum: -5", false},
+		{"3.0.3", "type: number", "type: number, exclusiveMinimum: true", "type: number", false},
+		{"3.1.0", "type: array", "type: array, maxItems: 2", "const: [a,b]", false},
+		{"3.1.0", "type: object", "type: object, maxProperties: 2", "const: {a: 1, b: 2}", false},
+		{"3.1.0", "type: integer", "type: integer, maximum: 9", "enum: [1,4,'hi']", false},
 		{"3.0.3", "type: number, maximum: 10, exclusiveMaximum: true", "type: number, maximum: 9, exclusiveMaximum: true", "type: number, maximum: 9", true},
 		{"3.0.3", "type: number, maximum: 10, exclusiveMaximum: true", "type: number, maximum: 9, exclusiveMaximum: true", "type: number, maximum: 9, exclusiveMaximum: true", false},
 		{"3.0.3", "type: number, minimum: 8, exclusiveMinimum: true", "type: number, minimum: 9, exclusiveMinimum: true", "type: number, minimum: 9", true},

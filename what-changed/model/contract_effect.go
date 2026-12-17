@@ -392,7 +392,24 @@ func boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) s
 		if a.graph.nullable != b.graph.nullable {
 			return unknownEffect
 		}
-		return booleanEffect(strings.EqualFold(ch.Original, "true"), strings.EqualFold(ch.New, "true"))
+		was, now := strings.EqualFold(ch.Original, "true"), strings.EqualFold(ch.New, "true")
+		if was == now {
+			return equivalent
+		}
+		key := v3.MaximumLabel
+		if ch.Property == v3.ExclusiveMinimumLabel {
+			key = v3.MinimumLabel
+		}
+		tight := next.RootNode
+		if !now {
+			tight = old.RootNode
+		}
+		limit := usageField(tight, key)
+		if limit == nil {
+			return equivalent
+		}
+		bound := Change{Property: key, Original: limit.Value, New: limit.Value}
+		return effectiveBound(&bound, old.RootNode, next.RootNode, a, b, now)
 	}
 	if ch.ChangeType != Modified {
 		switch ch.Property {
