@@ -1,0 +1,296 @@
+// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// SPDX-License-Identifier: MIT
+
+package model
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/libopenapi/datamodel"
+	"github.com/pb33f/libopenapi/datamodel/low/base"
+	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/libopenapi/index"
+	"github.com/pb33f/testify/require"
+)
+
+func contractNode(t *testing.T, src string) *yaml.Node {
+	t.Helper()
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(src), &doc))
+	return doc.Content[0]
+}
+
+func namedContractDocument(t *testing.T, api string, files map[string]string) *v3.Document {
+	t.Helper()
+	dir := t.TempDir()
+	for name, data := range files {
+		filename := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(filename), 0700))
+		require.NoError(t, os.WriteFile(filename, []byte(data), 0600))
+	}
+	cfg := datamodel.NewDocumentConfiguration()
+	cfg.BasePath = dir
+	cfg.SpecFilePath = filepath.Join(dir, "api.yaml")
+	cfg.AllowFileReferences = true
+	info, err := datamodel.ExtractSpecInfo([]byte(api))
+	require.NoError(t, err)
+	doc, err := v3.CreateDocumentFromConfig(info, cfg)
+	require.NoError(t, err)
+	return doc
+}
+
+func TestExternalSchemaRelativeNames(t *testing.T) {
+	for _, tc := range []struct{ parent, ref, name string }{
+		{"types/catalog.yaml#/Product", "#/$defs/Stock", "types/catalog.yaml#/$defs/Stock"},
+		{"types/catalog.yaml", "../base/stock.yaml", "base/stock.yaml"},
+		{"types/catalog.yaml#/Product", "stock.yaml#/available", "types/stock.yaml#/available"},
+		{"https://shop.example/types/catalog.yaml", "../stock.yaml#/Item", "https://shop.example/stock.yaml#/Item"},
+		{"types/catalog.yaml", "/stock.yaml", "/stock.yaml"},
+		{"types/catalog.yaml", "https://shop.example/stock.yaml", "https://shop.example/stock.yaml"},
+	} {
+		require.Equal(t, tc.name, externalSchemaName(tc.parent, tc.ref))
+	}
+}
+
+func TestExternalComponentReportedAtOneOwner(t *testing.T) {
+	const ref = "./inventory.yaml#/components/schemas/Stock"
+	for _, op := range []string{usageResponseOnly, usageShared} {
+		spec := usageSpec(strings.ReplaceAll(op, "#/components/schemas/Widget", ref), "    Widget: {}")
+		load := func(values string) *v3.Document {
+			return namedContractDocument(t, spec, map[string]string{"inventory.yaml": usageSpec(usageResponseOnly, "    Widget: {}\n    Stock: {type: string, enum: ["+values+"]}")})
+		}
+		left, right := load("yes"), load("yes, backordered")
+		d := newDocumentComparison(left, right)
+		defer d.release()
+		pending := d.compareExternalSchemas()
+		require.Contains(t, pending, ref)
+		require.Equal(t, 1, pending[ref].TotalBreakingChanges())
+		refs := right.Index.GetAllReferenceSchemas()
+		require.NotEmpty(t, refs)
+		e := d.indexes.external
+		require.Nil(t, e.takeDirect(nil))
+		if op == usageResponseOnly {
+			moved := e.takeDirect(refs[0].Node)
+			require.NotNil(t, moved)
+			require.Empty(t, moved.GetAllChanges()[0].SchemaResource)
+			require.Nil(t, e.takeDirect(refs[0].Node))
+			require.Empty(t, pending)
+		} else {
+			require.Nil(t, e.takeDirect(refs[0].Node))
+			require.Len(t, pending, 1)
+		}
+		changes := CompareDocuments(left, right)
+		require.NotNil(t, changes)
+		require.Equal(t, 1, changes.TotalChanges())
+		require.Equal(t, 1, changes.TotalBreakingChanges())
+		require.Len(t, changes.GetAllChanges()[0].GetUses(), len(refs))
+	}
+}
+
+func TestExternalNestedSchemaFragments(t *testing.T) {
+	spec := usageSpec(usageShared, "    Widget: {$ref: './inventory/catalog.yaml'}")
+	load := func(values string) *v3.Document {
+		return namedContractDocument(t, spec, map[string]string{
+			"inventory/catalog.yaml": `type: object
+properties:
+  stock: {$ref: '#/$defs/Stock'}
+$defs:
+  Stock:
+    type: object
+    properties:
+      status: {$ref: './state.yaml'}
+  Unused:
+    type: object
+    properties:
+      note: {$ref: './note.yaml'}`,
+			"inventory/state.yaml": "type: string\nenum: [" + values + "]",
+			"inventory/note.yaml":  "description: " + values,
+		})
+	}
+	a, b := load("available"), load("available, gone")
+	d := newDocumentComparison(a, b)
+	defer d.release()
+	schemas, _ := d.indexes.left.externalSchemas()
+	require.Contains(t, schemas, "inventory/catalog.yaml#/$defs/Stock")
+	require.Contains(t, schemas, "inventory/state.yaml")
+	require.NotContains(t, schemas, "inventory/note.yaml")
+	changes := CompareDocuments(a, b)
+	require.NotNil(t, changes)
+	require.Equal(t, 1, changes.TotalChanges())
+	change := changes.GetAllChanges()[0]
+	require.Equal(t, "inventory/state.yaml", change.SchemaResource)
+	require.Equal(t, 1, changes.TotalBreakingChanges())
+	require.Len(t, change.GetUses(), 2)
+}
+
+func TestNamedDocumentOwnsOnlyResolvedLocalDeclarations(t *testing.T) {
+	const source = "    Widget: {$ref: '#/components/schemas/Stock'}\n    Stock: {type: string, enum: [available]}"
+	a := namedContractDocument(t, usageSpec(usageShared, source), nil)
+	b := namedContractDocument(t, usageSpec(usageShared, strings.Replace(source, "[available]", "[available, gone]", 1)), nil)
+	changes := CompareDocuments(a, b)
+	require.Equal(t, 1, changes.TotalChanges())
+	require.Len(t, changes.GetAllChanges()[0].GetUses(), 2)
+	d := newDocumentComparison(a, b)
+	defer d.release()
+	proxy := func(src string) *base.SchemaProxy {
+		p := new(base.SchemaProxy)
+		require.NoError(t, p.Build(context.Background(), nil, contractNode(t, src), a.Index))
+		return p
+	}
+	first := proxy("{$ref: '#/components/schemas/Widget'}")
+	local := &d.indexes.left
+	require.True(t, local.ownsSchema(first))
+	require.False(t, local.ownsSchema(proxy("{type: string}")))
+	require.False(t, local.ownsSchema(proxy("{$ref: 'shared.yaml'}")))
+	require.False(t, local.ownsSchema(proxy("{$ref: '#/components/schemas/Missing'}")))
+	require.False(t, local.ownsSchema(proxy("{$ref: '#/components/schemas/Stock', maxLength: 5}")))
+	for _, ref := range []string{"#/components/schemas/Widget", "shared.yaml"} {
+		owner := proxy("{$ref: '" + ref + "'}")
+		local.schemas = func() map[string]*base.SchemaProxy { return map[string]*base.SchemaProxy{"Widget": owner} }
+		require.False(t, local.ownsSchema(first))
+	}
+}
+
+func TestExternalLookupScopesAndMissingOwners(t *testing.T) {
+	spec := usageSpec(usageShared, "    Widget: {$ref: './stock.yaml'}\n    Price: {$ref: './price.yaml'}")
+	doc := namedContractDocument(t, spec, map[string]string{"stock.yaml": "type: string", "price.yaml": "type: number"})
+	idx := doc.Index
+	pairs := idx.GetMappedReferencesSequenced()
+	var external []*index.ReferenceMapped
+	for _, pair := range pairs {
+		if strings.HasSuffix(pair.OriginalReference.RawRef, ".yaml") {
+			external = append(external, pair)
+		}
+	}
+	require.Len(t, external, 2)
+	first, second := external[0], external[1]
+	key := first.OriginalReference.RawRef
+	target := *first.Reference
+	expected := target.Index
+	require.NotNil(t, expected)
+	target.Index = nil
+	first.Reference = &target
+	var mapped externalReferences
+	resolved := mapped.lookup(idx)[key]
+	require.Same(t, expected, resolved.Index)
+	require.Nil(t, target.Index)
+	// Equal spellings with different target nodes cannot be resolved by text alone.
+	second.OriginalReference = &index.Reference{RawRef: key}
+	var ambiguous externalReferences
+	require.Nil(t, ambiguous.lookup(idx)[key])
+	second.Reference = nil
+	var incomplete externalReferences
+	require.Same(t, target.Node, incomplete.lookup(idx)[key].Node)
+}
+
+func TestExternalAliasesAndRenamedTargets(t *testing.T) {
+	files := map[string]string{
+		"alias.yaml": "$ref: './stock.yaml'",
+		"stock.yaml": "type: string",
+	}
+	api := usageSpec(usageResponseOnly, "    Widget: {$ref: './alias.yaml'}")
+	left := namedContractDocument(t, api, files)
+	files["stock.yaml"] = "type: integer"
+	right := namedContractDocument(t, api, files)
+	d := newDocumentComparison(left, right)
+	defer d.release()
+	changes := d.compareExternalSchemas()
+	require.Len(t, changes, 1)
+	require.Contains(t, changes, "stock.yaml")
+	require.Empty(t, d.compareExternalSchemas(), "a registered target must not be compared twice")
+	edit := changes["stock.yaml"].GetAllChanges()[0]
+	require.Equal(t, "type", edit.Property)
+	require.Equal(t, "stock.yaml", edit.SchemaResource)
+	require.True(t, strings.HasSuffix(edit.Context.DocumentLocation, "stock.yaml"))
+
+	renamed := namedContractDocument(t, strings.Replace(api, "./alias.yaml", "./stock.yaml", 1), files)
+	other := newDocumentComparison(left, renamed)
+	defer other.release()
+	require.Len(t, other.compareExternalSchemas(), 1)
+}
+
+func TestExternalSchemaOwnershipCollisions(t *testing.T) {
+	// A mapping index can have two source spellings for the same physical document.
+	api := strings.Replace(usageSpec(usageShared, "    Widget: {}"), "#/components/schemas/Widget", "./stock.yaml", 1)
+	api = strings.Replace(api, "#/components/schemas/Widget", "./price.yaml", 1)
+	doc := namedContractDocument(t, api, map[string]string{"stock.yaml": "type: string", "price.yaml": "type: number"})
+	idx := doc.Index
+	refs := idx.GetAllReferenceSchemas()
+	pairs := idx.GetMappedReferencesSequenced()
+	require.Len(t, refs, 2)
+	require.Len(t, pairs, 2)
+	owner := lazyContract{idx: idx}
+	for i, key := range []string{"./stock.yaml", "stock.yaml"} {
+		refs[i].Node.Content[1].Value = key
+		pairs[i].OriginalReference = &index.Reference{RawRef: key}
+	}
+	second := pairs[1].Reference
+	pairs[1].Reference = pairs[0].Reference
+	schemas, _ := owner.externalSchemas()
+	require.Equal(t, "./stock.yaml", schemas["stock.yaml"].name)
+	// The same paths under different resource bases must not claim the same target.
+	pairs[1].Reference = second
+	schemas, _ = owner.externalSchemas()
+	require.Contains(t, schemas, "stock.yaml")
+	require.Nil(t, schemas["stock.yaml"].target)
+	refs[0].Node = nil
+	var result externalComparison
+	result.recordDirectComponents(idx, nil)
+	require.Empty(t, result.direct)
+}
+
+func TestSchemaOwnerFollowsResolvedNodesOnly(t *testing.T) {
+	build := func(value string) (*v3.Document, *base.SchemaProxy, *base.SchemaProxy) {
+		doc := namedContractDocument(t, usageSpec(usageResponseOnly, "    Widget: {type: "+value+"}"), nil)
+		target := componentDeclarations(doc)()["Widget"]
+		ref := new(base.SchemaProxy)
+		require.NoError(t, ref.Build(context.Background(), nil, contractNode(t, "{$ref: '#/components/schemas/Widget'}"), doc.Index))
+		return doc, target, ref
+	}
+	a, old, l := build("string")
+	b, next, r := build("number")
+	d := newDocumentComparison(a, b)
+	defer d.release()
+	require.Nil(t, d.compareSchemas(l, r))
+	other := new(base.SchemaProxy)
+	require.NoError(t, other.Build(context.Background(), nil, old.GetValueNode(), a.Index))
+	d.indexes.external = &externalComparison{roots: map[schemaComparisonPair]*base.SchemaProxy{{old.GetValueNode(), next.GetValueNode()}: old}}
+	require.False(t, d.indexes.ownsExternal(old, next))
+	require.Nil(t, d.compareSchemas(other, next))
+	require.Equal(t, 1, d.compareSchemas(old, next).TotalChanges())
+}
+
+func TestExternalReferenceMissingTarget(t *testing.T) {
+	doc := namedContractDocument(t, usageSpec(usageShared, "    Widget: {type: string}"), nil)
+	w := usageWalker{index: doc.Index, graph: &contractIndex{}}
+	w.walkMapped(contractNode(t, "./missing.yaml"), "./missing.yaml", schemaObject, responseSchema)
+	require.Empty(t, w.graph.targets)
+	require.Same(t, doc.Index, w.index)
+	local := lazyContract{idx: doc.Index}
+	require.False(t, local.ownsSchema(componentDeclarations(doc)()["Widget"]))
+}
+
+func TestExternalExtensionInheritsSchemaLocation(t *testing.T) {
+	const ref = "./inventory.yaml#/components/schemas/Stock"
+	spec := usageSpec(strings.ReplaceAll(usageShared, "#/components/schemas/Widget", ref), "    Widget: {}")
+	load := func(label string) *v3.Document {
+		return namedContractDocument(t, spec, map[string]string{
+			"inventory.yaml": usageSpec(usageResponseOnly, "    Widget: {}\n    Stock: {type: string, x-stock-label: "+label+"}"),
+		})
+	}
+	d := newDocumentComparison(load("warehouse"), load("retail"))
+	defer d.release()
+	changes := d.compareExternalSchemas()
+	require.Contains(t, changes, ref)
+	edits := changes[ref].GetAllChanges()
+	require.Len(t, edits, 1)
+	require.Equal(t, ref, edits[0].SchemaResource)
+	require.Contains(t, edits[0].Path, "Stock")
+	require.NotNil(t, edits[0].Context)
+	require.Equal(t, "inventory.yaml", filepath.Base(edits[0].Context.DocumentLocation))
+}

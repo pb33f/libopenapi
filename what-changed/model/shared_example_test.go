@@ -45,3 +45,29 @@ components:
 	require.Equal(t, 2, changes.PathsChanges.TotalChanges())
 	require.Empty(t, changes.ComponentsChanges.GetExampleChanges())
 }
+
+func TestExampleMapRulesAndSharedParents(t *testing.T) {
+	defer ResetActiveBreakingRulesConfig()
+	rules := new(BreakingRulesConfig)
+	rules.Merge(GenerateDefaultBreakingRules())
+	rules.Merge(&BreakingRulesConfig{MediaType: &MediaTypeRules{Examples: rule(true, true, true)}})
+	SetActiveBreakingRulesConfig(rules)
+	before := usageSpec(usageResponseOnly, "    Widget: {}\n  examples:\n    Box: {value: 1}")
+	left, right := buildUsageDocument(t, before), buildUsageDocument(t, strings.Replace(before, "value: 1", "value: 2", 1))
+	a, b := left.Components.Value.Examples.Value, right.Components.Value.Examples.Value
+	var rows []*Change
+	edits := CheckExampleMapForChangesWithRules(a, b, &rows, PropExamples, CompMediaType, PropExamples)
+	require.Equal(t, 1, edits["Box"].TotalBreakingChanges())
+	edits = CheckExampleMapForChangesWithNilSupportAndRules(a, nil, &rows, PropExamples, CompMediaType, PropExamples)
+	require.Equal(t, 1, edits["Box"].TotalBreakingChanges())
+	d := newDocumentComparison(left, right)
+	defer d.release()
+	old, next := a.First().Value().Value, b.First().Value().Value
+	require.Nil(t, d.compareExample(CompParameter)(old, next))
+	owned := d.indexes.examples.changes["Box"]
+	require.Zero(t, owned.TotalBreakingChanges())
+	require.Nil(t, d.compareExample(CompMediaType)(old, next))
+	require.Equal(t, 1, owned.TotalBreakingChanges())
+	require.Equal(t, 1, d.compareExample(CompMediaType)(nil, next).TotalChanges())
+	require.Equal(t, "17", toString(17))
+}

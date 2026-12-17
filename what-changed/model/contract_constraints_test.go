@@ -1,0 +1,97 @@
+// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// SPDX-License-Identifier: MIT
+
+package model
+
+import (
+	"testing"
+
+	"github.com/pb33f/libopenapi/datamodel/low/base"
+	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/testify/require"
+)
+
+func TestExplicitLimitRuleOnlyAppliesToConfiguredAction(t *testing.T) {
+	enabled := true
+	rules := &BreakingRulesConfig{Schema: &SchemaRules{Maximum: &BreakingChangeRule{Modified: &enabled}}}
+	require.Same(t, &enabled, rules.explicitAction(CompSchema, PropMaximum, Modified))
+	require.Nil(t, rules.explicitAction(CompSchema, PropMaximum, ObjectAdded))
+	require.Nil(t, rules.explicitAction(CompSchema, "x-limit", Modified))
+}
+
+func constraintSchema(t *testing.T, definition string) *base.Schema {
+	t.Helper()
+	doc := buildUsageDocument(t, usageSpec(usageResponseOnly, "    Widget: {"+definition+"}"))
+	s := componentDeclarations(doc)()["Widget"].Schema()
+	require.NotNil(t, s)
+	return s
+}
+
+func TestNewResponseFieldAgainstDictionary(t *testing.T) {
+	site := useSite{useOrigin: &useOrigin{graph: &contractIndex{}, flow: "output"}}
+	for _, tc := range []struct{ extra, want string }{
+		{"false", wider},
+		{"{type: string}", equivalent},
+		{"{type: string, maxLength: 5}", unknownEffect},
+		{"true, unevaluatedProperties: false", unknownEffect},
+	} {
+		object := "type: object, additionalProperties: " + tc.extra
+		old := constraintSchema(t, object)
+		next := constraintSchema(t, object+", properties: {sku: {type: string}}")
+		fields := &propertyIndex{old: exactFields(old), next: exactFields(next)}
+		ch := &Change{Property: v3.PropertiesLabel, ChangeType: ObjectAdded, New: "sku", NewObject: fields.next["sku"]}
+		require.Equal(t, tc.want, schemaEffect(ch, old, next, fields, site, site), tc.extra)
+		if tc.want == equivalent {
+			// An unavailable dictionary schema cannot prove equivalence.
+			old.AdditionalProperties.Value.A = new(base.SchemaProxy)
+			require.Equal(t, unknownEffect, schemaEffect(ch, old, next, fields, site, site))
+		}
+	}
+	old := constraintSchema(t, "type: object, unevaluatedProperties: false")
+	next := constraintSchema(t, "type: object, additionalProperties: true, unevaluatedProperties: false")
+	ch := &Change{Property: v3.AdditionalPropertiesLabel, ChangeType: PropertyAdded}
+	require.Equal(t, unknownEffect, schemaEffect(ch, old, next, nil, site, site))
+}
+
+func TestDialectMigrationAndNullMembership(t *testing.T) {
+	legacy := constraintSchema(t, "type: string, nullable: true")
+	union := constraintSchema(t, "type: [string, 'null']")
+	a := useSite{useOrigin: &useOrigin{graph: &contractIndex{nullable: true}}, scope: legacy.RootNode}
+	b := useSite{useOrigin: &useOrigin{graph: &contractIndex{}}, scope: union.RootNode}
+	ch := &Change{Property: v3.NullableLabel, ChangeType: PropertyRemoved}
+	require.Equal(t, equivalent, schemaEffect(ch, legacy, union, nil, a, b))
+	require.Equal(t, equivalent, schemaEffect(ch, legacy, union, nil, b, b))
+	// A boolean exclusive flag and a numeric exclusive limit use different units.
+	left := constraintSchema(t, "minimum: 1, exclusiveMinimum: true")
+	right := constraintSchema(t, "exclusiveMinimum: 1")
+	ch = &Change{Property: v3.ExclusiveMinimumLabel, ChangeType: Modified, Original: "true", New: "1"}
+	require.Equal(t, unknownEffect, boundEffect(ch, left, right, a, b, false))
+
+	enum := contractNode(t, "{type: [string, 'null'], enum: [one, two]}")
+	b.scope = enum
+	plain := contractNode(t, "{type: string}")
+	require.Equal(t, equivalent, typeEffect(b, b, enum, plain))
+	require.Equal(t, unknownEffect, typeEffect(b, b, plain, contractNode(t, "{type: uuid}")))
+}
+
+func TestValueExcludedBySiblingConstraints(t *testing.T) {
+	for _, tc := range []struct {
+		schema, value string
+		excluded      bool
+	}{
+		{"{const: 2}", "1", true},
+		{"{const: 2}", "2.0", false},
+		{"false", "1", true},
+		{"{$ref: './elsewhere.yaml'}", "1", false},
+		{"{exclusiveMinimum: 5}", "5", true},
+		{"{maximum: 5}", "5", false},
+		{"{type: integer}", "1.2", true},
+		{"{type: integer}", "1.0", false},
+		{"{type: integer}", "true", true},
+		{"{type: integer}", "[1]", true},
+		{"{type: object}", "{a: 1}", false},
+	} {
+		s := useSite{useOrigin: &useOrigin{graph: &contractIndex{}}, scope: contractNode(t, tc.schema)}
+		require.Equal(t, tc.excluded, s.excludes(nil, contractNode(t, tc.value)), "%s with %s", tc.schema, tc.value)
+	}
+}

@@ -4,6 +4,7 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -227,4 +228,66 @@ func TestRetargetSkipsOnlyProvenUnrelatedReferences(t *testing.T) {
 	edges[1].name = "0"
 	edges[3].name = "missing"
 	require.False(t, m.unrelated("owner", edges))
+}
+
+func TestReferenceParameterUseInJSON(t *testing.T) {
+	const param = `      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '204': {description: OK}`
+	before := usageSpec(param, `    Widget: {type: integer, maximum: 20}
+  parameters:
+    Limit:
+      name: max
+      in: query
+      schema: {$ref: '#/components/schemas/Widget'}`)
+	result := compareUsageDocuments(t, before, strings.Replace(before, "maximum: 20", "maximum: 15", 1))
+	require.Equal(t, 1, result.TotalBreakingChanges())
+	ch := result.GetAllChanges()[0]
+	require.Len(t, ch.GetUses(), 1)
+	require.Contains(t, ch.GetUses()[0].Identity, "query=max")
+	raw, err := json.Marshal(ch)
+	require.NoError(t, err)
+	var decoded struct{ Uses []ChangeUse }
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Equal(t, ch.GetUses(), decoded.Uses)
+	require.Nil(t, (*Change)(nil).GetUses())
+	require.Nil(t, (&Change{}).GetUses())
+}
+
+func TestClassificationRetainsDefaultForUnmatchedUses(t *testing.T) {
+	input := useSite{useOrigin: &useOrigin{identity: "/schema", flow: "input"}}
+	output := useSite{useOrigin: &useOrigin{identity: "/schema", flow: "output"}}
+	d := documentComparison{}
+	ch := &Change{Breaking: true}
+	for _, sites := range [][]useSite{nil, {output}} {
+		d.classify(ch, CompSchema, []useSite{input}, sites, nil)
+		require.Nil(t, ch.GetUses())
+		require.True(t, ch.Breaking)
+	}
+}
+
+func TestNestedAmbiguityDiscardsSingleBranchProof(t *testing.T) {
+	route := contractRoute{}
+	for _, i := range []uint32{1, 2} {
+		route = route.ascend(useEdge{object: schemaObject, parent: &useVertex{}, key: v3.AnyOfLabel, guard: possibleMask, overlap: i}, false)
+	}
+	require.Equal(t, possibleMask, route.mask)
+	require.Zero(t, route.overlap)
+}
+
+func TestNestedRoutesRetainUncertaintyInEitherOrder(t *testing.T) {
+	for _, unsafeFirst := range []bool{true, false} {
+		// Both paths describe the same use. One passes through a scope
+		// that prevents a safe conclusion about the nested property.
+		leaf := &useVertex{node: contractNode(t, "{type: string}")}
+		for i, unsafe := range []bool{unsafeFirst, !unsafeFirst} {
+			parent := &useVertex{id: i + 1, node: contractNode(t, "{type: object}"),
+				unsafeScope: unsafe, edges: []useEdge{{key: v3.SchemaLabel}}}
+			leaf.edges = append(leaf.edges, useEdge{object: schemaObject, parent: parent, key: v3.AllOfLabel})
+		}
+		sites := new(contractIndex).trace(leaf, true, nil)
+		require.Len(t, sites, 1)
+		require.True(t, sites[0].uncertain)
+	}
 }
