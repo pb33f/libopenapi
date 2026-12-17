@@ -239,6 +239,7 @@ example: {zone: true}`
 			var p SchemaProxy
 			require.NoError(t, p.Build(context.Background(), nil, root, idx))
 			p.AddNode(22, root)
+			p.NodeMap.Nodes.Store(23, root.Content[0])
 			hash := p.HashForComparison()
 			require.Equal(t, mode == "ordinary", p.rendered.Load() == nil)
 			s := p.Schema()
@@ -247,6 +248,7 @@ example: {zone: true}`
 			require.Same(t, s, p.Schema())
 			require.Same(t, &p, s.ParentProxy)
 			require.True(t, s.ContainsLine(22))
+			require.True(t, s.ContainsLine(23))
 			require.True(t, s.ContainsLine(2))
 			require.Equal(t, 4, s.FindProperty("zone").Value.Schema().RootNode.Line)
 		})
@@ -1138,4 +1140,15 @@ func TestPendingNodesSurviveComparisonHash(t *testing.T) {
 	p.AddNode(42, second)
 	require.Equal(t, []*yaml.Node{first, second}, p.Schema().GetNodes()[42])
 	require.Equal(t, hash, p.Hash())
+}
+
+func TestResolvedHashMatchesUnbuiltInlineTarget(t *testing.T) {
+	var spec yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("type: string\nmaxLength: 5"), &spec))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, spec.Content[0], index.NewSpecIndex(spec.Content[0])))
+	hash, ok := p.ResolvedHash()
+	require.True(t, ok)
+	require.Nil(t, p.rendered.Load())
+	require.Equal(t, hash, p.Schema().Hash())
 }
