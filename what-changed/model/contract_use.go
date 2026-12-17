@@ -50,6 +50,7 @@ type useVertex struct {
 	first            [1]useEdge
 	id               int
 	unsafeScope      bool
+	nestedResource   bool
 	checksEvaluation bool
 	origin           atomic.Pointer[useOrigin]
 }
@@ -180,11 +181,14 @@ type contractRoute struct {
 	overlap                    uint32
 }
 
-func (r contractRoute) ascend(e useEdge) contractRoute {
+func (r contractRoute) ascend(e useEdge, throughRef bool) contractRoute {
 	if e.object != schemaObject {
 		return r
 	}
+	// A nested $id changes the base of references inside it. A literal
+	// property beside such a reference does not use that base.
 	r.uncertain = r.uncertain || e.parent.unsafeScope ||
+		e.parent.nestedResource && (throughRef || e.key == v3.RefLabel) ||
 		e.parent.checksEvaluation && (r.mask != unmasked || e.guard != unmasked)
 	switch e.key {
 	case v3.NotLabel:
@@ -346,7 +350,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool) []useSite {
 		}
 		t.marks[n.id].active = true
 		for _, e := range n.edges {
-			next := r.ascend(e)
+			next := r.ascend(e, len(refs) != 0)
 			if e.key == v3.RefLabel {
 				if t.seen(e.parent, node, next) {
 					continue

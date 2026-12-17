@@ -163,3 +163,38 @@ func TestContractIndexForNextComparison(t *testing.T) {
 	g.scratch = append(g.scratch, &traceScratch{sites: make([]useSite, 129)})
 	require.False(t, g.reset())
 }
+
+func TestInlineResourceProperty(t *testing.T) {
+	const booking = `    Widget:
+      $id: 'https://rail.example.org/booking'
+      $schema: 'https://json-schema.org/draft/2020-12/schema'
+      type: object
+      required: [seat]
+      properties:
+        seat: {type: string}
+        station: {$ref: '#/$defs/Station'}
+      $defs:
+        Station: {type: object, properties: {name: {type: string}}}`
+	before := usageSpec(usageShared, booking)
+	after := strings.Replace(before, "seat: {type: string}", "seat: {type: integer}", 1)
+	changes := compareUsageDocuments(t, before, after)
+	require.Equal(t, 1, changes.TotalChanges())
+	uses := changes.GetAllChanges()[0].GetUses()
+	require.Len(t, uses, 2)
+	for _, use := range uses {
+		require.Equal(t, replaced, use.Effect)
+		require.True(t, use.Breaking)
+		require.Equal(t, []string{"#/components/schemas/Widget"}, use.References)
+	}
+}
+
+func TestReferenceUnderNestedResourceStaysConservative(t *testing.T) {
+	parent := &useVertex{nestedResource: true, node: &yaml.Node{Kind: yaml.MappingNode}}
+	property := useEdge{key: v3.PropertiesLabel, object: schemaObject, parent: parent}
+	ref := useEdge{key: v3.RefLabel, object: schemaObject, parent: parent}
+	require.False(t, contractRoute{}.ascend(property, false).uncertain)
+	require.True(t, contractRoute{}.ascend(property, true).uncertain)
+	require.True(t, contractRoute{}.ascend(ref, false).uncertain)
+	parent.unsafeScope = true
+	require.True(t, contractRoute{}.ascend(property, false).uncertain)
+}

@@ -436,8 +436,20 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	for key, value := range usageFields(node) {
 		if w.graph != nil {
 			w.edge = useEdge{parent: vertex, key: key, object: object}
-			if object == schemaObject && (key == v3.DynamicRefLabel || key == "$recursiveRef" || key == "$id" && !isSchemaRoot(w.index, node) || key == v3.DiscriminatorLabel || key == v3.SchemaDialectLabel && !knownUsageDialect(value)) {
-				vertex.unsafeScope = true
+			if object == schemaObject {
+				switch key {
+				case "$id":
+					if !isSchemaRoot(w.index, node) {
+						vertex.nestedResource = true
+						if !simpleShape(node, "$id", "$defs", v3.SchemaDialectLabel, v3.TypeLabel, v3.RequiredLabel, v3.PropertiesLabel) {
+							vertex.unsafeScope = true
+						}
+					}
+				case v3.DynamicRefLabel, "$recursiveRef", v3.DiscriminatorLabel:
+					vertex.unsafeScope = true
+				case v3.SchemaDialectLabel:
+					vertex.unsafeScope = vertex.unsafeScope || !knownUsageDialect(value)
+				}
 			}
 		}
 		if key == v3.RefLabel {
