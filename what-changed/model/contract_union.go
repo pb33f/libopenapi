@@ -672,8 +672,9 @@ func indexUnionFields(branches []unionBranch) *unionFields {
 	return index
 }
 
-// If every open object has its own optional non-null field, setting all
-// rivals' private fields to null rejects them simultaneously.
+// If every open object has its own non-null field, setting all
+// rivals' private fields to null rejects them simultaneously. Required
+// only demands presence. The selected branch has no type for those keys.
 func (w *usageWalker) independentObjects(branches []unionBranch, index *unionFields) bool {
 	if index.unknown {
 		return false
@@ -685,7 +686,7 @@ func (w *usageWalker) independentObjects(branches []unionBranch, index *unionFie
 		unique := false
 		for name, field := range keywordFields(usageField(b.object, v3.PropertiesLabel)) {
 			f := index.fields[name]
-			if f.required || f.count != 1 || conditionalField(field) {
+			if f.count != 1 || conditionalField(field) {
 				continue
 			}
 			if types, ok := w.instanceTypes(field); ok && types&nullType == 0 {
