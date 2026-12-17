@@ -454,8 +454,13 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 				}
 				// A named root file also compares its own components. Following
 				// the same declaration here would repeat the edit and all its uses.
-				if c.indexes != nil && (c.indexes.ownsExternal(l, r) || c.indexes.left.ownsSchema(l) && c.indexes.right.ownsSchema(r)) {
-					return nil
+				if c.indexes != nil {
+					if c.indexes.ownsExternal(l, r) {
+						return c.indexes.external.takeDirect(r.GetReferenceNode())
+					}
+					if c.indexes.left.ownsSchema(l) && c.indexes.right.ownsSchema(r) {
+						return nil
+					}
 				}
 
 				// continue on because the external references are the same and we need to check things going forward.

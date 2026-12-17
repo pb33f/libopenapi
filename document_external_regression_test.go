@@ -491,3 +491,63 @@ paths:
 		require.Equal(t, []string{"./stream.yaml", "#/$defs/Event", "./event.yaml"}, ch.GetUses()[0].References)
 	}
 }
+
+func TestDirectExternalOperationComponent(t *testing.T) {
+	const api = `openapi: 3.0.3
+info: {title: Pets, version: '1'}
+paths:
+  /pets:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: './pet.yaml#/components/schemas/Pet'
+`
+	const component = `components:
+  schemas:
+    Pet:
+      type: object
+      required: [id]
+      properties: {id: {type: integer}}
+`
+	for _, quick := range []bool{false, true} {
+		doc := func(spec, file string) Document {
+			cfg := externalRegressionConfig(t, map[string]string{"pet.yaml": file})
+			cfg.SpecFilePath = filepath.Join(cfg.BasePath, "api.yaml")
+			cfg.UseSchemaQuickHash = quick
+			d, err := NewDocumentWithConfiguration([]byte(spec), cfg)
+			require.NoError(t, err)
+			t.Cleanup(d.Release)
+			return d
+		}
+		both := api + strings.Replace(api[strings.Index(api, "  /pets:"):], "/pets", "/adoptions", 1)
+		for _, spec := range []string{api, both} {
+			updated := strings.Replace(component, "[id]", "[id, name]", 1)
+			updated = strings.Replace(updated, "integer}}", "integer}, name: {type: string}}", 1)
+			result, err := CompareDocuments(doc(spec, component), doc(spec, updated))
+			require.NoError(t, err)
+			require.Equal(t, 2, result.TotalChanges())
+			require.Equal(t, 1, result.TotalBreakingChanges())
+			for _, edit := range result.GetAllChanges() {
+				require.Equal(t, "pet.yaml", filepath.Base(edit.Context.DocumentLocation))
+				require.Len(t, edit.GetUses(), strings.Count(spec, "$ref"))
+			}
+			if spec == both {
+				require.Len(t, result.ExternalSchemaChanges, 1)
+			} else if quick {
+				// Existing clients render direct external components under
+				// their operation when the path comparison visits the proxy.
+				require.NotNil(t, result.PathsChanges)
+				require.Equal(t, 2, result.PathsChanges.TotalChanges())
+				require.Empty(t, result.ExternalSchemaChanges)
+				for _, edit := range result.PathsChanges.GetAllChanges() {
+					require.Empty(t, edit.SchemaResource)
+					require.Equal(t, []string{"./pet.yaml#/components/schemas/Pet"}, edit.GetUses()[0].References)
+				}
+			}
+		}
+	}
+}
