@@ -5,6 +5,7 @@ package reports
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/libopenapi"
@@ -29,8 +30,9 @@ func TestCreateSummary_OverallReport(t *testing.T) {
 	// Callbacks are now properly counted as individual expression changes
 	// instead of a single PropertyAdded/PropertyRemoved change
 	assert.Equal(t, 45, report.ChangeReport[v3.PathsLabel].Total)
-	// includes the removed media type extension (x-nice), which is breaking.
-	assert.Equal(t, 12, report.ChangeReport[v3.PathsLabel].Breaking)
+	// Include removals on the path item, operation, schema, responses and media type.
+	assert.Equal(t, 15, report.ChangeReport[v3.PathsLabel].Breaking)
+	assert.Equal(t, model.CountBreakingChanges(changes.PathsChanges.GetAllChanges()), report.ChangeReport[v3.PathsLabel].Breaking)
 	assert.Equal(t, 3, report.ChangeReport[v3.TagsLabel].Total)
 	assert.Equal(t, 1, report.ChangeReport[v3.ExternalDocsLabel].Total)
 	assert.Equal(t, 2, report.ChangeReport[v3.WebhooksLabel].Total)
@@ -146,4 +148,35 @@ func TestCreateChangedModelHelpers(t *testing.T) {
 	})
 	assert.Equal(t, 3, fromSlice.Total)
 	assert.Equal(t, 1, fromSlice.Breaking)
+}
+
+func TestOverallReportNestedAndRootExtensionCounts(t *testing.T) {
+	const source = `openapi: 3.1.0
+info: {title: Counts, version: '1'}
+x-root: old
+paths:
+  /accounts:
+    get:
+      x-doc: old
+      responses:
+        '200': {description: ok}
+components:
+  schemas:
+    Account:
+      type: object
+      x-resource: old
+`
+	before, err := libopenapi.NewDocument([]byte(source))
+	assert.NoError(t, err)
+	after, err := libopenapi.NewDocument([]byte(strings.NewReplacer("x-root: old", "x-new: new", "x-doc: old", "", "x-resource: old", "").Replace(source)))
+	assert.NoError(t, err)
+	doc, errs := libopenapi.CompareDocuments(before, after)
+	assert.Empty(t, errs)
+	assert.Equal(t, 4, doc.TotalChanges())
+	assert.Equal(t, 3, doc.TotalBreakingChanges())
+	assert.Equal(t, model.CountBreakingChanges(doc.GetAllChanges()), doc.TotalBreakingChanges())
+	assert.Equal(t, map[string]*Changed{
+		"x-root": {Total: 1, Breaking: 1}, "x-new": {Total: 1},
+		"paths": {Total: 1, Breaking: 1}, "components": {Total: 1, Breaking: 1},
+	}, CreateOverallReport(doc).ChangeReport)
 }

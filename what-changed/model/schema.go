@@ -101,7 +101,7 @@ func (s *SchemaChanges) GetPropertyChanges() []*Change {
 	return changes
 }
 
-// GetAllChanges returns a slice of all changes made between Responses objects
+// GetAllChanges returns the edits to this schema and all of its subschemas.
 func (s *SchemaChanges) GetAllChanges() []*Change {
 	if s == nil {
 		return nil
@@ -193,6 +193,10 @@ func (s *SchemaChanges) GetAllChanges() []*Change {
 			}
 		}
 	}
+	if s.ContentSchemaChanges != nil {
+		changes = append(changes, s.ContentSchemaChanges.GetAllChanges()...)
+	}
+	changes = append(changes, s.VocabularyChanges...)
 	if s.ExternalDocChanges != nil {
 		changes = append(changes, s.ExternalDocChanges.GetAllChanges()...)
 	}
@@ -392,6 +396,9 @@ func (s *SchemaChanges) TotalBreakingChanges() int {
 			}
 		}
 	}
+	if s.ExternalDocChanges != nil {
+		t += s.ExternalDocChanges.TotalBreakingChanges()
+	}
 	if s.XMLChanges != nil {
 		t += s.XMLChanges.TotalBreakingChanges()
 	}
@@ -400,7 +407,7 @@ func (s *SchemaChanges) TotalBreakingChanges() int {
 			t += s.SchemaPropertyChanges[n].TotalBreakingChanges()
 		}
 	}
-	return t
+	return t + s.ExtensionChanges.TotalBreakingChanges()
 }
 
 // canCompareBehindRefChange reports whether the schemas either side of a changed $ref can be compared like any

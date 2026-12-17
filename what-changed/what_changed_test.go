@@ -29,8 +29,9 @@ func TestCompareOpenAPIDocuments(t *testing.T) {
 	changes := CompareOpenAPIDocuments(origDoc, modDoc)
 	// Callbacks are now properly counted as individual expression changes
 	assert.Equal(t, 77, changes.TotalChanges())
-	// includes the removed media type extension (x-nice), which is breaking.
-	assert.Equal(t, 21, changes.TotalBreakingChanges())
+	// All five extension removals, including the path, operation and schema, are breaking.
+	assert.Equal(t, 24, changes.TotalBreakingChanges())
+	assert.Equal(t, model.CountBreakingChanges(changes.GetAllChanges()), changes.TotalBreakingChanges())
 }
 
 func TestCompareSwaggerDocuments(t *testing.T) {
@@ -261,7 +262,7 @@ func ExampleCompareOpenAPIDocuments() {
 	// Print out some interesting stats.
 	fmt.Printf("There are %d changes, of which %d are breaking. %v schemas have changes.",
 		changes.TotalChanges(), changes.TotalBreakingChanges(), len(schemaChanges))
-	// Output: There are 77 changes, of which 21 are breaking. 6 schemas have changes.
+	// Output: There are 77 changes, of which 24 are breaking. 6 schemas have changes.
 }
 
 func TestCheckExplodedFileCheck(t *testing.T) {

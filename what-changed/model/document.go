@@ -152,7 +152,7 @@ func (d *DocumentChanges) TotalBreakingChanges() int {
 	if d.ComponentsChanges != nil {
 		c += d.ComponentsChanges.TotalBreakingChanges()
 	}
-	return c
+	return c + d.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareDocuments will compare any two OpenAPI documents (either Swagger or OpenAPI) and return a pointer to

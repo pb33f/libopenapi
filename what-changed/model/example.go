@@ -42,7 +42,7 @@ func (e *ExampleChanges) TotalChanges() int {
 // TotalBreakingChanges returns the total number of breaking changes made to Example
 func (e *ExampleChanges) TotalBreakingChanges() int {
 	l := e.PropertyChanges.TotalBreakingChanges()
-	return l
+	return l + e.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareExamples returns a pointer to ExampleChanges that contains all changes made between

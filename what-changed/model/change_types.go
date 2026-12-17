@@ -214,6 +214,9 @@ func (p *PropertyChanges) TotalChanges() int {
 
 // TotalBreakingChanges returns the total number of property breaking changes made.
 func (p *PropertyChanges) TotalBreakingChanges() int {
+	if p == nil {
+		return 0
+	}
 	return CountBreakingChanges(p.Changes)
 }
 

@@ -88,7 +88,7 @@ func (h *HeaderChanges) TotalBreakingChanges() int {
 	if h.SchemaChanges != nil {
 		c += h.SchemaChanges.TotalBreakingChanges()
 	}
-	return c
+	return c + h.ExtensionChanges.TotalBreakingChanges()
 }
 
 // shared header properties

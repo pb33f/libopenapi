@@ -347,5 +347,5 @@ func (c *ComponentsChanges) TotalBreakingChanges() int {
 	for k := range c.SecuritySchemeChanges {
 		v += c.SecuritySchemeChanges[k].TotalBreakingChanges()
 	}
-	return v
+	return v + c.ExtensionChanges.TotalBreakingChanges()
 }

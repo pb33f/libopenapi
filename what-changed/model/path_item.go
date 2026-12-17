@@ -165,7 +165,7 @@ func (p *PathItemChanges) TotalBreakingChanges() int {
 	for i := range p.ParameterChanges {
 		c += p.ParameterChanges[i].TotalBreakingChanges()
 	}
-	return c
+	return c + p.ExtensionChanges.TotalBreakingChanges()
 }
 
 type opCheck struct {
