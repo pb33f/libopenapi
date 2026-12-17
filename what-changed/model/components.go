@@ -21,24 +21,11 @@ import (
 // Swagger document, giving everything a `Definitions` postfix. This design attempts to unify those models into
 // a single entity that contains all changes.
 //
-// Schemas are treated differently from every other component / definition in this library. Schemas can be highly
-// recursive, and are not resolved by the model, every ref is recorded, but it's not looked at essentially. This means
-// that when what-changed performs a check, everything that is *not* a schema is checked *inline*, Those references are
-// resolved in place and a change is recorded in place. Schemas however are *not* resolved. which means no change
-// will be recorded in place for any object referencing it.
-//
-// That is why there is a separate SchemaChanges object in ComponentsChanges. Schemas are checked at the source, and
-// not inline when referenced. A schema change will only be found once, however a change to ANY other definition or
-// component, will be found inline (and will duplicate for every use).
-//
-// The other oddity here is SecuritySchemes. For some reason OpenAPI does not use a $ref for these entities, it
-// uses a name lookup, which means there are no direct links between any model and a security scheme reference.
-// So like Schemas, SecuritySchemes are treated differently and handled individually.
-//
-// An important note: Everything EXCEPT Schemas and SecuritySchemes is ONLY checked for additions or removals.
-// modifications are not checked, these checks occur in-place by implementing objects as they are autp-resolved
-// when the model is built.
+// Schemas and security schemes have their own declaration-level changes.
+// Document comparisons also report edits to retained, referenced examples
+// once at the declaration. Other components are compared at their uses.
 type ComponentsChanges struct {
+	ExampleChanges map[string]*ExampleChanges `json:"examples,omitempty" yaml:"examples,omitempty"`
 	*PropertyChanges
 	SchemaChanges         map[string]*SchemaChanges         `json:"schemas,omitempty" yaml:"schemas,omitempty"`
 	SecuritySchemeChanges map[string]*SecuritySchemeChanges `json:"securitySchemes,omitempty" yaml:"securitySchemes,omitempty"`
@@ -301,7 +288,15 @@ func runComparison[T any, R any](l, r *orderedmap.Map[low.KeyReference[string], 
 	}
 }
 
-// GetAllChanges returns a slice of all changes made between Callback objects
+// GetExampleChanges returns edits to referenced component examples by name.
+func (c *ComponentsChanges) GetExampleChanges() map[string]*ExampleChanges {
+	if c == nil {
+		return nil
+	}
+	return c.ExampleChanges
+}
+
+// GetAllChanges returns all changes made between component collections.
 func (c *ComponentsChanges) GetAllChanges() []*Change {
 	if c == nil {
 		return nil
@@ -310,6 +305,9 @@ func (c *ComponentsChanges) GetAllChanges() []*Change {
 	changes = append(changes, c.Changes...)
 	for k := range c.SchemaChanges {
 		changes = append(changes, c.SchemaChanges[k].GetAllChanges()...)
+	}
+	for _, item := range c.ExampleChanges {
+		changes = append(changes, item.GetAllChanges()...)
 	}
 	for k := range c.SecuritySchemeChanges {
 		changes = append(changes, c.SecuritySchemeChanges[k].GetAllChanges()...)
@@ -329,6 +327,9 @@ func (c *ComponentsChanges) TotalChanges() int {
 	for k := range c.SchemaChanges {
 		v += c.SchemaChanges[k].TotalChanges()
 	}
+	for _, item := range c.ExampleChanges {
+		v += item.TotalChanges()
+	}
 	for k := range c.SecuritySchemeChanges {
 		v += c.SecuritySchemeChanges[k].TotalChanges()
 	}
@@ -343,6 +344,9 @@ func (c *ComponentsChanges) TotalBreakingChanges() int {
 	v := c.PropertyChanges.TotalBreakingChanges()
 	for k := range c.SchemaChanges {
 		v += c.SchemaChanges[k].TotalBreakingChanges()
+	}
+	for _, item := range c.ExampleChanges {
+		v += item.TotalBreakingChanges()
 	}
 	for k := range c.SecuritySchemeChanges {
 		v += c.SecuritySchemeChanges[k].TotalBreakingChanges()

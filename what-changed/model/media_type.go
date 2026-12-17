@@ -145,8 +145,8 @@ func (d documentComparison) compareMediaTypes(l, r *v3.MediaType) *MediaTypeChan
 	}
 
 	// examples - use nil-aware version so added/removed examples appear in the map for tree rendering
-	mc.ExampleChanges = CheckExampleMapForChangesWithNilSupportAndRules(l.Examples.Value, r.Examples.Value,
-		&changes, v3.ExamplesLabel, CompMediaType, PropExamples)
+	mc.ExampleChanges = CheckMapForChangesWithNilSupportAndRules(l.Examples.Value, r.Examples.Value,
+		&changes, v3.ExamplesLabel, d.compareExample(CompMediaType), CompMediaType, PropExamples)
 
 	// encoding, prefixEncoding, itemEncoding
 	mc.EncodingChanges, mc.PrefixEncodingChanges, mc.ItemEncodingChanges = d.compareEncodingFields(

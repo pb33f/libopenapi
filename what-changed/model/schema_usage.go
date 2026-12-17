@@ -27,6 +27,7 @@ type documentComparison struct {
 }
 
 type comparisonIndexes struct {
+	examples    *exampleDeclarations
 	left, right lazyContract
 	external    *externalComparison
 }
@@ -99,8 +100,9 @@ func newDocumentComparison(left, right *v3.Document) documentComparison {
 	return documentComparison{
 		rules: GetActiveBreakingRulesConfig(),
 		indexes: &comparisonIndexes{
-			left:  lazyContract{idx: left.Index, original: true, schemas: componentDeclarations(left)},
-			right: lazyContract{idx: right.Index, schemas: componentDeclarations(right)},
+			examples: newExampleDeclarations(left, right),
+			left:     lazyContract{idx: left.Index, original: true, schemas: componentDeclarations(left)},
+			right:    lazyContract{idx: right.Index, schemas: componentDeclarations(right)},
 		},
 	}
 }

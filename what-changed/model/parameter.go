@@ -337,8 +337,8 @@ func (d documentComparison) compareParameters(l, r any) *ParameterChanges {
 		checkParameterExample(lParam.Example, rParam.Example, changes)
 
 		// examples
-		pc.ExamplesChanges = CheckExampleMapForChangesWithRules(lParam.Examples.Value, rParam.Examples.Value,
-			&changes, v3.ExamplesLabel, CompParameter, PropExamples)
+		pc.ExamplesChanges = CheckMapForChangesWithRules(lParam.Examples.Value, rParam.Examples.Value,
+			&changes, v3.ExamplesLabel, d.compareExample(CompParameter), CompParameter, PropExamples)
 
 		// content
 		pc.ContentChanges = CheckMapForChanges(lParam.Content.Value, rParam.Content.Value,

@@ -27,9 +27,8 @@ func TestCreateSummary_OverallReport(t *testing.T) {
 	changes := createDiff()
 	report := CreateOverallReport(changes)
 	assert.Equal(t, 1, report.ChangeReport[v3.InfoLabel].Total)
-	// Callbacks are now properly counted as individual expression changes
-	// instead of a single PropertyAdded/PropertyRemoved change
-	assert.Equal(t, 45, report.ChangeReport[v3.PathsLabel].Total)
+	// The two QuarterPounder references share one example declaration.
+	assert.Equal(t, 43, report.ChangeReport[v3.PathsLabel].Total)
 	// Include removals on the path item, operation, schema, responses and media type.
 	assert.Equal(t, 15, report.ChangeReport[v3.PathsLabel].Breaking)
 	assert.Equal(t, model.CountBreakingChanges(changes.PathsChanges.GetAllChanges()), report.ChangeReport[v3.PathsLabel].Breaking)
@@ -39,8 +38,17 @@ func TestCreateSummary_OverallReport(t *testing.T) {
 	assert.Equal(t, 2, report.ChangeReport[v3.ServersLabel].Total)
 	assert.Equal(t, 1, report.ChangeReport[v3.ServersLabel].Breaking)
 	assert.Equal(t, 1, report.ChangeReport[v3.SecurityLabel].Total)
-	assert.Equal(t, 20, report.ChangeReport[v3.ComponentsLabel].Total)
+	assert.Equal(t, 21, report.ChangeReport[v3.ComponentsLabel].Total)
 	assert.Equal(t, 7, report.ChangeReport[v3.ComponentsLabel].Breaking)
+	assert.Len(t, changes.ComponentsChanges.ExampleChanges, 1)
+	assert.Contains(t, changes.ComponentsChanges.ExampleChanges, "QuarterPounder")
+	var total, breaking int
+	for _, section := range report.ChangeReport {
+		total += section.Total
+		breaking += section.Breaking
+	}
+	assert.Equal(t, len(changes.GetAllChanges()), total)
+	assert.Equal(t, model.CountBreakingChanges(changes.GetAllChanges()), breaking)
 }
 
 func TestCreateSummary_OverallReport_IncludesDocumentPropertyChanges(t *testing.T) {
