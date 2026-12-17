@@ -583,3 +583,67 @@ func TestMergeIntoGeneratedRulesPreservesExplicitPolicy(t *testing.T) {
 		require.True(t, changes[0].GetUses()[0].Breaking)
 	}
 }
+
+func TestEffectiveBoundAtEachUse(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	for _, tc := range []struct{ schema, extra, bound string }{
+		{"type: integer", "maximum: 5", "maximum: 9"},
+		{"type: number", "exclusiveMinimum: 4", "minimum: 4"},
+		{"type: number", "minimum: -3", "exclusiveMinimum: -3.1"},
+		{"type: string", "maxLength: 3", "maxLength: 9"},
+		{"type: array", "minItems: 3", "minItems: 2"},
+		{"type: object", "maxProperties: 2", "maxProperties: 9"},
+	} {
+		for _, op := range []string{usageRequestOnly, usageResponseOnly} {
+			build := func(extra string) string {
+				operation := strings.Replace(op, ref, "{type: object, properties: {loose: "+ref+", strict: {allOf: ["+ref+", {"+tc.extra+"}]}}}", 1)
+				return usageSpec(operation, "    Widget: {"+tc.schema+extra+"}")
+			}
+			before, after := build(""), build(", "+tc.bound)
+			for _, removing := range []bool{false, true} {
+				c := compareUsageDocuments(t, before, after)
+				require.Equal(t, 1, c.TotalChanges())
+				ch := c.GetAllChanges()[0]
+				uses := ch.GetUses()
+				require.Len(t, uses, 2)
+				require.Contains(t, uses[0].At, "loose")
+				require.Equal(t, constraintEffect(!removing), uses[0].Effect, tc.bound)
+				require.Equal(t, removing == (op == usageResponseOnly), ch.Breaking)
+				require.Equal(t, ch.Breaking, uses[0].Breaking)
+				require.Contains(t, uses[1].At, "strict")
+				require.Equal(t, equivalent, uses[1].Effect, tc.bound)
+				require.False(t, uses[1].Breaking)
+				before, after = after, before
+			}
+		}
+	}
+}
+
+func TestRedundantLimitsKeepTheAuthoredEdit(t *testing.T) {
+	for _, tc := range []struct {
+		before, after string
+		masked        bool
+	}{
+		{"const: 4", "const: 4, maximum: 9", true},
+		{"const: 10", "const: 10, maximum: 9", false},
+		{"type: string", "type: string, maximum: 9", true},
+		{"type: [integer, 'null'], maximum: 9.8", "type: [integer, 'null'], maximum: 9.700000000000001", true},
+		{"exclusiveMaximum: 5", "exclusiveMaximum: 5, maximum: 9", true},
+		{"maximum: 5", "maximum: 5, exclusiveMaximum: 5", false},
+		{"maximum: 9", "maximum: 9, exclusiveMaximum: 5", false},
+		{"allOf: [{maximum: 5}], maximum: 10", "allOf: [{maximum: 5}], maximum: 9", true},
+		{"allOf: [{maximum: 5}], maximum: 10", "allOf: [{maximum: 5}], maximum: 4", false},
+		{"allOf: [{maximum: 5}]", "allOf: [{maximum: 5}], maximum: 9", true},
+		{"allOf: [{maximum: 5}]", "allOf: [{maximum: 5}], maximum: 4", false},
+	} {
+		build := func(s string) string { return usageSpec(usageShared, "    Widget: {"+s+"}") }
+		changes := compareUsageDocuments(t, build(tc.before), build(tc.after)).GetAllChanges()
+		require.Len(t, changes, 1)
+		require.Equal(t, !tc.masked, changes[0].Breaking, tc.after)
+		uses := changes[0].GetUses()
+		require.Len(t, uses, 2)
+		for _, u := range uses {
+			require.Equal(t, tc.masked, u.Effect == equivalent, tc.after)
+		}
+	}
+}
