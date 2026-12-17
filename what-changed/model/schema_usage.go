@@ -771,17 +771,24 @@ func (m *externalReferences) lookup(idx *index.SpecIndex) map[string]*index.Refe
 	}
 	refs := make(map[string]*index.Reference)
 	m.byIndex[idx] = refs
+	// The index maps a resolved address once, even if several different
+	// relative references reached it. Bind those spellings only within
+	// the same document, schema resource and fragment.
+	type address struct{ base, full string }
+	resolved := make(map[address]*index.Reference)
+	bind := func(raw string, target *index.Reference) {
+		if prev, ok := refs[raw]; ok && (prev == nil || prev.Node != target.Node) {
+			refs[raw] = nil
+			return
+		}
+		refs[raw] = target
+	}
 	for _, pair := range idx.GetMappedReferencesSequenced() {
 		if pair == nil || pair.OriginalReference == nil || pair.Reference == nil {
 			continue
 		}
 		key := pair.OriginalReference.RawRef
 		if !utils.IsExternalRef(key) {
-			continue
-		}
-		if prior, ok := refs[key]; ok && (prior == nil || prior.Node != pair.Reference.Node) {
-			// The same text can resolve differently under distinct resource IDs.
-			refs[key] = nil
 			continue
 		}
 		target := pair.Reference
@@ -800,7 +807,23 @@ func (m *externalReferences) lookup(idx *index.SpecIndex) map[string]*index.Refe
 				target = &index.Reference{Node: target.Node, Index: owner, Path: target.Path}
 			}
 		}
-		refs[key] = target
+		bind(key, target)
+		src := pair.OriginalReference
+		if src.FullDefinition != "" {
+			addr := address{src.SchemaIdBase, src.FullDefinition}
+			if prior, ok := resolved[addr]; ok && (prior == nil || prior.Node != target.Node) {
+				resolved[addr] = nil
+			} else {
+				resolved[addr] = target
+			}
+		}
+	}
+	for _, src := range idx.GetRawReferencesSequenced() {
+		if src != nil && utils.IsExternalRef(src.RawRef) {
+			if target := resolved[address{src.SchemaIdBase, src.FullDefinition}]; target != nil {
+				bind(src.RawRef, target)
+			}
+		}
 	}
 	return refs
 }

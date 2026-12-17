@@ -294,3 +294,37 @@ func TestExternalExtensionInheritsSchemaLocation(t *testing.T) {
 	require.NotNil(t, edits[0].Context)
 	require.Equal(t, "inventory.yaml", filepath.Base(edits[0].Context.DocumentLocation))
 }
+
+func TestExternalAliasesPreserveEachUse(t *testing.T) {
+	for _, responseFirst := range []bool{false, true} {
+		const local = "'#/components/schemas/Widget'"
+		request, _, _ := strings.Cut(usageShared, "      responses:")
+		request = strings.Replace(request, local, "'./stock.yaml#/quantity'", 1)
+		response := strings.Replace(usageResponseOnly, local, "'stock.yaml#/quantity'", 1)
+		operation := request + response
+		if responseFirst {
+			operation = response + "\n" + strings.TrimSuffix(request, "\n")
+		}
+		load := func(limit string) *v3.Document {
+			return namedContractDocument(t, usageSpec(operation, "    Unused: {type: string}"), map[string]string{"stock.yaml": "quantity: {type: integer, maximum: " + limit + "}"})
+		}
+		for _, narrow := range []bool{false, true} {
+			a, b := load("10"), load("9")
+			if !narrow {
+				a, b = b, a
+			}
+			changes := CompareDocuments(a, b)
+			require.NotNil(t, changes)
+			require.Equal(t, 1, changes.TotalBreakingChanges())
+			require.Equal(t, 1, changes.TotalChanges())
+			uses := changes.GetAllChanges()[0].GetUses()
+			require.Len(t, uses, 2)
+			require.Equal(t, "input", uses[0].Flow)
+			require.Equal(t, "output", uses[1].Flow)
+			require.Equal(t, narrow, uses[0].Breaking)
+			require.Equal(t, !narrow, uses[1].Breaking)
+			require.NotEqual(t, uses[0].At, uses[1].At)
+			require.NotEqual(t, uses[0].Context.NewLine, uses[1].Context.NewLine)
+		}
+	}
+}
