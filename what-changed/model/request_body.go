@@ -52,7 +52,7 @@ func (rb *RequestBodyChanges) TotalBreakingChanges() int {
 	for k := range rb.ContentChanges {
 		c += rb.ContentChanges[k].TotalBreakingChanges()
 	}
-	return c
+	return c + rb.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareRequestBodies compares a left and right OpenAPI RequestBody object for changes. If found returns a pointer

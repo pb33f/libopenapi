@@ -53,7 +53,7 @@ func (s *ServerChanges) TotalBreakingChanges() int {
 	for k := range s.ServerVariableChanges {
 		c += s.ServerVariableChanges[k].TotalBreakingChanges()
 	}
-	return c
+	return c + s.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareServers compares two OpenAPI Server objects for any changes. If anything is found, returns a pointer

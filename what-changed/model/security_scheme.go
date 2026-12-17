@@ -69,7 +69,7 @@ func (ss *SecuritySchemeChanges) TotalBreakingChanges() int {
 	if ss.ScopesChanges != nil {
 		c += ss.ScopesChanges.TotalBreakingChanges()
 	}
-	return c
+	return c + ss.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareSecuritySchemesV2 is a Swagger type safe proxy for CompareSecuritySchemes

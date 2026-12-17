@@ -93,7 +93,7 @@ func (p *ParameterChanges) TotalBreakingChanges() int {
 	for i := range p.ContentChanges {
 		c += p.ContentChanges[i].TotalBreakingChanges()
 	}
-	return c
+	return c + p.ExtensionChanges.TotalBreakingChanges()
 }
 
 func addPropertyCheck(props *[]*PropertyCheck,

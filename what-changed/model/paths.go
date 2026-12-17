@@ -64,7 +64,7 @@ func (p *PathsChanges) TotalBreakingChanges() int {
 			c += p.PathItemsChanges[k].TotalBreakingChanges()
 		}
 	}
-	return c
+	return c + p.ExtensionChanges.TotalBreakingChanges()
 }
 
 // ComparePaths compares a left and right Swagger or OpenAPI Paths Object for changes. If found, returns a pointer

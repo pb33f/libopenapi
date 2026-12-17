@@ -122,7 +122,7 @@ func (o *OperationChanges) TotalBreakingChanges() int {
 	for k := range o.ServerChanges {
 		c += o.ServerChanges[k].TotalBreakingChanges()
 	}
-	return c
+	return c + o.ExtensionChanges.TotalBreakingChanges()
 }
 
 // check for properties shared between operations objects.
