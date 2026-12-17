@@ -230,27 +230,12 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 			lParams := lParamsUntyped.Value.([]low.ValueReference[*v2.Parameter])
 			rParams := rParamsUntyped.Value.([]low.ValueReference[*v2.Parameter])
 
-			lv := make(map[string]*v2.Parameter, len(lParams))
-			rv := make(map[string]*v2.Parameter, len(rParams))
-			lRefs := make(map[string]*low.ValueReference[*v2.Parameter], len(lParams))
-			rRefs := make(map[string]*low.ValueReference[*v2.Parameter], len(rParams))
-
-			for i := range lParams {
-				s := lParams[i].Value.Name.Value
-				lv[s] = lParams[i].Value
-				lRefs[s] = &lParams[i] // Keep the reference wrapper
-			}
-			for i := range rParams {
-				s := rParams[i].Value.Name.Value
-				rv[s] = rParams[i].Value
-				rRefs[s] = &rParams[i] // Keep the reference wrapper
-			}
-
+			lRefs, rRefs := parameterIndexes(lParams, rParams)
 			var paramChanges []*ParameterChanges
-			for n := range lv {
-				if _, ok := rv[n]; ok {
-					if !low.AreEqual(lv[n], rv[n]) {
-						ch := d.compareParameters(lv[n], rv[n])
+			for n := range lRefs {
+				if _, ok := rRefs[n]; ok {
+					if !low.AreEqual(lRefs[n].Value, rRefs[n].Value) {
+						ch := d.compareParameters(lRefs[n].Value, rRefs[n].Value)
 						if ch != nil {
 							// Preserve reference information if this parameter is a $ref
 							PreserveParameterReference(lRefs, rRefs, n, ch)
@@ -260,15 +245,15 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 					continue
 				}
 				CreateChange(&changes, ObjectRemoved, v3.ParametersLabel,
-					lv[n].Name.ValueNode, nil, BreakingRemoved(CompOperation, PropParameters), lv[n],
+					lRefs[n].Value.Name.ValueNode, nil, BreakingRemoved(CompOperation, PropParameters), lRefs[n].Value,
 					nil)
 
 			}
-			for n := range rv {
-				if _, ok := lv[n]; !ok {
+			for n := range rRefs {
+				if _, ok := lRefs[n]; !ok {
 					CreateChange(&changes, ObjectAdded, v3.ParametersLabel,
-						nil, rv[n].Name.ValueNode, rv[n].Required.Value, nil,
-						rv[n])
+						nil, rRefs[n].Value.Name.ValueNode, rRefs[n].Value.Required.Value, nil,
+						rRefs[n].Value)
 				}
 			}
 			oc.ParameterChanges = paramChanges
@@ -339,27 +324,12 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 			lParams := lParamsUntyped.Value.([]low.ValueReference[*v3.Parameter])
 			rParams := rParamsUntyped.Value.([]low.ValueReference[*v3.Parameter])
 
-			lv := make(map[string]*v3.Parameter, len(lParams))
-			rv := make(map[string]*v3.Parameter, len(rParams))
-			lRefs := make(map[string]*low.ValueReference[*v3.Parameter], len(lParams))
-			rRefs := make(map[string]*low.ValueReference[*v3.Parameter], len(rParams))
-
-			for i := range lParams {
-				s := lParams[i].Value.Name.Value
-				lv[s] = lParams[i].Value
-				lRefs[s] = &lParams[i] // Keep the reference wrapper
-			}
-			for i := range rParams {
-				s := rParams[i].Value.Name.Value
-				rv[s] = rParams[i].Value
-				rRefs[s] = &rParams[i] // Keep the reference wrapper
-			}
-
+			lRefs, rRefs := parameterIndexes(lParams, rParams)
 			var paramChanges []*ParameterChanges
-			for n := range lv {
-				if _, ok := rv[n]; ok {
-					if !low.AreEqual(lv[n], rv[n]) {
-						ch := d.compareParameters(lv[n], rv[n])
+			for n := range lRefs {
+				if _, ok := rRefs[n]; ok {
+					if !low.AreEqual(lRefs[n].Value, rRefs[n].Value) {
+						ch := d.compareParameters(lRefs[n].Value, rRefs[n].Value)
 						if ch != nil {
 							// Preserve reference information if this parameter is a $ref
 							PreserveParameterReference(lRefs, rRefs, n, ch)
@@ -369,21 +339,21 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 					continue
 				}
 				CreateChange(&changes, ObjectRemoved, v3.ParametersLabel,
-					lv[n].Name.ValueNode, nil, BreakingRemoved(CompOperation, PropParameters), lv[n],
+					lRefs[n].Value.Name.ValueNode, nil, BreakingRemoved(CompOperation, PropParameters), lRefs[n].Value,
 					nil)
 
 			}
-			for n := range rv {
-				if _, ok := lv[n]; !ok {
+			for n := range rRefs {
+				if _, ok := lRefs[n]; !ok {
 					// Check configurable breaking rules first
 					breaking := BreakingAdded(CompOperation, PropParameters)
 					// If config doesn't say breaking, fall back to semantic check (required parameter)
 					if !breaking {
-						breaking = rv[n].Required.Value
+						breaking = rRefs[n].Value.Required.Value
 					}
 					CreateChange(&changes, ObjectAdded, v3.ParametersLabel,
-						nil, rv[n].Name.ValueNode, breaking, nil,
-						rv[n])
+						nil, rRefs[n].Value.Name.ValueNode, breaking, nil,
+						rRefs[n].Value)
 				}
 			}
 			oc.ParameterChanges = paramChanges
