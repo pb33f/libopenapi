@@ -109,3 +109,14 @@ $defs:
 
 	assert.NotEqual(t, a.Hash(), b.Hash())
 }
+
+func TestHashSchemaNumberUsesUpdatedValue(t *testing.T) {
+	token := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "9007199254740993"}
+	hash := func(n *yaml.Node, v float64) uint64 {
+		return hashOf(func(h *maphash.Hash) { hashSchemaNumber(h, "maximum", v, n) })
+	}
+	// The model value can change before the caller renders a new source node.
+	require.Equal(t, hash(nil, 8), hash(token, 8))
+	require.NotEqual(t, hash(token, 8), hash(token, 9))
+	require.NotEqual(t, hash(token, 9007199254740992), hash(nil, 9007199254740992))
+}

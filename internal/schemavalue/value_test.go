@@ -28,3 +28,39 @@ func TestEncodeAliasLimits(t *testing.T) {
 	}
 	require.Empty(t, Encode(n))
 }
+
+func TestIDsSeparateUnsupportedAndOutOfRangeLiterals(t *testing.T) {
+	float := func(token string) *yaml.Node {
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: token}
+	}
+	missing := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Value: "n"}}}
+	nonJSON := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Value: "n"}, float(".inf")}}
+	require.Empty(t, Encode(missing))
+	require.Empty(t, Encode(nonJSON))
+	ids := IDs([]*yaml.Node{float("1.0"), float("1e0"), float("1e401"), float("1e401"), float("2e401"), nil, nil, nonJSON})
+	require.Equal(t, ids[0], ids[1])
+	require.Equal(t, ids[2], ids[3])
+	require.Greater(t, ids[0], 0)
+	require.Negative(t, ids[2])
+	require.NotEqual(t, ids[2], ids[4])
+	require.NotEqual(t, ids[5], ids[6])
+	require.NotEqual(t, ids[6], ids[7])
+	require.NotEqual(t, ids[4], ids[7])
+}
+
+func TestNumericOrderUsesExactBounds(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+		ok   bool
+	}{
+		{"9007199254740992", "9007199254740993", 1, true},
+		{"0.10000000000000001", "0.1", -1, true},
+		{"1e-3", "0.001", 0, true},
+		{"1e401", "2e401", 0, false},
+	} {
+		got, ok := NumericOrder(tc.a, tc.b)
+		require.Equal(t, tc.ok, ok)
+		require.Equal(t, tc.want, got)
+	}
+}

@@ -756,7 +756,7 @@ func TestSpecIndex_ExtractRefs_LowCPUConcurrencyFloor(t *testing.T) {
 	oldMaxProcs := runtime.GOMAXPROCS(2)
 	defer runtime.GOMAXPROCS(oldMaxProcs)
 
-	// Test spec with multiple references to trigger async processing
+	// Repeated uses of one target share a lookup. Two distinct targets use the workers.
 	yml := `openapi: 3.1.0
 info:
   title: Test
@@ -772,7 +772,9 @@ components:
     D:
       $ref: '#/components/schemas/A'
     E:
-      $ref: '#/components/schemas/A'`
+      $ref: '#/components/schemas/F'
+    F:
+      type: string`
 
 	var rootNode yaml.Node
 	_ = yaml.Unmarshal([]byte(yml), &rootNode)
@@ -784,7 +786,7 @@ components:
 
 	// Verify the index was built successfully with refs resolved
 	assert.NotNil(t, idx)
-	assert.Greater(t, len(idx.GetAllReferences()), 0)
+	assert.Len(t, idx.GetMappedReferencesSequenced(), 2)
 }
 
 func TestSpecIndex_isExternalReference_Nil(t *testing.T) {
