@@ -62,7 +62,7 @@ type contractIndex struct {
 	aliases       bool
 	scratchMu     sync.Mutex
 	original      bool
-	overlaps      []objectOverlap
+	overlaps      []unionOverlap
 	propertySites sync.Map // referenced schema -> func() []useSite
 	vertices      map[*yaml.Node]*useVertex
 	targets       map[*yaml.Node]*yaml.Node
@@ -195,7 +195,7 @@ func (r contractRoute) ascend(e useEdge, throughRef bool) contractRoute {
 		r.negated = !r.negated
 		r.nested = true
 	case v3.OneOfLabel, v3.AnyOfLabel:
-		if r.nested && r.mask == unmasked && (r.overlap == 0 || e.guard == possibleMask) {
+		if r.mask == unmasked && (e.guard == possibleMask || r.nested && r.overlap == 0) {
 			r.overlap = e.overlap
 		} else if e.guard == possibleMask {
 			r.overlap = 0

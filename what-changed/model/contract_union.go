@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pb33f/go-yaml"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
@@ -26,15 +27,15 @@ const (
 	unresolved
 )
 
-// For a single overlapping object, keep the two nodes on the graph.
+// For a single overlapping branch, keep the two nodes on the graph.
 // The use only needs a small index into this comparison-local table.
-type objectOverlap struct{ selected, other *yaml.Node }
+type unionOverlap struct{ selected, other *yaml.Node }
 
 type unionBranch struct {
-	types        typeSet
-	object       *yaml.Node
-	alternatives []unionBranch
-	tag, value   string
+	types                typeSet
+	object, scalar, item *yaml.Node
+	alternatives         []unionBranch
+	tag, value           string
 }
 
 // Visit each alternative with its own proof. Two overlapping object
@@ -78,9 +79,21 @@ func (w *usageWalker) describeBranches(seq *yaml.Node, nested bool) []unionBranc
 					}
 				}
 			}
+		} else if b.types == arrayType {
+			b.item = w.arrayItem(n)
+		} else if b.types == stringType {
+			b.scalar = n
 		} else if b.types == 0 && nested && simpleShape(n, v3.AnyOfLabel) {
 			if children := usageField(n, v3.AnyOfLabel); children != nil && children.Kind == yaml.SequenceNode {
 				b.alternatives = w.describeBranches(children, false)
+				// The union is bounded only if every child has a known type.
+				for _, child := range b.alternatives {
+					if child.types == 0 {
+						b.types = 0
+						break
+					}
+					b.types |= child.types
+				}
 			}
 		}
 	}
@@ -179,7 +192,7 @@ func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool) (un
 	branch := branches[i]
 	result := unmasked
 	var rival *yaml.Node
-	overlapping := 0
+	overlapping, covers := 0, 0
 	for j, other := range branches {
 		if i == j || branch.types != 0 && other.types != 0 && branch.types&other.types == 0 {
 			continue
@@ -189,38 +202,61 @@ func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool) (un
 		}
 		overlapping++
 		rival = other.object
-		if !oneOf && exposedAlternative(branch, other) {
+		if branch.scalar != nil {
+			rival = other.scalar
+		}
+		if !oneOf && (exposedAlternative(branch, other) ||
+			w.separateItems(branch.item, other.item) ||
+			len(branches) > 2 && w.rejectsExtraNull(branch.object, other.object, branches)) {
 			continue
 		}
 		if branch.object != nil && other.object != nil {
-			if branch.object == other.object || coversObject(other.object, branch.object) && coversObject(branch.object, other.object) {
-				// Duplicate alternatives admit the same set once under
-				// anyOf. A two-way oneOf with identical branches is empty.
-				if oneOf && len(branches) == 2 {
-					return fullyMasked, 0
-				}
+			tagged := coversObject(other.object, branch.object)
+			if branch.object == other.object || tagged && coversObject(branch.object, other.object) {
 				if !oneOf {
 					continue
 				}
-			} else if coversObject(other.object, branch.object) {
+				if len(branches) == 2 {
+					return fullyMasked, 0
+				}
+			} else if tagged || oneOf && w.broaderObject(other.object, branch.object) {
 				if !oneOf {
 					return fullyMasked, 0
 				}
-				if len(branches) == 2 {
-					return complement, 0
+				covers++
+				if covers >= 2 {
+					// Every affected instance already matches at least two
+					// other branches and cannot satisfy exactly one.
+					return fullyMasked, 0
 				}
+				continue
 			}
 		}
 		if oneOf {
-			return unresolved, 0
+			if !exposedAlternative(branch, other) {
+				result = unresolved
+			}
+			continue
 		}
 		result = possibleMask
+	}
+	if oneOf && overlapping > 0 {
+		if covers == 1 && result != unresolved {
+			// Only the cover matches outside the selected branch. Each
+			// other alternative can be rejected by omitting extra fields.
+			return complement, 0
+		}
+		return unresolved, 0
+	}
+	if !oneOf && overlapping == 1 && rival != nil && branch.scalar != nil && emptyStringOnly(rival) {
+		w.graph.overlaps = append(w.graph.overlaps, unionOverlap{branch.scalar, rival})
+		return result, uint32(len(w.graph.overlaps))
 	}
 	if !oneOf && overlapping == 1 && branch.object != nil && rival != nil {
 		if result == possibleMask && permitsRejectedValue(branch.object, rival) {
 			result = unmasked
 		}
-		w.graph.overlaps = append(w.graph.overlaps, objectOverlap{branch.object, rival})
+		w.graph.overlaps = append(w.graph.overlaps, unionOverlap{branch.object, rival})
 		return result, uint32(len(w.graph.overlaps))
 	}
 	return result, 0
@@ -314,29 +350,288 @@ func matchingFieldsCover(cover, branch *yaml.Node) bool {
 
 // Reuse one proof across consecutive operations that reach the same pair.
 type overlapProof struct {
-	pair    objectOverlap
+	pair    unionOverlap
 	covered bool
 }
 
 // For a narrowing the original instance must escape the new siblings.
 // For a widening the opposite holds. A sibling can itself gain a required
 // field even if the original alternatives completely overlapped.
-func (p *overlapProof) guard(accepting, rejecting useSite) unionGuard {
+func (p *overlapProof) guard(accepting, rejecting useSite, property string) unionGuard {
 	if accepting.negated || accepting.overlap == 0 || rejecting.overlap == 0 {
 		return possibleMask
 	}
-	selected := accepting.graph.overlaps[accepting.overlap-1].selected
-	other := rejecting.graph.overlaps[rejecting.overlap-1].other
+	left := accepting.graph.overlaps[accepting.overlap-1]
+	right := rejecting.graph.overlaps[rejecting.overlap-1]
+	selected, other := left.selected, right.other
+	if accepting.scope == selected || rejecting.scope == right.selected {
+		if accepting.scope == selected && rejecting.scope == right.selected && emptyStringOnly(left.other) && emptyStringOnly(other) {
+			return lengthGuard(selected, right.selected, property)
+		}
+		return possibleMask
+	}
 	if rejecting.mask == unmasked && exposedAlternative(unionBranch{object: selected}, unionBranch{object: other}) {
 		return unmasked
 	}
 	if accepting.mask == possibleMask && rejecting.mask == possibleMask && accepting.graph.nullable == rejecting.graph.nullable {
-		if pair := (objectOverlap{selected, other}); pair != p.pair {
+		if pair := (unionOverlap{selected, other}); pair != p.pair {
 			p.pair, p.covered = pair, matchingFieldsCover(other, selected)
 		}
 		if p.covered {
 			return fullyMasked
 		}
+		// Changes inside a member may leave independent fields free
+		// to reject the rival, even when both objects declare them.
+		if accepting.scope != nil && !accepting.graph.aliases {
+			if _, escapes := nestedEscape(selected, other, accepting.scope, 4); escapes {
+				return unmasked
+			}
+		}
 	}
 	return possibleMask
+}
+
+func emptyStringOnly(n *yaml.Node) bool {
+	enum := usageField(n, v3.EnumLabel)
+	return enum != nil && enum.Kind == yaml.SequenceNode && len(enum.Content) == 1 &&
+		utils.IsNodeStringValue(enum.Content[0]) && utils.NodeAlias(enum.Content[0]).Value == "" &&
+		simpleShape(n, v3.TypeLabel, v3.EnumLabel)
+}
+
+// An empty-string alternative fills the gap at length zero. Compare
+// the remaining nonempty lengths independently for each changed bound.
+func lengthGuard(accept, reject *yaml.Node, property string) unionGuard {
+	if property != v3.MinLengthLabel && property != v3.MaxLengthLabel {
+		return possibleMask
+	}
+	if !simpleShape(accept, v3.TypeLabel, v3.MinLengthLabel, v3.MaxLengthLabel) ||
+		!simpleShape(reject, v3.TypeLabel, v3.MinLengthLabel, v3.MaxLengthLabel) {
+		return possibleMask
+	}
+	lo, hi, ok := stringLengths(accept)
+	minReject, maxReject, valid := stringLengths(reject)
+	if !ok || !valid {
+		return possibleMask
+	}
+	lo = max(1, lo)
+	if property == v3.MinLengthLabel && lo <= hi && lo < minReject ||
+		property == v3.MaxLengthLabel && lo <= hi && hi > maxReject {
+		return unmasked
+	}
+	return fullyMasked
+}
+
+// Follow only inline, open objects to the changed schema. An independent
+// sibling can be omitted or use a literal that the rival rejects. Bound
+// the search and leave references and coupled constraints undecided.
+func nestedEscape(selected, rival, leaf *yaml.Node, depth int) (found, escapes bool) {
+	if selected == leaf {
+		return true, false
+	}
+	if depth == 0 || !openObject(selected) || !openObject(rival) {
+		return false, false
+	}
+	fields := usageField(selected, v3.PropertiesLabel)
+	others := usageField(rival, v3.PropertiesLabel)
+	for name, field := range keywordFields(fields) {
+		reached, escaped := nestedEscape(field, usageField(others, name), leaf, depth-1)
+		if escaped {
+			return true, true
+		}
+		if !reached {
+			continue
+		}
+		required := usageField(rival, v3.RequiredLabel)
+		if required == nil {
+			return true, false
+		}
+		for _, key := range required.Content {
+			if key.Value == name || !utils.IsNodeStringValue(key) {
+				continue
+			}
+			a, b := usageField(fields, key.Value), usageField(others, key.Value)
+			if conditionalField(a) || conditionalField(b) {
+				continue
+			}
+			if !requiresField(selected, key.Value) || distinctStringMember(a, b) {
+				return true, true
+			}
+		}
+		return true, false
+	}
+	return false, false
+}
+
+func requiresField(n *yaml.Node, name string) bool {
+	keys := usageField(n, v3.RequiredLabel)
+	return keys != nil && keys.Kind == yaml.SequenceNode && slices.ContainsFunc(keys.Content, func(k *yaml.Node) bool {
+		return utils.IsNodeStringValue(k) && utils.NodeAlias(k).Value == name
+	})
+}
+
+func openObject(n *yaml.Node) bool {
+	t := usageField(n, v3.TypeLabel)
+	return t != nil && t.Value == "object" && simpleShape(n, v3.TypeLabel, v3.RequiredLabel, v3.PropertiesLabel)
+}
+
+func distinctStringMember(a, b *yaml.Node) bool {
+	domain, other := usageField(a, v3.EnumLabel), usageField(b, v3.EnumLabel)
+	t := usageField(a, v3.TypeLabel)
+	if domain == nil || other == nil || domain.Kind != yaml.SequenceNode || other.Kind != yaml.SequenceNode ||
+		t == nil || t.Value != "string" || !simpleShape(a, v3.TypeLabel, v3.EnumLabel, v3.MinLengthLabel, v3.MaxLengthLabel) {
+		return false
+	}
+	lo, hi, ok := stringLengths(a)
+	if !ok {
+		return false
+	}
+	for _, v := range domain.Content {
+		length := uint64(utf8.RuneCountInString(utils.NodeAlias(v).Value))
+		if !utils.IsNodeStringValue(v) || length < lo || length > hi {
+			continue
+		}
+		if !slices.ContainsFunc(other.Content, func(o *yaml.Node) bool {
+			return utils.IsNodeStringValue(o) && utils.NodeAlias(o).Value == utils.NodeAlias(v).Value
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+func stringLengths(n *yaml.Node) (uint64, uint64, bool) {
+	lo, hi := uint64(0), ^uint64(0)
+	for key, v := range keywordFields(n) {
+		if key != v3.MinLengthLabel && key != v3.MaxLengthLabel {
+			continue
+		}
+		limit, err := strconv.ParseUint(v.Value, 10, 63)
+		if err != nil {
+			return 0, 0, false
+		}
+		if key == v3.MinLengthLabel {
+			lo = limit
+		} else {
+			hi = limit
+		}
+	}
+	return lo, hi, true
+}
+
+// A singleton array witnesses an item change if the item can escape
+// the other item schema. Empty arrays do not establish exclusivity.
+func (w *usageWalker) arrayItem(n *yaml.Node) *yaml.Node {
+	if !simpleShape(n, v3.TypeLabel, v3.ItemsLabel) {
+		return nil
+	}
+	item := usageField(n, v3.ItemsLabel)
+	if ref := usageField(item, v3.RefLabel); ref != nil && len(item.Content) == 2 && ref.Kind == yaml.ScalarNode {
+		item = w.localTarget(ref.Value)
+	}
+	if openObject(item) {
+		return item
+	}
+	return nil
+}
+
+// Required item fields may refer to a schema. An unresolved reference
+// or conditional property cannot prove that omission rejects the item.
+func (w *usageWalker) separateItems(a, b *yaml.Node) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	keys := usageField(b, v3.RequiredLabel)
+	if keys == nil || keys.Kind != yaml.SequenceNode {
+		return false
+	}
+	for _, k := range keys.Content {
+		if usageField(usageField(a, v3.PropertiesLabel), k.Value) != nil || requiresField(a, k.Value) {
+			continue
+		}
+		field := usageField(usageField(b, v3.PropertiesLabel), k.Value)
+		if ref := usageField(field, v3.RefLabel); ref != nil && len(field.Content) == 2 {
+			if field = w.localTarget(ref.Value); field == nil {
+				continue
+			}
+		}
+		if !conditionalField(field) {
+			return true
+		}
+	}
+	return false
+}
+
+// Use null for extra fields that no alternative requires. This choice
+// cannot conflict with a required-field omission used to escape another
+// rival. A conditional field or a nullable type provides no such proof.
+func (w *usageWalker) rejectsExtraNull(a, b *yaml.Node, branches []unionBranch) bool {
+	if a == nil || b == nil || !openObject(a) {
+		return false
+	}
+	fields := usageField(a, v3.PropertiesLabel)
+	for name, field := range keywordFields(usageField(b, v3.PropertiesLabel)) {
+		if conditionalField(field) || usageField(fields, name) != nil || requiresField(a, name) {
+			continue
+		}
+		if types, ok := w.instanceTypes(field); !ok || types&nullType != 0 {
+			continue
+		}
+		if !slices.ContainsFunc(branches, func(branch unionBranch) bool {
+			return branch.object == nil && (branch.types == 0 || branch.types&objectType != 0) || requiresField(branch.object, name)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// A broader open object accepts every instance of the selected branch
+// when it needs fewer fields and imposes no tighter field constraints.
+// Do not treat equality as an independent, strict cover.
+func (w *usageWalker) broaderObject(cover, branch *yaml.Node) bool {
+	if !openObject(cover) || !openObject(branch) {
+		return false
+	}
+	needs, keys := usageField(cover, v3.RequiredLabel), usageField(branch, v3.RequiredLabel)
+	if keys == nil || keys.Kind != yaml.SequenceNode || len(keys.Content) == 0 {
+		return false
+	}
+	if needs != nil {
+		if needs.Kind != yaml.SequenceNode || len(needs.Content) >= len(keys.Content) {
+			return false
+		}
+		for _, key := range needs.Content {
+			if !utils.IsNodeStringValue(key) || !requiresField(branch, key.Value) {
+				return false
+			}
+		}
+	}
+	fields := usageField(branch, v3.PropertiesLabel)
+	for name, field := range keywordFields(usageField(cover, v3.PropertiesLabel)) {
+		selected := usageField(fields, name)
+		if selected == nil || !w.fieldContains(field, selected) {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *usageWalker) fieldContains(cover, selected *yaml.Node) bool {
+	if ref := usageField(cover, v3.RefLabel); ref != nil {
+		target := usageField(selected, v3.RefLabel)
+		return len(cover.Content) == 2 && len(selected.Content) == 2 && target != nil && ref.Kind == yaml.ScalarNode &&
+			target.Kind == yaml.ScalarNode && ref.Value == target.Value && strings.HasPrefix(ref.Value, "#/") && w.localTarget(ref.Value) != nil
+	}
+	if !simpleShape(cover, v3.TypeLabel, v3.NullableLabel, v3.FormatLabel) ||
+		!simpleShape(selected, v3.TypeLabel, v3.NullableLabel, v3.FormatLabel) {
+		return false
+	}
+	x, ok := w.instanceTypes(cover)
+	y, valid := w.instanceTypes(selected)
+	if !ok || !valid || y&x != y {
+		return false
+	}
+	format := usageField(cover, v3.FormatLabel)
+	other := usageField(selected, v3.FormatLabel)
+	return format == nil || other != nil && format.Value == other.Value
 }

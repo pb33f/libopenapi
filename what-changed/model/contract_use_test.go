@@ -146,7 +146,7 @@ func TestContractIndexForNextComparison(t *testing.T) {
 	g.schemaUsage = g.visited[schemaObject]
 	g.schemaUsage[field] = requestSchema
 	g.propertySites.Store(field, func() []useSite { return []useSite{{scope: field}} })
-	g.overlaps = append(g.overlaps, objectOverlap{field, sibling})
+	g.overlaps = append(g.overlaps, unionOverlap{field, sibling})
 	previous := g.overlaps
 	require.True(t, g.reset())
 	require.Empty(t, g.overlaps)
@@ -157,7 +157,7 @@ func TestContractIndexForNextComparison(t *testing.T) {
 	require.False(t, cached)
 	require.False(t, g.nullable || g.unsupported || g.aliases || g.original)
 
-	g.overlaps = make([]objectOverlap, vertexBlock+1)
+	g.overlaps = make([]unionOverlap, vertexBlock+1)
 	require.False(t, g.reset())
 	g.overlaps = nil
 	g.scratch = append(g.scratch, &traceScratch{sites: make([]useSite, 129)})

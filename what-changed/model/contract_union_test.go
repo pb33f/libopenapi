@@ -263,3 +263,136 @@ func TestCoveredOpenObjectField(t *testing.T) {
 		})
 	}
 }
+
+func TestStringBoundWithEmptyAlternative(t *testing.T) {
+	for _, tc := range []struct{ key, before, after, other, forward, reverse string }{
+		{"minimum gap", "", ", minLength: 1", "enum: ['']", equivalent, equivalent},
+		{"accept one rune", ", minLength: 2", ", minLength: 1", "enum: ['']", wider, narrower},
+		{"maximum", "", ", maxLength: 8", "enum: ['']", narrower, wider},
+		{"only empty", ", maxLength: 0", ", maxLength: 0, minLength: 2", "enum: ['']", equivalent, equivalent},
+		{"pattern", ", pattern: '^a'", ", pattern: '^a', minLength: 1", "enum: ['']", unknownEffect, unknownEffect},
+		{"other rival", "", ", minLength: 1", "enum: [a]", unknownEffect, unknownEffect},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			doc := func(limit string) string {
+				return usageSpec(usageShared, "    Widget: {anyOf: [{type: string"+limit+"}, {type: string, "+tc.other+"}]}")
+			}
+			checkUnionEffects(t, doc(tc.before), doc(tc.after), tc.forward, tc.reverse)
+		})
+	}
+}
+
+func checkUnionEffects(t *testing.T, before, after, forward, reverse string) {
+	t.Helper()
+	for _, want := range []string{forward, reverse} {
+		changes := compareUsageDocuments(t, before, after).GetAllChanges()
+		require.Len(t, changes, 1)
+		uses := changes[0].GetUses()
+		require.Len(t, uses, 2)
+		for _, u := range uses {
+			require.Equal(t, want, u.Effect)
+			if want != unknownEffect {
+				require.Equal(t, want == narrower && u.Flow == "input" || want == wider && u.Flow == "output", u.Breaking)
+			}
+		}
+		before, after = after, before
+	}
+}
+
+func TestNestedAlternativeTypeBound(t *testing.T) {
+	for _, tc := range []struct{ last, forward, reverse string }{
+		{"type: object", narrower, wider},
+		{"type: array, items: {type: string}", narrower, wider},
+		{"description: unbounded", unknownEffect, unknownEffect},
+		{"type: string", unknownEffect, unknownEffect},
+	} {
+		left := usageSpec(usageShared, `    Widget: {anyOf: [{$ref: '#/components/schemas/Data'}, {type: string, maxLength: 12}]}
+    Data: {anyOf: [{type: object}, {`+tc.last+`}]}`)
+		checkUnionEffects(t, left, strings.Replace(left, "12", "9", 1), tc.forward, tc.reverse)
+	}
+}
+
+func TestNestedObjectWitness(t *testing.T) {
+	for _, tc := range []struct{ label, fields, selector, forward, reverse string }{
+		{"optional sibling", "[mode]", "enum: [a]", narrower, wider},
+		{"distinct choice", "[mode, code]", "enum: [a, b], maxLength: 1", narrower, wider},
+		{"excluded choice", "[mode, code]", "enum: [a, bb], maxLength: 1", unknownEffect, unknownEffect},
+		{"conditional choice", "[mode, code]", "enum: [a, b], writeOnly: true", unknownEffect, unknownEffect},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			left := usageSpec(usageShared, `    Widget:
+      anyOf:
+        - type: object
+          properties:
+            payment:
+              type: object
+              required: `+tc.fields+`
+              properties:
+                mode: {type: string, `+tc.selector+`}
+                code: {type: string}
+                price: {type: integer, minimum: 0}
+        - type: object
+          properties:
+            payment:
+              type: object
+              required: [mode, code]
+              properties:
+                mode: {type: string, enum: [a]}
+                code: {type: string}`)
+			checkUnionEffects(t, left, strings.Replace(left, "minimum: 0", "minimum: 1", 1), tc.forward, tc.reverse)
+		})
+	}
+}
+
+func TestExactOneObjectCoverage(t *testing.T) {
+	const cover = "{type: object, required: [id], properties: {id: {type: number}}}"
+	const other = "{type: object, required: [extra], properties: {extra: {type: string}}}"
+	for _, tc := range []struct{ name, alternatives, forward, reverse string }{
+		{"single cover", cover + ", " + other, wider, narrower},
+		{"two covers", other + ", " + cover + ", {type: object}", equivalent, equivalent},
+		{"ambiguous", other + ", {type: object, properties: {label: {type: string}}}", unknownEffect, unknownEffect},
+		{"partial cover", cover + ", {type: object, required: [id], properties: {id: {type: number, minimum: 2}}}", unknownEffect, unknownEffect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left := usageSpec(usageShared, `    Widget:
+      oneOf: [{$ref: '#/components/schemas/Event'}, `+tc.alternatives+`]
+    Event:
+      type: object
+      required: [id, payload]
+      properties:
+        id: {type: integer, format: int64}
+        payload: {type: string, maxLength: 8}`)
+			checkUnionEffects(t, left, strings.Replace(left, "maxLength: 8", "maxLength: 7", 1), tc.forward, tc.reverse)
+		})
+	}
+}
+
+func TestArrayAlternativeSingleItem(t *testing.T) {
+	for _, tc := range []struct{ schema, forward, reverse string }{
+		{"type: object", narrower, wider},
+		{"type: object, readOnly: true", unknownEffect, unknownEffect},
+	} {
+		left := usageSpec(usageShared, `    Widget:
+      anyOf:
+        - {type: array, items: {$ref: '#/components/schemas/Item'}}
+        - {type: array, items: {type: object, required: [outer], properties: {outer: {$ref: '#/components/schemas/Wrapper'}}}}
+    Item: {type: object, required: [id], properties: {id: {type: string, maxLength: 8}}}
+    Wrapper: {`+tc.schema+`}`)
+		checkUnionEffects(t, left, strings.Replace(left, "maxLength: 8", "maxLength: 7", 1), tc.forward, tc.reverse)
+	}
+}
+
+func TestMultipleOpenObjectRivals(t *testing.T) {
+	for _, tc := range []struct{ other, forward, reverse string }{
+		{"properties: {notes: {type: string}}", narrower, wider},
+		{"required: [notes]", unknownEffect, unknownEffect},
+		{"properties: {notes: {type: [string, 'null']}}", unknownEffect, unknownEffect},
+	} {
+		left := usageSpec(usageShared, `    Widget:
+      anyOf:
+        - {type: object, properties: {id: {type: string, maxLength: 8}}}
+        - {type: object, properties: {notes: {type: array}}}
+        - {type: object, `+tc.other+`}`)
+		checkUnionEffects(t, left, strings.Replace(left, "maxLength: 8", "maxLength: 7", 1), tc.forward, tc.reverse)
+	}
+}
