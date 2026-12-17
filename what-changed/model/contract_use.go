@@ -20,7 +20,9 @@ import (
 // their location and name when available. A suffix after # identifies
 // a constraint or retargeted field inside the referenced schema.
 // Flow is input or output from the provider's perspective.
-// Effect describes the accepted set at this use before policy overrides.
+// Effect describes the accepted set at this use. Breaking also accounts
+// for a named field or presence guarantee removed from a response when
+// oneOf branches prevent that removal from widening the accepted set.
 // References is the outermost-first chain of references. Treat it as
 // read-only, since edits in one declaration can share a chain.
 type ChangeUse struct {
@@ -166,21 +168,21 @@ type useOrigin struct {
 
 type useSite struct {
 	*useOrigin
-	refs               []string
-	scope              *yaml.Node
-	negated, uncertain bool
-	mask               unionGuard
-	overlap            uint32
-	masks              enumMasks
+	refs                         []string
+	scope                        *yaml.Node
+	negated, uncertain, exactOne bool
+	mask                         unionGuard
+	overlap                      uint32
+	masks                        enumMasks
 }
 
 // contractRoute tracks constraints that can affect the same value. A property
 // or item starts a new instance, but polarity still follows every ancestor.
 type contractRoute struct {
-	scope                      *yaml.Node
-	nested, negated, uncertain bool
-	mask                       unionGuard
-	overlap                    uint32
+	scope                                *yaml.Node
+	nested, negated, uncertain, exactOne bool
+	mask                                 unionGuard
+	overlap                              uint32
 }
 
 func (r contractRoute) ascend(e useEdge, throughRef bool) contractRoute {
@@ -197,6 +199,9 @@ func (r contractRoute) ascend(e useEdge, throughRef bool) contractRoute {
 		r.negated = !r.negated
 		r.nested = true
 	case v3.OneOfLabel, v3.AnyOfLabel:
+		if e.key == v3.OneOfLabel && (e.guard == complement || e.guard == fullyMasked) {
+			r.exactOne = true
+		}
 		if r.mask == unmasked && (e.guard == possibleMask || r.nested && r.overlap == 0) {
 			r.overlap = e.overlap
 		} else if e.guard == possibleMask {
@@ -308,7 +313,7 @@ type traceMark struct {
 // Below a property, the scope stays fixed. Remember each form of overlap
 // by vertex and use the full key for other scopes and negated branches.
 func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute, via *useVertex) bool {
-	if via == nil && r.nested && !r.negated && r.scope == start {
+	if via == nil && r.nested && !r.exactOne && !r.negated && r.scope == start {
 		m := &t.marks[parent.id]
 		bit := uint8(1) << r.mask
 		if r.uncertain {
@@ -437,7 +442,7 @@ func (g *contractIndex) trace(root *useVertex, mode traceMode) []useSite {
 }
 
 func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, referenced bool, r contractRoute, qualify bool) useSite {
-	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain, mask: r.mask, overlap: r.overlap}
+	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain, exactOne: r.exactOne, mask: r.mask, overlap: r.overlap}
 	var outer *useVertex
 	if referenced && !qualify && !g.aliases && r.scope == node {
 		for i := len(path) - 1; i >= 0; i-- {

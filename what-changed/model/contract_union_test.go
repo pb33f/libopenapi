@@ -396,3 +396,39 @@ func TestMultipleOpenObjectRivals(t *testing.T) {
 		checkUnionEffects(t, left, strings.Replace(left, "maxLength: 8", "maxLength: 7", 1), tc.forward, tc.reverse)
 	}
 }
+
+func TestExactOneNamedResponseRemoval(t *testing.T) {
+	for _, tc := range []struct{ cover, effect string }{
+		{"{type: object}", narrower},
+		{"{type: object}, {type: object, required: [id], properties: {id: {type: number}}}", equivalent},
+	} {
+		for _, hidden := range []bool{false, true} {
+			prop := ", label: {type: string}"
+			if hidden {
+				prop = ", label: {type: string, writeOnly: true}"
+			}
+			left := usageSpec(usageResponseOnly, "    Widget: {oneOf: [{$ref: '#/components/schemas/Message'}, "+tc.cover+"]}\n    Message: {type: object, required: [id, sent], properties: {id: {type: integer}, sent: {type: boolean}"+prop+"}}")
+			edits := compareUsageDocuments(t, left, strings.Replace(left, prop, "", 1)).GetAllChanges()
+			require.Len(t, edits, 1)
+			use := edits[0].GetUses()[0]
+			if hidden {
+				require.Equal(t, equivalent, use.Effect)
+			} else {
+				require.Equal(t, tc.effect, use.Effect)
+			}
+			require.Equal(t, !hidden, use.Breaking)
+			require.Equal(t, !hidden, edits[0].Breaking)
+		}
+	}
+}
+
+func TestExactOneResponseGuaranteeRemoval(t *testing.T) {
+	left := usageSpec(usageResponseOnly, "    Widget: {oneOf: [{$ref: '#/components/schemas/Message'}, {type: object}]}\n    Message: {type: object, required: [id, sent], properties: {id: {type: integer}, sent: {type: boolean}}}")
+	edits := compareUsageDocuments(t, left, strings.Replace(left, "[id, sent]", "[id]", 1)).GetAllChanges()
+	require.Len(t, edits, 1)
+	require.Equal(t, "required", edits[0].Property)
+	require.True(t, edits[0].Breaking)
+	require.Len(t, edits[0].GetUses(), 1)
+	require.True(t, edits[0].GetUses()[0].Breaking)
+	require.Equal(t, narrower, edits[0].GetUses()[0].Effect)
+}

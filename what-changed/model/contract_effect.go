@@ -132,8 +132,15 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			continue
 		}
 		change := unknownEffect
+		removedOutput := false
 		if !a.uncertain && !b.uncertain && a.negated == b.negated && (a.mask == fullyMasked) == (b.mask == fullyMasked) {
 			change = effect(a, b)
+			// Exactly-one validation can mask or reverse a set change.
+			// A client still loses a named response member. Check its
+			// visibility before the union changes the set direction.
+			removedOutput = a.exactOne && b.exactOne && a.flow == "output" && change == wider &&
+				(ch.Property == v3.PropertiesLabel && ch.ChangeType == ObjectRemoved ||
+					ch.Property == v3.RequiredLabel && ch.ChangeType == PropertyRemoved)
 			if a.negated {
 				switch change {
 				case wider:
@@ -169,6 +176,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 				change = unknownEffect
 			}
 		}
+		breaks = breaks || removedOutput
 		u := ChangeUse{At: b.at, Flow: a.flow, Effect: change, Breaking: breaks, References: b.refs}
 		// Copy positions so a retained report cannot pin an entire parser slab.
 		pos := &positions[len(uses)]
