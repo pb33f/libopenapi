@@ -6,7 +6,6 @@ package v3
 import (
 	"context"
 	"hash/maphash"
-	"slices"
 	"strconv"
 
 	"github.com/pb33f/go-yaml"
@@ -123,11 +122,11 @@ func (mt *MediaType) Build(ctx context.Context, keyNode, root *yaml.Node, idx *i
 	}
 
 	// handle examples if set.
-	exps, expsL, expsN, eErr := low.ExtractMap[*base.Example](ctx, base.ExamplesLabel, root, idx)
+	exps, expsL, expsN, eErr := extractNamedExamples(ctx, root, idx)
 	if eErr != nil {
 		return eErr
 	}
-	if exps != nil && slices.Contains(root.Content, expsL) {
+	if exps != nil {
 		mt.Nodes.Store(expsL.Line, expsL)
 		for k, v := range exps.FromOldest() {
 			v.Value.Nodes.Store(k.KeyNode.Line, k.KeyNode)
@@ -182,4 +181,15 @@ func (mt *MediaType) Hash() uint64 {
 		}
 		return h.Sum64()
 	})
+}
+
+// Look up named examples on their owner before resolving any references.
+// A nested schema's examples array contains literal data, even at odd indices.
+func extractNamedExamples(ctx context.Context, root *yaml.Node, idx *index.SpecIndex) (
+	*orderedmap.Map[low.KeyReference[string], low.ValueReference[*base.Example]], *yaml.Node, *yaml.Node, error,
+) {
+	if _, _, v := utils.FindKeyNodeFullTop(base.ExamplesLabel, root.Content); v == nil {
+		return nil, nil, nil, nil
+	}
+	return low.ExtractMap[*base.Example](ctx, base.ExamplesLabel, root, idx)
 }

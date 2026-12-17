@@ -601,3 +601,55 @@ components:
 		require.Nil(t, same)
 	}
 }
+
+func TestInlineSchemaExamplesDoNotHideConstraints(t *testing.T) {
+	const api = `openapi: 3.1.0
+info: {title: Checkout, version: '1'}
+paths:
+  /checkout:
+    post:
+      parameters:
+        - name: page
+          in: query
+          schema: {examples: [1, {$ref: 'page.json'}]}
+      requestBody:
+        content:
+          application/json:
+            schema: {maximum: %d, examples: [%s, {$ref: 'amount.json'}]}
+      responses:
+        '200':
+          description: saved
+          headers:
+            RateLimit:
+              schema: {examples: [10, {$ref: 'rate.json'}]}
+`
+	for _, quick := range []bool{false, true} {
+		build := func(limit int, example string) Document {
+			cfg := externalRegressionConfig(t, nil)
+			cfg.UseSchemaQuickHash = quick
+			cfg.SpecFilePath = filepath.Join(cfg.BasePath, "api.yaml")
+			d, err := NewDocumentWithConfiguration([]byte(fmt.Sprintf(api, limit, example)), cfg)
+			require.NoError(t, err)
+			t.Cleanup(d.Release)
+			return d
+		}
+		changes, err := CompareDocuments(build(10, `"1"`), build(9, "1"))
+		require.NoError(t, err)
+		require.NotNil(t, changes)
+		require.Equal(t, 2, changes.TotalChanges())
+		require.Equal(t, 1, changes.TotalBreakingChanges())
+		for _, c := range changes.GetAllChanges() {
+			switch c.Property {
+			case "examples":
+				require.False(t, c.Breaking)
+				require.Equal(t, `"1"`, c.OriginalEncoded)
+				require.Equal(t, "1", c.NewEncoded)
+			case "maximum":
+				require.True(t, c.Breaking)
+				require.Len(t, c.GetUses(), 1)
+			default:
+				t.Fatalf("unexpected property %s", c.Property)
+			}
+		}
+	}
+}
