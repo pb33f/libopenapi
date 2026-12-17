@@ -74,6 +74,9 @@ func (c *ChangeContext) HasChanged() bool {
 
 // Change represents a change between two different elements inside an OpenAPI specification.
 type Change struct {
+	// Occurrences counts identical located observations when a report coalesces
+	// them. Zero denotes a single observation. Uses describe affected sites.
+	Occurrences int `json:"occurrences,omitempty" yaml:"occurrences,omitempty"`
 	// Uses describes the contract effect at each known provider input or output.
 	// Explicit rule overrides affect Breaking on the change, independent of this evidence.
 	Uses *[]ChangeUse `json:"uses,omitempty" yaml:"uses,omitempty"`
@@ -155,6 +158,9 @@ func (c *Change) MarshalJSON() ([]byte, error) {
 		"breaking":   c.Breaking,
 	}
 
+	if c.Occurrences > 1 {
+		data["occurrences"] = c.Occurrences
+	}
 	if c.Uses != nil {
 		data["uses"] = c.Uses
 	}

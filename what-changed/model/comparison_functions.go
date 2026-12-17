@@ -11,7 +11,7 @@ import (
 	"sync"
 
 	"github.com/pb33f/libopenapi/datamodel/low/base"
-
+	"github.com/pb33f/libopenapi/internal/schemavalue"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
 
@@ -118,6 +118,17 @@ func checkLocation(ctx *ChangeContext, hs base.HasIndex) bool {
 	return false
 }
 
+func compositionValue(obj any) string {
+	p, ok := obj.(*base.SchemaProxy)
+	if !ok || p == nil {
+		return ""
+	}
+	if p.IsReference() && p.GetReferenceNode() != nil {
+		return schemavalue.Encode(p.GetReferenceNode())
+	}
+	return schemavalue.Encode(p.GetValueNode())
+}
+
 // CreateChange is a generic function that will create a Change of type T, populate all properties if set and then
 // add a pointer to Change[T] in the slice of Change pointers provided
 func CreateChange(changes *[]*Change, changeType int, property string, leftValueNode, rightValueNode *yaml.Node,
@@ -164,6 +175,13 @@ func CreateChange(changes *[]*Change, changeType int, property string, leftValue
 		if str, ok := newObject.(string); ok {
 			c.New = str
 		}
+	}
+
+	// Composition members share the parent's path. Keep the authored branch
+	// (including its reference) so position-independent reports can tell them apart.
+	if (changeType == ObjectAdded || changeType == ObjectRemoved) && isOrderInsensitiveSchemaCompositionLabel(property) {
+		c.OriginalEncoded = compositionValue(originalObject)
+		c.NewEncoded = compositionValue(newObject)
 	}
 
 	// original and new objects
