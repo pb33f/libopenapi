@@ -436,6 +436,13 @@ func CompareSchemas(l, r *base.SchemaProxy) *SchemaChanges {
 }
 
 func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges {
+	return c.compareSchemaPair(l, r, false)
+}
+
+// A different inline hash already proves the schema changed. Hashing the
+// whole model again would resolve all of its unchanged child schemas.
+// References and preserved branches still need a comparison of their targets.
+func (c *schemaComparison) compareSchemaPair(l, r *base.SchemaProxy, distinct bool) *SchemaChanges {
 	sc := new(SchemaChanges)
 	var changes []*Change
 
@@ -572,8 +579,7 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 		comparisonLSchema := schemaComparisonViewForSimpleAllOfObject(l, lSchema)
 		comparisonRSchema := schemaComparisonViewForSimpleAllOfObject(r, rSchema)
 
-		if low.AreEqual(lSchema, rSchema) && len(changes) == 0 {
-			// there is no point going on, we know nothing changed!
+		if (!distinct || preserved != nil || l.IsReference() || r.IsReference()) && low.AreEqual(lSchema, rSchema) && len(changes) == 0 {
 			return nil
 		}
 
@@ -765,87 +771,81 @@ func (c *schemaComparison) buildProperty(lProps, rProps []string, lEntities, rEn
 		if _, compared := propChanges[key]; compared {
 			return
 		}
-		if low.AreEqual(lp, rp) {
+		if lp != nil && rp != nil && lp.HashForComparison() == rp.HashForComparison() {
 			return
 		}
 		if c.serial || min(len(lProps), len(rProps)) < 2 {
-			propChanges[key] = c.compareSchemas(lp, rp)
+			propChanges[key] = c.compareSchemaPair(lp, rp, true)
 			return
 		}
 		propChanges[key] = nil
 		tasks = append(tasks, propertyTask{key: key, left: lp, right: rp})
 	}
 
-	// left and right equal.
-	if len(lProps) == len(rProps) {
-		for w := range lProps {
-			lp := lEntities[lProps[w]]
-			rp := rEntities[rProps[w]]
-			if lProps[w] == rProps[w] && lp != nil && rp != nil {
-				checkProperty(lProps[w], lp, rp)
-			}
-			// Handle keys that do not match.
-			if lProps[w] != rProps[w] {
-				if !slices.Contains(lProps, rProps[w]) {
-					// new property added.
-					CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
-						nil, rKeyNodes[rProps[w]], BreakingAdded(CompSchema, PropProperties), nil, rEntities[rProps[w]])
-				}
-				if !slices.Contains(rProps, lProps[w]) {
-					CreateChange(changes, ObjectRemoved, v3.PropertiesLabel,
-						lKeyNodes[lProps[w]], nil, BreakingRemoved(CompSchema, PropProperties), lEntities[lProps[w]], nil)
-				}
-				if slices.Contains(lProps, rProps[w]) {
-					h := slices.Index(lProps, rProps[w])
-					lp = lEntities[lProps[h]]
-					rp = rEntities[rProps[w]]
-					checkProperty(lProps[h], lp, rp)
-				}
-			}
-		}
+	add := func(name string) {
+		CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
+			nil, rKeyNodes[name], BreakingAdded(CompSchema, PropProperties), nil, rEntities[name])
+	}
+	remove := func(name string) {
+		CreateChange(changes, ObjectRemoved, v3.PropertiesLabel,
+			lKeyNodes[name], nil, BreakingRemoved(CompSchema, PropProperties), lEntities[name], nil)
 	}
 
-	// things removed
-	if len(lProps) > len(rProps) {
-		for w := range lProps {
-			if rEntities[lProps[w]] != nil {
-				checkProperty(lProps[w], lEntities[lProps[w]], rEntities[lProps[w]])
-			} else {
-				CreateChange(changes, ObjectRemoved, v3.PropertiesLabel,
-					lKeyNodes[lProps[w]], nil, BreakingRemoved(CompSchema, PropProperties), lEntities[lProps[w]], nil)
+	// Keep the established order of additions and removals. Check a retained
+	// pair once, since a second hash can materialize its entire inline model.
+	switch {
+	case len(lProps) == len(rProps):
+		for i, name := range rProps {
+			left, found := lEntities[name]
+			if name == lProps[i] {
+				if left != nil && rEntities[name] != nil {
+					checkProperty(name, left, rEntities[name])
+				}
+				continue
+			}
+			if !found {
+				add(name)
+			}
+			if _, ok := rEntities[lProps[i]]; !ok {
+				remove(lProps[i])
+			}
+			if found {
+				checkProperty(name, left, rEntities[name])
 			}
 		}
-		for w := range rProps {
-			if lEntities[rProps[w]] != nil {
-				checkProperty(rProps[w], lEntities[rProps[w]], rEntities[rProps[w]])
+	case len(lProps) > len(rProps):
+		for _, name := range lProps {
+			if rEntities[name] == nil {
+				remove(name)
 			} else {
-				CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
-					nil, rKeyNodes[rProps[w]], BreakingAdded(CompSchema, PropProperties), nil, rEntities[rProps[w]])
+				checkProperty(name, lEntities[name], rEntities[name])
 			}
 		}
-	}
-
-	// stuff added
-	if len(rProps) > len(lProps) {
-		for _, propName := range rProps {
-			if lEntities[propName] != nil {
-				checkProperty(propName, lEntities[propName], rEntities[propName])
-			} else {
-				CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
-					nil, rKeyNodes[propName], BreakingAdded(CompSchema, PropProperties), nil, rEntities[propName])
+		for _, name := range rProps {
+			if lEntities[name] == nil {
+				add(name)
+			} else if rEntities[name] == nil {
+				checkProperty(name, lEntities[name], nil)
 			}
 		}
-		for _, propName := range lProps {
-			if rEntities[propName] != nil {
-				checkProperty(propName, lEntities[propName], rEntities[propName])
+	default:
+		for _, name := range rProps {
+			if lEntities[name] == nil {
+				add(name)
 			} else {
-				CreateChange(changes, ObjectRemoved, v3.PropertiesLabel,
-					lKeyNodes[propName], nil, BreakingRemoved(CompSchema, PropProperties), lEntities[propName], nil)
+				checkProperty(name, lEntities[name], rEntities[name])
+			}
+		}
+		for _, name := range lProps {
+			if rEntities[name] == nil {
+				remove(name)
+			} else if lEntities[name] == nil {
+				checkProperty(name, nil, rEntities[name])
 			}
 		}
 	}
 	c.branch(len(tasks), func(i int, branch *schemaComparison) {
-		tasks[i].result = branch.compareSchemas(tasks[i].left, tasks[i].right)
+		tasks[i].result = branch.compareSchemaPair(tasks[i].left, tasks[i].right, true)
 	})
 	for _, task := range tasks {
 		propChanges[task.key] = task.result

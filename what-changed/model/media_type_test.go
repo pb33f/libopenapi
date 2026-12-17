@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -1272,5 +1273,36 @@ func TestCompareMediaTypes_PrefixEncodingIndex(t *testing.T) {
 	if assert.NotNil(t, changes) && assert.NotNil(t, changes.EncodingChanges["batch"]) &&
 		assert.Len(t, changes.EncodingChanges["batch"].PrefixEncodingChanges, 1) {
 		assert.Equal(t, 1, prefixIndex(changes.EncodingChanges["batch"].PrefixEncodingChanges[0]))
+	}
+}
+
+func TestCompareMediaTypes_SchemaAndEncodingIndependent(t *testing.T) {
+	const payment = `schema:
+  type: object
+  properties:
+    status: {type: string, enum: [pending, paid]}
+    amount: {type: string, maxLength: 20}
+    id: {type: string, format: uuid}
+encoding:
+  amount: {contentType: text/plain}`
+	limit := strings.Replace(payment, "maxLength: 20", "maxLength: 10", 1)
+	encoding := func(doc string) string {
+		return strings.Replace(doc, "text/plain", "application/json", 1)
+	}
+	for _, tc := range []struct {
+		right       string
+		schema, enc bool
+	}{
+		{limit, true, false},
+		{encoding(payment), false, true},
+		{encoding(limit), true, true},
+	} {
+		got := compareMediaTypeYAML(t, payment, tc.right)
+		assert.Equal(t, tc.schema, got.SchemaChanges != nil)
+		assert.Equal(t, tc.enc, len(got.EncodingChanges) != 0)
+		if tc.schema {
+			assert.Len(t, got.SchemaChanges.SchemaPropertyChanges, 1)
+			assert.Equal(t, "maxLength", got.SchemaChanges.GetAllChanges()[0].Property)
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -379,15 +380,10 @@ func (sp *SchemaProxy) tryInlineHash() (uint64, bool) {
 }
 
 func (sp *SchemaProxy) hashInline(ctx comparisonHashContext) (uint64, bool) {
-	// A scalar type alone has the same hash as a one-element type
-	// list. Avoid building the transient model for these common leaves.
-	if n := sp.vn; n != nil && n.Kind == yaml.MappingNode && len(n.Content) == 2 &&
-		n.Content[0].Kind == yaml.ScalarNode && n.Content[0].Value == "type" &&
-		n.Content[1].Kind == yaml.ScalarNode && n.Content[1].ShortTag() == "!!str" {
-		return low.WithHasher(func(h *maphash.Hash) uint64 {
-			hashSchemaList(h, "type", []string{n.Content[1].Value}, true)
-			return h.Sum64()
-		}), true
+	if n := sp.vn; n != nil && n.Kind == yaml.MappingNode && (len(n.Content) == 2 || len(n.Content) == 4) {
+		if h, ok := hashScalarSchema(n.Content); ok {
+			return h, true
+		}
 	}
 	s := hashSchemas.Get().(*Schema)
 	err := s.build(ctx, sp.vn, sp.idx, false)
@@ -398,6 +394,56 @@ func (sp *SchemaProxy) hashInline(ctx comparisonHashContext) (uint64, bool) {
 	*s = Schema{}
 	hashSchemas.Put(s)
 	return h, err == nil
+}
+
+// hashScalarSchema handles a type with at most one simple keyword. Match
+// Schema.hashProperties order even when the author put the type first.
+// Anything requiring YAML coercion or alias resolution uses the model.
+func hashScalarSchema(fields []*yaml.Node) (uint64, bool) {
+	typ := 0
+	var keyword, value string
+	var bound int64
+	if len(fields) == 4 {
+		if fields[0].Value != TypeLabel {
+			typ = 2
+		}
+		k, v := fields[2-typ], fields[3-typ]
+		if k.Kind != yaml.ScalarNode || v.Kind != yaml.ScalarNode {
+			return 0, false
+		}
+		keyword, value = k.Value, v.Value
+		switch keyword {
+		case "format", "description":
+			if v.Tag != "!!str" {
+				return 0, false
+			}
+		case "maxLength", "minLength":
+			if v.Tag != "!!int" {
+				return 0, false
+			}
+			var err error
+			bound, err = strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return 0, false
+			}
+		default:
+			return 0, false
+		}
+	}
+	k, v := fields[typ], fields[typ+1]
+	if k.Kind != yaml.ScalarNode || k.Value != TypeLabel || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
+		return 0, false
+	}
+	return low.WithHasher(func(h *maphash.Hash) uint64 {
+		switch keyword {
+		case "format", "description":
+			low.HashString(h, keyword, value)
+		case "maxLength", "minLength":
+			hashSchemaInt(h, keyword, bound)
+		}
+		hashSchemaList(h, TypeLabel, []string{v.Value}, true)
+		return h.Sum64()
+	}), true
 }
 
 // computeHash contains the actual hash computation logic, called outside the hash lock.

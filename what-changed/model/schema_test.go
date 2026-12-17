@@ -8103,3 +8103,54 @@ func TestArrayExclusionNeedsProof(t *testing.T) {
 	schema := &base.Schema{RootNode: &yaml.Node{}}
 	require.False(t, excludesArrays(schema, map[*yaml.Node]bool{schema.RootNode: true}))
 }
+
+func TestComparePropertySets_RetainedInlineSchema(t *testing.T) {
+	makeProps := func(extra bool) ([]string, map[string]*base.SchemaProxy) {
+		t.Helper()
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte("type: string\nmaxLength: 128"), &doc))
+		shared := new(base.SchemaProxy)
+		require.NoError(t, shared.Build(context.Background(), nil, doc.Content[0], nil))
+		keys := []string{"name"}
+		props := map[string]*base.SchemaProxy{"name": shared}
+		if extra {
+			keys = append(keys, "note")
+			props["note"] = new(base.SchemaProxy)
+		}
+		return keys, props
+	}
+	for _, adding := range []bool{true, false} {
+		lk, left := makeProps(!adding)
+		rk, right := makeProps(adding)
+		var changes []*Change
+		result := make(map[string]*SchemaChanges)
+		new(schemaComparison).buildProperty(lk, rk, left, right, result, &changes, nil, nil)
+		require.Empty(t, result)
+		require.Len(t, changes, 1)
+		require.Equal(t, adding, changes[0].ChangeType == ObjectAdded)
+		for _, p := range []*base.SchemaProxy{left["name"], right["name"]} {
+			// The first comparison must leave the retained property lazy.
+			p.GetValueNode().Content[3].Value = "256"
+			require.Equal(t, int64(256), p.Schema().MaxLength.Value)
+		}
+	}
+}
+
+func TestComparePropertySets_NilProxy(t *testing.T) {
+	// Programmatically constructed maps can keep a key with a nil value.
+	// The authored field change and the proxy change must both survive.
+	for _, reverse := range []bool{false, true} {
+		large := map[string]*base.SchemaProxy{"id": {}, "other": {}}
+		small := map[string]*base.SchemaProxy{"id": nil}
+		lk, rk := []string{"id", "other"}, []string{"id"}
+		if reverse {
+			lk, rk, large, small = rk, lk, small, large
+		}
+		var changes []*Change
+		result := make(map[string]*SchemaChanges)
+		new(schemaComparison).buildProperty(lk, rk, large, small, result, &changes, nil, nil)
+		require.Len(t, changes, 2)
+		require.Len(t, result, 1)
+		require.Equal(t, 1, result["id"].TotalChanges())
+	}
+}
