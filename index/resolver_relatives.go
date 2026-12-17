@@ -61,10 +61,7 @@ func (resolver *Resolver) extractRelativesWithState(
 	state relativeWalkState,
 	walkPath []string,
 ) []*Reference {
-	if underOpenAPIExamplePayloadPath(walkPath) {
-		return nil
-	}
-	if isDirectOpenAPIExampleValuePath(walkPath) && !isDirectOpenAPIExampleRefNode(node) {
+	if skipExamplePayload(node, walkPath) {
 		return nil
 	}
 	// Guard against stack overflow from deeply nested or circular specs.

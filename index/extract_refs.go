@@ -104,6 +104,16 @@ func underOpenAPIExamplePayloadPath(seenPath []string) bool {
 	return false
 }
 
+// A schema's examples array contains instance values. OpenAPI examples
+// maps, in contrast, may refer to reusable Example Objects.
+func skipExamplePayload(node *yaml.Node, path []string) bool {
+	if last := len(path) - 1; last >= 0 && path[last] == "examples" && utils.IsNodeArray(node) && isOpenAPIExampleKeywordSegment(path, last) {
+		return true
+	}
+	return underOpenAPIExamplePayloadPath(path) ||
+		isDirectOpenAPIExampleValuePath(path) && !isDirectOpenAPIExampleRefNode(node)
+}
+
 // isDirectOpenAPIExampleValuePath reports whether seenPath points at the value of an OpenAPI
 // `example` field itself. This is used to allow a top-level `$ref` wrapper while still skipping
 // traversal into arbitrary example payload objects.
