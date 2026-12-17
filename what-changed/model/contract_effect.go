@@ -153,9 +153,9 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			guard := possibleMask
 			switch change {
 			case narrower:
-				guard = proof.guard(a, b)
+				guard = proof.guard(a, b, ch.Property)
 			case wider:
-				guard = proof.guard(b, a)
+				guard = proof.guard(b, a, ch.Property)
 			}
 			switch guard {
 			case fullyMasked:
