@@ -647,3 +647,24 @@ func TestRedundantLimitsKeepTheAuthoredEdit(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectOverrideOnGeneratedRules(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		ResetDefaultBreakingRules()
+		defer ResetDefaultBreakingRules()
+		defer ResetActiveBreakingRulesConfig()
+		cfg := GenerateDefaultBreakingRules()
+		if replace {
+			cfg.Schema.MinLength.Modified = boolPtr(false)
+		} else {
+			*cfg.Schema.MinLength.Modified = false
+		}
+		SetActiveBreakingRulesConfig(cfg)
+		require.False(t, BreakingModified(CompSchema, PropMinLength))
+		a := usageSpec(usageRequestOnly, "    Widget: {type: string, minLength: 1}")
+		b := strings.Replace(a, "minLength: 1", "minLength: 2", 1)
+		c := compareUsageDocuments(t, a, b)
+		require.Zero(t, c.TotalBreakingChanges())
+		require.True(t, c.GetAllChanges()[0].GetUses()[0].Breaking)
+	}
+}
