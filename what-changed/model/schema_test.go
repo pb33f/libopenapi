@@ -8010,3 +8010,40 @@ components:
 	// inline schemas are not references
 	assert.False(t, base.CheckSchemaProxyForCircularRefs(doc.Components.Value.FindSchema("Owner").Value))
 }
+
+func TestSchemaChangesCompositionIndex(t *testing.T) {
+	for _, keyword := range []string{"anyOf", "oneOf", "allOf", "prefixItems"} {
+		t.Run(keyword, func(t *testing.T) {
+			const original = "{type: array, items: {type: string, enum: [card, bank]}}"
+			const revised = "{type: array, items: {type: string, enum: [card]}}"
+			const other = "{type: string}"
+			wrap := func(first, second string) string {
+				return wrapDocument(keyword + ": [" + first + ", " + second + "]")
+			}
+			old := wrap(original, other)
+			if keyword == "prefixItems" {
+				old = wrap(other, original)
+			}
+			l, r := test_BuildDoc(old, wrap(other, revised))
+			diff := CompareSchemas(l.Components.Value.FindSchema("Entry").Value, r.Components.Value.FindSchema("Entry").Value)
+			require.NotNil(t, diff)
+			_, ok := diff.CompositionIndex()
+			require.False(t, ok)
+			branches := map[string][]*SchemaChanges{
+				"allOf": diff.AllOfChanges, "oneOf": diff.OneOfChanges,
+				"anyOf": diff.AnyOfChanges, "prefixItems": diff.PrefixItemsChanges,
+			}[keyword]
+			require.Len(t, branches, 1)
+			i, ok := branches[0].CompositionIndex()
+			require.True(t, ok)
+			require.Equal(t, 1, i)
+			require.NotNil(t, branches[0].ItemsChanges)
+			_, ok = branches[0].ItemsChanges.CompositionIndex()
+			require.False(t, ok)
+			require.Equal(t, "bank", branches[0].ItemsChanges.Changes[0].Original)
+		})
+	}
+	var empty *SchemaChanges
+	_, ok := empty.CompositionIndex()
+	require.False(t, ok)
+}

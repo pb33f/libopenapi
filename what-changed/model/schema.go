@@ -53,6 +53,17 @@ type SchemaChanges struct {
 	PatternPropertiesChanges     map[string]*SchemaChanges `json:"patternProperties,omitempty" yaml:"patternProperties,omitempty"`
 	ContentSchemaChanges         *SchemaChanges            `json:"contentSchema,omitempty" yaml:"contentSchema,omitempty"`
 	VocabularyChanges            []*Change                 `json:"$vocabulary,omitempty" yaml:"$vocabulary,omitempty"`
+	compositionSlot              int
+}
+
+// CompositionIndex returns the zero-based position of this branch in the revised
+// allOf, anyOf, oneOf or prefixItems list. Only changed branches appear in the
+// report, and their order can differ from the order in the source document.
+func (s *SchemaChanges) CompositionIndex() (int, bool) {
+	if s == nil || s.compositionSlot == 0 {
+		return 0, false
+	}
+	return s.compositionSlot - 1, true
 }
 
 func (s *SchemaChanges) GetPropertyChanges() []*Change {
@@ -2071,6 +2082,14 @@ func checkExamples(lSchema *base.Schema, rSchema *base.Schema, changes *[]*Chang
 	}
 }
 
+func (c *schemaComparison) compareBranch(left, right *base.SchemaProxy, index int) *SchemaChanges {
+	change := c.compareSchemas(left, right)
+	if change != nil {
+		change.compositionSlot = index + 1
+	}
+	return change
+}
+
 func (c *schemaComparison) extractSchemaChanges(
 	lSchema []low.ValueReference[*base.SchemaProxy],
 	rSchema []low.ValueReference[*base.SchemaProxy],
@@ -2113,7 +2132,7 @@ func (c *schemaComparison) extractSchemaChanges(
 		for w := range lKeys {
 			// keys are different, which means there are changes.
 			if lKeys[w] != rKeys[w] {
-				*sc = append(*sc, c.compareSchemas(lEntities[lKeys[w]], rEntities[rKeys[w]]))
+				*sc = append(*sc, c.compareBranch(lEntities[lKeys[w]], rEntities[rKeys[w]], w))
 			}
 		}
 	}
@@ -2122,7 +2141,7 @@ func (c *schemaComparison) extractSchemaChanges(
 	if len(lKeys) > len(rKeys) {
 		for w := range lKeys {
 			if w < len(rKeys) && lKeys[w] != rKeys[w] {
-				*sc = append(*sc, c.compareSchemas(lEntities[lKeys[w]], rEntities[rKeys[w]]))
+				*sc = append(*sc, c.compareBranch(lEntities[lKeys[w]], rEntities[rKeys[w]], w))
 			}
 			if w >= len(rKeys) {
 				breaking := schemaCompositionChangeBreaking(label, ObjectRemoved)
@@ -2136,7 +2155,7 @@ func (c *schemaComparison) extractSchemaChanges(
 	if len(rKeys) > len(lKeys) {
 		for w := range rKeys {
 			if w < len(lKeys) && rKeys[w] != lKeys[w] {
-				*sc = append(*sc, c.compareSchemas(lEntities[lKeys[w]], rEntities[rKeys[w]]))
+				*sc = append(*sc, c.compareBranch(lEntities[lKeys[w]], rEntities[rKeys[w]], w))
 			}
 			if w >= len(lKeys) {
 				breaking := schemaCompositionChangeBreaking(label, ObjectAdded)
@@ -2480,13 +2499,14 @@ func (c *schemaComparison) extractOrderInsensitiveSchemaChanges(
 	unmatchedPairs := c.pairUnmatchedSchemaCompositionEntries(leftUnmatched, rightUnmatched)
 
 	for i := range exactPairs {
-		if changes := c.compareSchemas(exactPairs[i].left.proxy, exactPairs[i].right.proxy); changes != nil {
+		pair := exactPairs[i]
+		if changes := c.compareBranch(pair.left.proxy, pair.right.proxy, pair.right.position); changes != nil {
 			*sc = append(*sc, changes)
 		}
 	}
 	for i := range unmatchedPairs {
 		pair := unmatchedPairs[i]
-		if change := c.compareSchemas(pair.left.proxy, pair.right.proxy); change != nil {
+		if change := c.compareBranch(pair.left.proxy, pair.right.proxy, pair.right.position); change != nil {
 			*sc = append(*sc, change)
 		}
 	}
