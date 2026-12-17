@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,13 +28,17 @@ func contractNode(t *testing.T, src string) *yaml.Node {
 
 func namedContractDocument(t *testing.T, api string, files map[string]string) *v3.Document {
 	t.Helper()
+	return namedContractDocumentWithConfig(t, api, files, datamodel.NewDocumentConfiguration())
+}
+
+func namedContractDocumentWithConfig(t *testing.T, api string, files map[string]string, cfg *datamodel.DocumentConfiguration) *v3.Document {
+	t.Helper()
 	dir := t.TempDir()
 	for name, data := range files {
 		filename := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(filename), 0700))
 		require.NoError(t, os.WriteFile(filename, []byte(data), 0600))
 	}
-	cfg := datamodel.NewDocumentConfiguration()
 	cfg.BasePath = dir
 	cfg.SpecFilePath = filepath.Join(dir, "api.yaml")
 	cfg.AllowFileReferences = true
@@ -328,6 +333,73 @@ func TestExternalAliasesPreserveEachUse(t *testing.T) {
 			require.Equal(t, !narrow, uses[1].Breaking)
 			require.NotEqual(t, uses[0].At, uses[1].At)
 			require.NotEqual(t, uses[0].Context.NewLine, uses[1].Context.NewLine)
+		}
+	}
+}
+
+func TestExternalSchemaWithSibling(t *testing.T) {
+	const local = "{$ref: '#/components/schemas/Widget'}"
+	for _, tc := range []struct {
+		name, ref string
+		component bool
+	}{
+		{"inline", "{$ref: stock.yaml, description: Stock}", false},
+		{"component", "{description: Stock, $ref: stock.yaml}", true},
+		{"constrained", "{maximum: 8, $ref: stock.yaml}", false},
+	} {
+		for _, quick := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/quick=%t", tc.name, quick), func(t *testing.T) {
+				op, widget := usageRequestOnly, "{type: string}"
+				if tc.component {
+					widget = tc.ref
+				} else {
+					op = strings.Replace(op, local, tc.ref, 1)
+				}
+				load := func(max string) *v3.Document {
+					cfg := datamodel.NewDocumentConfiguration()
+					cfg.UseSchemaQuickHash = quick
+					return namedContractDocumentWithConfig(t, usageSpec(op, "    Widget: "+widget), map[string]string{"stock.yaml": "type: integer\nmaximum: " + max + "\n"}, cfg)
+				}
+				c := CompareDocuments(load("10"), load("9"))
+				require.NotNil(t, c)
+				require.Equal(t, 1, c.TotalChanges())
+				edit := c.GetAllChanges()[0]
+				require.Equal(t, "stock.yaml", edit.SchemaResource)
+				require.NotEmpty(t, edit.Path)
+				require.Equal(t, "maximum", edit.Property)
+				require.Equal(t, 2, *edit.Context.NewLine)
+				require.Equal(t, "stock.yaml", filepath.Base(edit.Context.DocumentLocation))
+				require.Len(t, edit.GetUses(), 1)
+				use := edit.GetUses()[0]
+				require.Equal(t, "input", use.Flow)
+				require.Equal(t, tc.name != "constrained", edit.Breaking)
+				require.Equal(t, edit.Breaking, use.Breaking)
+			})
+		}
+	}
+}
+
+func TestExternalSchemaAndSiblingBothChange(t *testing.T) {
+	for _, quick := range []bool{false, true} {
+		load := func(max, description string) *v3.Document {
+			cfg := datamodel.NewDocumentConfiguration()
+			cfg.UseSchemaQuickHash = quick
+			api := usageSpec(usageShared, "    Widget: {$ref: stock.yaml, description: "+description+"}")
+			return namedContractDocumentWithConfig(t, api, map[string]string{"stock.yaml": "type: integer\nmaximum: " + max + "\n"}, cfg)
+		}
+		c := CompareDocuments(load("10", "previous"), load("9", "revised"))
+		require.NotNil(t, c)
+		require.Equal(t, 2, c.TotalChanges())
+		require.Equal(t, 1, c.TotalBreakingChanges())
+		for _, ch := range c.GetAllChanges() {
+			if ch.Property == "maximum" {
+				require.Len(t, ch.GetUses(), 2)
+				require.Equal(t, "stock.yaml", ch.SchemaResource)
+			} else {
+				require.Equal(t, "description", ch.Property)
+				require.Equal(t, "revised", ch.New)
+				require.Empty(t, ch.SchemaResource)
+			}
 		}
 	}
 }

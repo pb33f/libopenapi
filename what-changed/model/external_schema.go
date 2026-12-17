@@ -15,6 +15,7 @@ import (
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
 	"github.com/pb33f/libopenapi/index"
+	"github.com/pb33f/libopenapi/utils"
 )
 
 type externalComparison struct {
@@ -45,10 +46,11 @@ func (l *lazyContract) externalSchemas() (map[string]externalSchema, map[*yaml.N
 	children := make(map[*index.SpecIndex]map[string][]*yaml.Node)
 	var add func(*index.SpecIndex, string, *yaml.Node)
 	add = func(owner *index.SpecIndex, parent string, n *yaml.Node) {
-		if n == nil || len(n.Content) != 2 || n.Content[0].Value != "$ref" {
+		value := utils.GetRefValueNode(n)
+		if value == nil {
 			return
 		}
-		ref := n.Content[1].Value
+		ref := value.Value
 		target := mapped.lookup(owner)[ref]
 		if owner != idx && strings.HasPrefix(ref, "#/") {
 			target = owner.FindComponentInRoot(context.Background(), ref)
@@ -74,9 +76,11 @@ func (l *lazyContract) externalSchemas() (map[string]externalSchema, map[*yaml.N
 		}
 		seen[target.Node] = true
 		child := target.Index
-		if len(target.Node.Content) == 2 && target.Node.Content[0].Value == "$ref" {
+		if utils.GetRefValueNode(target.Node) != nil {
 			add(child, name, target.Node)
-			return
+			if len(target.Node.Content) == 2 {
+				return
+			}
 		}
 		if children[child] == nil {
 			children[child] = schemaReferencesByFragment(child)
@@ -89,7 +93,12 @@ func (l *lazyContract) externalSchemas() (map[string]externalSchema, map[*yaml.N
 	if l.schemas != nil {
 		for _, p := range l.schemas() {
 			if p != nil {
-				add(idx, "", p.GetReferenceNode())
+				// Normalized allOf proxies retain the authored reference here.
+				if p.IsTransformedRefWithSiblings() {
+					add(idx, "", p.TransformedRef)
+				} else {
+					add(idx, "", p.GetReferenceNode())
+				}
 			}
 		}
 	}
@@ -220,9 +229,6 @@ func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
 func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, changes map[string]*SchemaChanges) {
 	unique := make(map[*yaml.Node]*index.Reference)
 	for _, ref := range idx.GetAllReferenceSchemas() {
-		if ref.Node == nil || len(ref.Node.Content) != 2 {
-			continue
-		}
 		// Different relative spellings of one target still make it shared.
 		target := e.after[ref.Node]
 		if target == nil {
@@ -235,7 +241,7 @@ func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, change
 		}
 	}
 	for _, ref := range unique {
-		if ref != nil && strings.HasPrefix(ref.Definition, "#/paths/") {
+		if ref != nil && len(ref.Node.Content) == 2 && strings.HasPrefix(ref.Definition, "#/paths/") {
 			name := ref.Node.Content[1].Value
 			if changes[name] == nil || !strings.Contains(name, "#/components/schemas/") {
 				continue
@@ -277,7 +283,7 @@ func (i *comparisonIndexes) ownsExternal(l, r *base.SchemaProxy) bool {
 		return false
 	}
 	for _, p := range []*base.SchemaProxy{l, r} {
-		if ref := p.GetReferenceNode(); ref == nil || len(ref.Content) != 2 {
+		if ref := p.GetReferenceNode(); ref == nil {
 			return false
 		}
 	}
