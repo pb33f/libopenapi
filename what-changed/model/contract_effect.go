@@ -223,7 +223,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 // their identity so an explicit override equal to the default still wins.
 func (rules *BreakingRulesConfig) explicitAction(component, property string, kind int) *bool {
 	defaults := GenerateDefaultBreakingRules()
-	if rules == nil || rules == defaults {
+	if rules == nil || rules == defaults && defaults.inherited == nil {
 		return nil
 	}
 	action := func(r *BreakingChangeRule) *bool {
@@ -240,7 +240,13 @@ func (rules *BreakingRulesConfig) explicitAction(component, property string, kin
 		}
 	}
 	v := action(rules.GetRule(component, property))
-	if v == action(defaults.GetRule(component, property)) {
+	var original *BreakingChangeRule
+	if defaults.inherited != nil {
+		original = lookupRule(defaults.inherited, component, property)
+	} else {
+		original = defaults.GetRule(component, property)
+	}
+	if v == action(original) {
 		return nil
 	}
 	return v

@@ -51,6 +51,9 @@ type BreakingRulesConfig struct {
 	Link                *LinkRules                `json:"link,omitempty" yaml:"link,omitempty"`
 	Example             *ExampleRules             `json:"example,omitempty" yaml:"example,omitempty"`
 
+	// Merge replaces rule objects. Keep the original actions only if a caller
+	// customizes the cached defaults in place.
+	inherited map[string]*BreakingChangeRule
 	ruleCache map[string]*BreakingChangeRule
 	cacheOnce sync.Once
 }
@@ -60,6 +63,10 @@ type BreakingRulesConfig struct {
 func (c *BreakingRulesConfig) Merge(override *BreakingRulesConfig) {
 	if override == nil {
 		return
+	}
+
+	if c == GenerateDefaultBreakingRules() && c.inherited == nil {
+		c.inherited = c.buildRuleCache()
 	}
 
 	cVal := reflect.ValueOf(c).Elem()
@@ -127,10 +134,14 @@ func (c *BreakingRulesConfig) GetRule(component, property string) *BreakingChang
 	c.cacheOnce.Do(func() {
 		c.ruleCache = c.buildRuleCache()
 	})
+	return lookupRule(c.ruleCache, component, property)
+}
+
+func lookupRule(cache map[string]*BreakingChangeRule, component, property string) *BreakingChangeRule {
 	if property == "" {
-		return c.ruleCache[component]
+		return cache[component]
 	}
-	return c.ruleCache[component+"."+property]
+	return cache[component+"."+property]
 }
 
 // buildRuleCache creates a flat map of all rules for O(1) lookups using reflection.
