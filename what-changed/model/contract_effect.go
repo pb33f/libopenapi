@@ -678,13 +678,23 @@ func effectiveBound(ch *Change, old, next *yaml.Node, before, after useSite, nar
 	limit.upper = strings.HasPrefix(ch.Property, "max") || ch.Property == v3.ExclusiveMaximumLabel
 	limit.exclusive = boundExclusive(declaration, ch.Property, wide.graph.nullable)
 	if limit.domain == numberType {
-		limit.integer = wide.anyConjunct(func(n *yaml.Node, key string, _ *yaml.Node) bool {
-			if key != v3.TypeLabel {
-				return false
+		wide.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
+			switch key {
+			case v3.TypeLabel:
+				types, ok := wide.types(n)
+				limit.integer = limit.integer || ok && types&numberType == integerType
+			case v3.MultipleOfLabel:
+				if step, ok := utils.ParseBoundedRat(v.Value); ok && step.Sign() > 0 {
+					limit.step = step
+				}
 			}
-			types, ok := wide.types(n)
-			return ok && types&numberType == integerType
+			return false
 		})
+		// If p/q is in lowest terms, its integer multiples that are
+		// themselves integers are exactly the multiples of p.
+		if limit.integer && limit.step != nil {
+			limit.step.SetInt(limit.step.Num())
+		}
 	}
 	if wide.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
 		switch key {
@@ -707,6 +717,7 @@ type useBound struct {
 	keyword, token            string
 	domain                    typeSet
 	upper, exclusive, integer bool
+	step                      *big.Rat
 }
 
 func boundExclusive(n *yaml.Node, key string, booleanFlags bool) bool {
@@ -758,12 +769,16 @@ func (l useBound) impliedBy(n *yaml.Node, key string, v *yaml.Node, booleanFlags
 	if !ok || !valid {
 		return false
 	}
+	if l.step != nil {
+		other.Quo(other, l.step)
+		tight.Quo(tight, l.step)
+	}
 	order := other.Cmp(tight)
-	if l.integer {
+	if l.integer || l.step != nil {
 		order = integerLimit(other, l.upper, exclusive).Cmp(integerLimit(tight, l.upper, l.exclusive))
 	}
 	if order == 0 {
-		return l.integer || !l.exclusive || exclusive
+		return l.integer || l.step != nil || !l.exclusive || exclusive
 	}
 	return (order < 0) == l.upper
 }
