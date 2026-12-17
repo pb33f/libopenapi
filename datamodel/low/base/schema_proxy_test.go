@@ -1152,3 +1152,21 @@ func TestResolvedHashMatchesUnbuiltInlineTarget(t *testing.T) {
 	require.Nil(t, p.rendered.Load())
 	require.Equal(t, hash, p.Schema().Hash())
 }
+
+func TestCompositionHashKeepsInlineMembersLazy(t *testing.T) {
+	const input = `oneOf: [{type: number, minimum: 0.1}]
+allOf: [{type: object, properties: {code: {type: string}}}]
+anyOf: [{type: array, items: {type: integer}}]`
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(input), &doc))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+	s := p.Schema()
+	require.NotNil(t, s)
+	h := s.Hash()
+	for _, member := range []*SchemaProxy{s.OneOf.Value[0].Value, s.AllOf.Value[0].Value, s.AnyOf.Value[0].Value} {
+		require.Nil(t, member.rendered.Load())
+		require.NotNil(t, member.Schema())
+	}
+	require.Equal(t, h, s.Hash())
+}

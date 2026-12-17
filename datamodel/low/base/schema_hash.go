@@ -219,28 +219,25 @@ func (s *Schema) hashProperties(h *maphash.Hash) {
 		low.HashString(h, "discriminator", low.GenerateHashString(s.Discriminator.Value))
 	}
 
-	if len(s.OneOf.Value) > 0 {
-		scratch = resizeSchemaHashScratch(scratch, len(s.OneOf.Value))
-		for i := range s.OneOf.Value {
-			scratch[i] = low.GenerateHashString(s.OneOf.Value[i].Value)
+	// A wide composition may be unrelated to the edit. Keep its members
+	// lazy on the first pass, and keep the same sorted hash representation.
+	for _, group := range []struct {
+		label   string
+		members []low.ValueReference[*SchemaProxy]
+	}{{"oneOf", s.OneOf.Value}, {"allOf", s.AllOf.Value}, {"anyOf", s.AnyOf.Value}} {
+		if len(group.members) == 0 {
+			continue
 		}
-		hashSchemaList(h, "oneOf", scratch, true)
-	}
-
-	if len(s.AllOf.Value) > 0 {
-		scratch = resizeSchemaHashScratch(scratch, len(s.AllOf.Value))
-		for i := range s.AllOf.Value {
-			scratch[i] = low.GenerateHashString(s.AllOf.Value[i].Value)
+		scratch = resizeSchemaHashScratch(scratch, len(group.members))
+		for i := range group.members {
+			member := group.members[i].Value
+			if member == nil {
+				scratch[i] = ""
+				continue
+			}
+			scratch[i] = strconv.FormatUint(member.HashForComparison(), 16)
 		}
-		hashSchemaList(h, "allOf", scratch, true)
-	}
-
-	if len(s.AnyOf.Value) > 0 {
-		scratch = resizeSchemaHashScratch(scratch, len(s.AnyOf.Value))
-		for i := range s.AnyOf.Value {
-			scratch[i] = low.GenerateHashString(s.AnyOf.Value[i].Value)
-		}
-		hashSchemaList(h, "anyOf", scratch, true)
+		hashSchemaList(h, group.label, scratch, true)
 	}
 
 	if !s.Not.IsEmpty() {
