@@ -375,3 +375,39 @@ func checkParameterExample(expLeft, expRight low.NodeReference[*yaml.Node], chan
 		v3.ExampleLabel, &changes, BreakingModified(CompParameter, PropExample),
 		expLeft.Value, expRight.Value)
 }
+
+// Preserve a change of location as an edit for unique names. When the same
+// name occurs in multiple locations, pair each parameter by (in, name) on
+// both sides, including when one of the locations is added or removed.
+func parameterIndexes[T low.SharedParameters](left, right []low.ValueReference[T]) (map[string]*low.ValueReference[T], map[string]*low.ValueReference[T]) {
+	var ambiguous map[string]bool
+	index := func(params []low.ValueReference[T]) map[string]*low.ValueReference[T] {
+		m := make(map[string]*low.ValueReference[T], len(params))
+		for i := range params {
+			name := params[i].Value.GetName().Value
+			if m[name] != nil {
+				if ambiguous == nil {
+					ambiguous = make(map[string]bool)
+				}
+				ambiguous[name] = true
+			}
+			m[name] = &params[i]
+		}
+		return m
+	}
+	l, r := index(left), index(right)
+	if len(ambiguous) > 0 {
+		qualify := func(m map[string]*low.ValueReference[T], params []low.ValueReference[T]) {
+			for i := range params {
+				name := params[i].Value.GetName().Value
+				if ambiguous[name] {
+					delete(m, name)
+					m[params[i].Value.GetIn().Value+"\x00"+name] = &params[i]
+				}
+			}
+		}
+		qualify(l, left)
+		qualify(r, right)
+	}
+	return l, r
+}

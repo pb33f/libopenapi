@@ -389,3 +389,39 @@ func TestRequiredNewPatternInClosedResponse(t *testing.T) {
 	next := strings.Replace(old, "required: [name]", "patternProperties: {'^id$': {type: string}}, required: [name, id]", 1)
 	requireEntryBreaking(t, old, next, true)
 }
+
+func TestSameNameParametersKeepTheirLocations(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: ledger, version: '1'}
+paths:
+  /ledger:
+    %s
+    post:
+      %s
+      responses: {'200': {description: OK}}`
+	const query = `{name: amount, in: query, schema: {type: integer, maximum: 10}}`
+	const header = `{name: amount, in: header, schema: {type: integer, maximum: 12}}`
+	for _, pathLevel := range []bool{false, true} {
+		doc := func(params ...string) string {
+			list := "parameters: [" + strings.Join(params, ", ") + "]"
+			if pathLevel {
+				return fmt.Sprintf(spec, list, "")
+			}
+			return fmt.Sprintf(spec, "", list)
+		}
+		left := doc(query, header)
+		require.Nil(t, compareUsageDocuments(t, left, doc(header, query)))
+		changed := compareUsageDocuments(t, left, doc(header, strings.Replace(query, "10", "9", 1)))
+		require.NotNil(t, changed)
+		require.Equal(t, 1, changed.TotalChanges())
+		require.Equal(t, 1, changed.TotalBreakingChanges())
+		u := changed.GetAllChanges()[0].GetUses()
+		require.Len(t, u, 1)
+		require.Contains(t, u[0].Identity, "/parameters/query=amount/")
+		both := compareUsageDocuments(t, left, strings.NewReplacer("10", "9", "12", "9").Replace(left))
+		require.Equal(t, 2, both.TotalChanges())
+		require.Equal(t, 2, both.TotalBreakingChanges())
+		require.Equal(t, 1, compareUsageDocuments(t, left, doc(header)).TotalChanges())
+		require.Equal(t, 1, compareUsageDocuments(t, doc(query), left).TotalChanges())
+	}
+}
