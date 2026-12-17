@@ -401,17 +401,9 @@ func boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) s
 				return equivalent
 			}
 		}
-		return effectiveBound(ch, a, b, added)
+		return effectiveBound(ch, old.RootNode, next.RootNode, a, b, added)
 	}
 	order, ok := schemavalue.NumericOrder(ch.Original, ch.New)
-	if ok && (ch.Property == v3.MaximumLabel || ch.Property == v3.MinimumLabel || ch.Property == v3.ExclusiveMinimumLabel || ch.Property == v3.ExclusiveMaximumLabel) {
-		x, _ := a.types(old.RootNode)
-		y, _ := b.types(next.RootNode)
-		if x&numberType == integerType && y&numberType == integerType {
-			l, r := integerLimit(ch.Property, ch.Original), integerLimit(ch.Property, ch.New)
-			order = r.Cmp(l)
-		}
-	}
 	if !ok {
 		return unknownEffect
 	}
@@ -419,18 +411,24 @@ func boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) s
 		return equivalent
 	}
 	upper := strings.HasPrefix(ch.Property, "max") || ch.Property == v3.ExclusiveMaximumLabel
-	return effectiveBound(ch, a, b, (order < 0) == upper)
+	return effectiveBound(ch, old.RootNode, next.RootNode, a, b, (order < 0) == upper)
 }
 
-// integerLimit compares floor for maximum and ceiling for minimum. The
-// corresponding exclusive bounds use the opposite rounding direction.
-func integerLimit(keyword, token string) *big.Int {
-	n, _ := utils.ParseBoundedRat(token)
-	if keyword == v3.MaximumLabel || keyword == v3.ExclusiveMinimumLabel {
-		return new(big.Int).Div(n.Num(), n.Denom())
+// integerLimit returns the inclusive endpoint of an integer constraint.
+func integerLimit(n *big.Rat, upper, exclusive bool) *big.Int {
+	if upper != exclusive {
+		x := new(big.Int).Div(n.Num(), n.Denom())
+		if exclusive {
+			x.Add(x, big.NewInt(1))
+		}
+		return x
 	}
 	x := new(big.Int).Neg(n.Num())
-	return x.Neg(x.Div(x, n.Denom()))
+	x.Neg(x.Div(x, n.Denom()))
+	if exclusive {
+		x.Sub(x, big.NewInt(1))
+	}
+	return x
 }
 
 func booleanEffect(old, next bool) string {
@@ -644,71 +642,111 @@ func literalType(n *yaml.Node) typeSet {
 
 // A bound matters only if the less restrictive side permits a value beyond
 // it at this use. The same declaration may have a stricter sibling elsewhere.
-func effectiveBound(ch *Change, before, after useSite, narrowing bool) string {
-	wide, tight := before, ch.New
+func effectiveBound(ch *Change, old, next *yaml.Node, before, after useSite, narrowing bool) string {
+	wide, tight, declaration := before, ch.New, next
 	if !narrowing {
-		wide, tight = after, ch.Original
+		wide, tight, declaration = after, ch.Original, old
 	}
-	kind := ch.Property
-	var domain typeSet
-	switch kind {
+	limit := useBound{keyword: ch.Property, token: tight}
+	switch ch.Property {
 	case v3.MinLengthLabel, v3.MaxLengthLabel:
-		domain = stringType
+		limit.domain = stringType
 	case v3.MinItemsLabel, v3.MaxItemsLabel:
-		domain = arrayType
+		limit.domain = arrayType
 	case v3.MinPropertiesLabel, v3.MaxPropertiesLabel:
-		domain = objectType
+		limit.domain = objectType
 	default:
-		domain = numberType
+		limit.domain = numberType
 	}
-	upper := strings.HasPrefix(kind, "max") || kind == v3.ExclusiveMaximumLabel
-	exclusive := kind == v3.ExclusiveMaximumLabel || kind == v3.ExclusiveMinimumLabel
-	masked := wide.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
+	limit.upper = strings.HasPrefix(ch.Property, "max") || ch.Property == v3.ExclusiveMaximumLabel
+	limit.exclusive = boundExclusive(declaration, ch.Property, wide.graph.nullable)
+	if limit.domain == numberType {
+		limit.integer = wide.anyConjunct(func(n *yaml.Node, key string, _ *yaml.Node) bool {
+			if key != v3.TypeLabel {
+				return false
+			}
+			types, ok := wide.types(n)
+			return ok && types&numberType == integerType
+		})
+	}
+	if wide.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
 		switch key {
 		case v3.TypeLabel:
 			types, ok := wide.types(n)
-			return ok && types&domain == 0
+			return ok && types&limit.domain == 0
 		case v3.ConstLabel:
-			if wide.graph.nullable {
-				return false
-			}
-			if literalType(v)&domain == 0 {
-				return true
-			}
-			if domain == numberType {
-				order, ok := schemavalue.NumericOrder(tight, v.Value)
-				return ok && (order == 0 && !exclusive || order != 0 && (order < 0) == upper)
-			}
-			length := len(v.Content)
-			switch domain {
-			case stringType:
-				length = utf8.RuneCountInString(v.Value)
-			case objectType:
-				length /= 2
-			}
-			limit, err := strconv.Atoi(tight)
-			return err == nil && (upper && length <= limit || !upper && length >= limit)
+			return !wide.graph.nullable && limit.accepts(v)
+		case v3.EnumLabel:
+			return v.Kind == yaml.SequenceNode && !slices.ContainsFunc(v.Content, func(member *yaml.Node) bool { return !limit.accepts(utils.NodeAlias(member)) })
 		}
-		if key != kind {
-			if domain != numberType || wide.graph.nullable {
-				return false
-			}
-			if upper && key != v3.MaximumLabel && key != v3.ExclusiveMaximumLabel ||
-				!upper && key != v3.MinimumLabel && key != v3.ExclusiveMinimumLabel {
-				return false
-			}
-		}
-		order, ok := schemavalue.NumericOrder(tight, v.Value)
-		if !ok {
-			return false
-		}
-		if order == 0 {
-			return !exclusive || key == kind
-		}
-		return (order < 0) == upper
-	})
-	if masked {
+		return limit.impliedBy(n, key, v, wide.graph.nullable)
+	}) {
 		return equivalent
 	}
 	return constraintEffect(narrowing)
+}
+
+type useBound struct {
+	keyword, token            string
+	domain                    typeSet
+	upper, exclusive, integer bool
+}
+
+func boundExclusive(n *yaml.Node, key string, booleanFlags bool) bool {
+	if !booleanFlags {
+		return key == v3.ExclusiveMinimumLabel || key == v3.ExclusiveMaximumLabel
+	}
+	var flag *yaml.Node
+	switch key {
+	case v3.MinimumLabel:
+		flag = usageField(n, v3.ExclusiveMinimumLabel)
+	case v3.MaximumLabel:
+		flag = usageField(n, v3.ExclusiveMaximumLabel)
+	}
+	return flag != nil && strings.EqualFold(flag.Value, "true")
+}
+
+func (l useBound) accepts(v *yaml.Node) bool {
+	if literalType(v)&l.domain == 0 {
+		return true
+	}
+	if l.domain == numberType {
+		order, ok := schemavalue.NumericOrder(l.token, v.Value)
+		return ok && (order == 0 && !l.exclusive || order != 0 && (order < 0) == l.upper)
+	}
+	length := len(v.Content)
+	switch l.domain {
+	case stringType:
+		length = utf8.RuneCountInString(v.Value)
+	case objectType:
+		length /= 2
+	}
+	limit, err := strconv.Atoi(l.token)
+	return err == nil && (l.upper && length <= limit || !l.upper && length >= limit)
+}
+
+func (l useBound) impliedBy(n *yaml.Node, key string, v *yaml.Node, booleanFlags bool) bool {
+	if key != l.keyword {
+		if l.domain != numberType || booleanFlags {
+			return false
+		}
+		if l.upper && key != v3.MaximumLabel && key != v3.ExclusiveMaximumLabel ||
+			!l.upper && key != v3.MinimumLabel && key != v3.ExclusiveMinimumLabel {
+			return false
+		}
+	}
+	exclusive := boundExclusive(n, key, booleanFlags)
+	tight, ok := utils.ParseBoundedRat(l.token)
+	other, valid := utils.ParseBoundedRat(v.Value)
+	if !ok || !valid {
+		return false
+	}
+	order := other.Cmp(tight)
+	if l.integer {
+		order = integerLimit(other, l.upper, exclusive).Cmp(integerLimit(tight, l.upper, l.exclusive))
+	}
+	if order == 0 {
+		return l.integer || !l.exclusive || exclusive
+	}
+	return (order < 0) == l.upper
 }

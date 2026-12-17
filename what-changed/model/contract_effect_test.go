@@ -668,3 +668,37 @@ func TestDirectOverrideOnGeneratedRules(t *testing.T) {
 		require.True(t, c.GetAllChanges()[0].GetUses()[0].Breaking)
 	}
 }
+
+func TestConjunctiveNumericDomains(t *testing.T) {
+	for _, tc := range []struct {
+		version, left, right, sibling string
+		breaking                      bool
+	}{
+		{"3.0.3", "type: number, maximum: 10, exclusiveMaximum: true", "type: number, maximum: 9, exclusiveMaximum: true", "type: number, maximum: 9", true},
+		{"3.0.3", "type: number, maximum: 10, exclusiveMaximum: true", "type: number, maximum: 9, exclusiveMaximum: true", "type: number, maximum: 9, exclusiveMaximum: true", false},
+		{"3.0.3", "type: number, minimum: 8, exclusiveMinimum: true", "type: number, minimum: 9, exclusiveMinimum: true", "type: number, minimum: 9", true},
+		{"3.1.0", "type: integer", "type: integer, maximum: 9", "maximum: 9.5", false},
+		{"3.1.0", "type: integer", "type: integer, maximum: 9", "exclusiveMaximum: 10", false},
+		{"3.1.0", "type: integer", "type: integer, maximum: 9", "maximum: 10", true},
+		{"3.1.0", "type: integer", "type: integer, minimum: -9", "exclusiveMinimum: -10", false},
+		{"3.1.0", "type: integer", "type: integer, maximum: 9", "enum: [1,4,9]", false},
+		{"3.1.0", "type: integer", "type: integer, maximum: 9", "enum: [1,4,10]", true},
+		{"3.1.0", "type: string", "type: string, maxLength: 2", "enum: [aa,x]", false},
+		{"3.1.0", "maximum: 9.999", "maximum: 9.05", "type: [integer,'null']", false},
+	} {
+		const ref = "{$ref: '#/components/schemas/Widget'}"
+		for _, op := range []string{usageRequestOnly, usageResponseOnly} {
+			build := func(body string) string {
+				raw := usageSpec(strings.Replace(op, ref, "{allOf: ["+ref+", {"+tc.sibling+"}]}", 1), "    Widget: {"+body+"}")
+				return strings.Replace(raw, "3.1.0", tc.version, 1)
+			}
+			a, b := build(tc.left), build(tc.right)
+			if op == usageResponseOnly {
+				a, b = b, a
+			}
+			c := compareUsageDocuments(t, a, b)
+			require.Equal(t, 1, c.TotalChanges(), tc)
+			require.Equal(t, tc.breaking, c.GetAllChanges()[0].Breaking, tc)
+		}
+	}
+}
