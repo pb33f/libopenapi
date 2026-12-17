@@ -494,3 +494,34 @@ func TestNamedPropertyReplacementLocationsAndRules(t *testing.T) {
 		}
 	}
 }
+
+func TestRetargetMatchesOnlyChangedFields(t *testing.T) {
+	before := usageSpec(usageShared, `    Widget:
+      type: object
+      properties:
+        legacy: {$ref: '#/components/schemas/From'}
+        stable: {$ref: '#/components/schemas/To'}
+        moved: {$ref: '#/components/schemas/From'}
+        movedAgain: {$ref: '#/components/schemas/From'}
+    From: {type: object, properties: {obsolete: {type: string}}}
+    To: {type: object, properties: {}}`)
+	after := strings.ReplaceAll(before, "moved: {$ref: '#/components/schemas/From'", "moved: {$ref: '#/components/schemas/To'")
+	after = strings.ReplaceAll(after, "movedAgain: {$ref: '#/components/schemas/From'", "movedAgain: {$ref: '#/components/schemas/To'")
+	for _, target := range []string{"To", "From"} {
+		var uses []ChangeUse
+		for _, ch := range compareUsageDocuments(t, before, after).GetAllChanges() {
+			if ch.Property == "properties" {
+				uses = append(uses, ch.GetUses()...)
+			}
+		}
+		require.Len(t, uses, 4)
+		seen := map[string]bool{}
+		for _, u := range uses {
+			require.True(t, strings.HasSuffix(u.Identity, "/properties/moved") || strings.HasSuffix(u.Identity, "/properties/movedAgain"), u.Identity)
+			require.Equal(t, []string{"#/components/schemas/Widget", "#/components/schemas/" + target}, u.References)
+			require.False(t, seen[u.Identity])
+			seen[u.Identity] = true
+		}
+		before, after = after, before
+	}
+}
