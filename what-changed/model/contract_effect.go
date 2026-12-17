@@ -35,10 +35,10 @@ func constraintEffect(added bool) string {
 
 // A YAML merge gives the built schema a new mapping. The graph links the
 // authored mapping, while constraint evaluation needs the expanded one.
-func (g *contractIndex) schemaSites(schema *base.Schema, retarget bool) []useSite {
-	if retarget && !g.unsupported {
+func (g *contractIndex) schemaSites(schema *base.Schema, match *retargetMatch) []useSite {
+	if match != nil && !g.unsupported {
 		if root := g.vertices[schema.RootNode]; root != nil {
-			return g.trace(root, retargetTrace)
+			return g.trace(root, false, match)
 		}
 	}
 	sites := g.sites(schema.RootNode)
@@ -66,7 +66,13 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 			continue
 		}
 		if l == nil {
-			l, r = d.indexes.left.load().schemaSites(old, retarget), d.indexes.right.load().schemaSites(next, retarget)
+			left, right := d.indexes.left.load(), d.indexes.right.load()
+			if retarget {
+				l = left.schemaSites(old, &retargetMatch{right, next.RootNode})
+				r = right.schemaSites(next, &retargetMatch{left, old.RootNode})
+			} else {
+				l, r = left.schemaSites(old, nil), right.schemaSites(next, nil)
+			}
 			if len(l) == 0 || len(r) == 0 {
 				return
 			}
