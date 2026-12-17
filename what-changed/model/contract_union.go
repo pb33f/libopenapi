@@ -7,10 +7,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/pb33f/go-yaml"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/libopenapi/index"
 	"github.com/pb33f/libopenapi/internal/schemavalue"
 	"github.com/pb33f/libopenapi/utils"
 )
@@ -25,6 +27,7 @@ const (
 	fullyMasked
 	complement
 	unresolved
+	deferredGuard
 )
 
 // For a single overlapping branch, keep the two nodes on the graph.
@@ -46,11 +49,73 @@ func (w *usageWalker) walkUnion(value *yaml.Node, dir schemaDirection, exclusive
 		w.each(value, schemaObject, dir)
 		return
 	}
+	// For small unions eager analysis avoids locks and a separate cache.
+	// Wider unions would compare every pair even when no branch changed.
+	if len(seq.Content) > 8 {
+		g := w.graph
+		u := &wideUnion{seq: seq, index: w.index, nullable: w.nullable, siblings: w.siblings}
+		if w.edge.key == v3.AnyOfLabel {
+			// Reserve stable slots before concurrent traces can read the table.
+			u.start = len(g.overlaps)
+			g.overlaps = append(g.overlaps, make([]unionOverlap, len(seq.Content))...)
+		}
+		w.edge.guard, w.edge.overlap = deferredGuard, uint32(len(g.wide))
+		g.wide = append(g.wide, u)
+		w.each(seq, schemaObject, dir)
+		return
+	}
 	branches := w.describeBranches(seq, true)
 	for i, n := range seq.Content {
 		w.edge.name = strconv.Itoa(i)
-		w.edge.guard, w.edge.overlap = w.branchGuard(branches, i, w.edge.key == v3.OneOfLabel)
+		guard, pair := w.branchGuard(branches, i, w.edge.key == v3.OneOfLabel)
+		w.edge.guard, w.edge.overlap = guard, 0
+		if pair.selected != nil {
+			w.graph.overlaps = append(w.graph.overlaps, pair)
+			w.edge.overlap = uint32(len(w.graph.overlaps))
+		}
 		w.walk(n, schemaObject, dir)
+	}
+}
+
+// wideUnion belongs to one document. Its walker resolves local references
+// against that document and never shares mutable lookup state with a trace.
+type wideUnion struct {
+	mu                 sync.Mutex
+	seq                *yaml.Node
+	index              *index.SpecIndex
+	nullable, siblings bool
+	start              int
+	branches           []unionBranch
+	guards             []unionGuard
+	targets            map[string]*yaml.Node
+}
+
+func (u *wideUnion) resolve(g *contractIndex, edge *useEdge) {
+	i, _ := strconv.Atoi(edge.name)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.targets == nil {
+		u.targets = make(map[string]*yaml.Node)
+	}
+	w := usageWalker{index: u.index, nullable: u.nullable, siblings: u.siblings, targets: u.targets}
+	if u.branches == nil {
+		u.branches = w.describeBranches(u.seq, true)
+		u.guards = make([]unionGuard, len(u.branches))
+		for j := range u.guards {
+			u.guards[j] = deferredGuard
+		}
+	}
+	oneOf := edge.key == v3.OneOfLabel
+	if u.guards[i] == deferredGuard {
+		guard, pair := w.branchGuard(u.branches, i, oneOf)
+		u.guards[i] = guard
+		if !oneOf {
+			g.overlaps[u.start+i] = pair
+		}
+	}
+	edge.guard, edge.overlap = u.guards[i], 0
+	if !oneOf && g.overlaps[u.start+i].selected != nil {
+		edge.overlap = uint32(u.start + i + 1)
 	}
 }
 
@@ -188,7 +253,7 @@ func simpleShape(n *yaml.Node, keys ...string) bool {
 	return true
 }
 
-func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool) (unionGuard, uint32) {
+func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool) (unionGuard, unionOverlap) {
 	branch := branches[i]
 	result := unmasked
 	var rival *yaml.Node
@@ -217,17 +282,17 @@ func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool) (un
 					continue
 				}
 				if len(branches) == 2 {
-					return fullyMasked, 0
+					return fullyMasked, unionOverlap{}
 				}
 			} else if tagged || oneOf && w.broaderObject(other.object, branch.object) {
 				if !oneOf {
-					return fullyMasked, 0
+					return fullyMasked, unionOverlap{}
 				}
 				covers++
 				if covers >= 2 {
 					// Every affected instance already matches at least two
 					// other branches and cannot satisfy exactly one.
-					return fullyMasked, 0
+					return fullyMasked, unionOverlap{}
 				}
 				continue
 			}
@@ -244,22 +309,20 @@ func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool) (un
 		if covers == 1 && result != unresolved {
 			// Only the cover matches outside the selected branch. Each
 			// other alternative can be rejected by omitting extra fields.
-			return complement, 0
+			return complement, unionOverlap{}
 		}
-		return unresolved, 0
+		return unresolved, unionOverlap{}
 	}
 	if !oneOf && overlapping == 1 && rival != nil && branch.scalar != nil && emptyStringOnly(rival) {
-		w.graph.overlaps = append(w.graph.overlaps, unionOverlap{branch.scalar, rival})
-		return result, uint32(len(w.graph.overlaps))
+		return result, unionOverlap{branch.scalar, rival}
 	}
 	if !oneOf && overlapping == 1 && branch.object != nil && rival != nil {
 		if result == possibleMask && permitsRejectedValue(branch.object, rival) {
 			result = unmasked
 		}
-		w.graph.overlaps = append(w.graph.overlaps, unionOverlap{branch.object, rival})
-		return result, uint32(len(w.graph.overlaps))
+		return result, unionOverlap{branch.object, rival}
 	}
-	return result, 0
+	return result, unionOverlap{}
 }
 
 // A required, single-valued string property is a witness of disjointness
@@ -392,6 +455,10 @@ func (p *overlapProof) guard(accepting, rejecting useSite, property string) unio
 }
 
 func emptyStringOnly(n *yaml.Node) bool {
+	if limit := usageField(n, v3.MaxLengthLabel); limit != nil && limit.Value == "0" {
+		t := usageField(n, v3.TypeLabel)
+		return t != nil && t.Value == "string" && simpleShape(n, v3.TypeLabel, v3.MaxLengthLabel)
+	}
 	enum := usageField(n, v3.EnumLabel)
 	return enum != nil && enum.Kind == yaml.SequenceNode && len(enum.Content) == 1 &&
 		utils.IsNodeStringValue(enum.Content[0]) && utils.NodeAlias(enum.Content[0]).Value == "" &&

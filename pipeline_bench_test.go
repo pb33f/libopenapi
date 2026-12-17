@@ -5,6 +5,7 @@ package libopenapi_test
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -258,6 +259,39 @@ func BenchmarkPipeline_RenderSchemasInline_Stripe(b *testing.B) {
 			if _, rErr := proxy.Schema().RenderInlineWithContext(base.NewInlineRenderContextForValidation()); rErr != nil {
 				b.Fatal(rErr)
 			}
+		}
+	}
+}
+
+// BenchmarkCompareWideUnion changes one sibling, leaving the union intact.
+// Each branch can overlap the others but requires a different field.
+func BenchmarkCompareWideUnion(b *testing.B) {
+	for _, kind := range []string{"oneOf", "anyOf"} {
+		for _, width := range []int{128, 512, 1024} {
+			b.Run(fmt.Sprintf("%s/%d", kind, width), func(b *testing.B) {
+				var branches bytes.Buffer
+				for i := 0; i < width; i++ {
+					if i != 0 {
+						branches.WriteByte(',')
+					}
+					fmt.Fprintf(&branches, `{"type":"object","required":["key%d"],"properties":{"key%d":{"type":"string"}}}`, i, i)
+				}
+				before := fmt.Appendf(nil, `{"openapi":"3.1.0","info":{"title":"events","version":"1"},"paths":{"/events":{"post":{"responses":{"204":{"description":"ok"}},"requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"string","minLength":1},"payload":{"%s":[%s]}}}}}}}}}}`, kind, branches.Bytes())
+				after := bytes.Replace(before, []byte(`"minLength":1`), []byte(`"minLength":2`), 1)
+				b.ReportAllocs()
+				for b.Loop() {
+					left, err := libopenapi.NewDocument(before)
+					require.NoError(b, err)
+					right, err := libopenapi.NewDocument(after)
+					require.NoError(b, err)
+					diff, err := libopenapi.CompareDocuments(left, right)
+					require.NoError(b, err)
+					require.Equal(b, 1, diff.TotalBreakingChanges())
+					require.Len(b, diff.GetAllChanges()[0].GetUses(), 1)
+					left.Release()
+					right.Release()
+				}
+			})
 		}
 	}
 }
