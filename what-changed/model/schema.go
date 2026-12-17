@@ -1578,6 +1578,15 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 	}
 	if lext != nil && rext != nil {
 		sc.ExtensionChanges = CompareExtensions(lext, rext)
+		for _, edit := range sc.ExtensionChanges.GetAllChanges() {
+			// Kubernetes list topology only applies to arrays. Retain the
+			// removal, including its source, even when it had no effect.
+			if edit.ChangeType == ObjectRemoved && edit.Property == "x-kubernetes-list-type" &&
+				usageField(lSchema.RootNode, edit.Property) != nil &&
+				excludesArrays(lSchema, make(map[*yaml.Node]bool)) && excludesArrays(rSchema, make(map[*yaml.Node]bool)) {
+				edit.Breaking = false
+			}
+		}
 	}
 
 	// check core properties
@@ -1612,6 +1621,27 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 			}
 		}
 	}
+}
+
+// A single conjunct can rule arrays out. An untyped schema, an unresolved
+// reference or a cycle alone cannot establish this.
+func excludesArrays(schema *base.Schema, seen map[*yaml.Node]bool) bool {
+	if schema == nil || schema.RootNode == nil || seen[schema.RootNode] {
+		return false
+	}
+	seen[schema.RootNode] = true
+	if declared := schema.Type.ValueNode; declared != nil {
+		var walker usageWalker
+		if types, ok := walker.declaredTypes(utils.NodeAlias(declared), false); ok && types&arrayType == 0 {
+			return true
+		}
+	}
+	for _, branch := range schema.AllOf.Value {
+		if branch.Value != nil && excludesArrays(branch.Value.Schema(), seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // equalSchemaTypes reports whether two type nodes allow the same types, the way Schema.Hash reads them:
