@@ -507,3 +507,35 @@ func TestItemSeparationRequiresResolvedFields(t *testing.T) {
 	require.False(t, w.separateItems(declared, required))
 	require.False(t, w.separateItems(empty, required))
 }
+
+func TestWideUnionTracesOnlyEditedRoutes(t *testing.T) {
+	for _, keyword := range []string{"anyOf", "oneOf"} {
+		t.Run(keyword, func(t *testing.T) {
+			branches := strings.Repeat("{type: integer}, ", 32) + "{$ref: '#/components/schemas/Name'}, {type: string, maxLength: 0}"
+			spec := usageSpec(usageShared, "    Widget: {type: object, properties: {id: {type: string, minLength: 1}, payload: {"+keyword+": ["+branches+"]}}}\n    Name: {type: string, minLength: 0}")
+			// Editing the independent id property never asks for an overlap proof.
+			doc := namedContractDocument(t, spec, nil)
+			g := indexContract(doc.Index)
+			defer g.release()
+			require.NotEmpty(t, g.wide)
+			for _, u := range g.wide {
+				require.Nil(t, u.branches)
+			}
+			outside := compareUsageDocuments(t, spec, strings.Replace(spec, "minLength: 1", "minLength: 2", 1))
+			require.Equal(t, 1, outside.TotalBreakingChanges())
+			require.Len(t, outside.GetAllChanges()[0].GetUses(), 2)
+			// The empty string is still accepted by the second string branch
+			// of anyOf. In a oneOf it overlaps and needs a conservative guard.
+			inside := compareUsageDocuments(t, spec, strings.Replace(spec, "minLength: 0", "minLength: 1", 1))
+			uses := inside.GetAllChanges()[0].GetUses()
+			require.Len(t, uses, 2)
+			for _, u := range uses {
+				if keyword == "anyOf" {
+					require.Equal(t, equivalent, u.Effect)
+				} else {
+					require.Equal(t, unknownEffect, u.Effect)
+				}
+			}
+		})
+	}
+}

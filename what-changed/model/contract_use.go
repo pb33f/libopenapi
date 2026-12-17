@@ -68,6 +68,7 @@ type contractIndex struct {
 	scratchMu     sync.Mutex
 	original      bool
 	overlaps      []unionOverlap
+	wide          []*wideUnion
 	propertySites sync.Map // referenced schema -> func() []useSite
 	vertices      map[*yaml.Node]*useVertex
 	targets       map[*yaml.Node]*yaml.Node
@@ -126,6 +127,7 @@ func (g *contractIndex) reset() bool {
 	g.schemaUsage = nil
 	g.nullable, g.unsupported, g.aliases, g.original = false, false, false, false
 	g.propertySites = sync.Map{}
+	g.wide = nil
 	clear(g.overlaps)
 	g.overlaps = g.overlaps[:0]
 	clear(g.block)
@@ -402,6 +404,9 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 		}
 		t.marks[n.id].active = true
 		for _, e := range n.edges {
+			if e.guard == deferredGuard {
+				g.wide[e.overlap].resolve(g, &e)
+			}
 			next := r.ascend(e, len(refs) != 0)
 			if e.key == v3.RefLabel {
 				if match != nil && len(refs) == 1 && g.local[e.name] == n.node && match.unrelated(e.name, path) {
