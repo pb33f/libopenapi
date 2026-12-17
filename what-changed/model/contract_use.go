@@ -490,7 +490,7 @@ func (g *contractIndex) parameterIdentity(node *yaml.Node) (string, string) {
 	for remaining := len(g.targets); node != nil; remaining-- {
 		ref := usageField(node, v3.RefLabel)
 		if ref == nil {
-			in, name := usageField(node, "in"), usageField(node, "name")
+			in, name := utils.NodeAlias(usageField(node, "in")), utils.NodeAlias(usageField(node, "name"))
 			if in != nil && name != nil {
 				return in.Value, name.Value
 			}

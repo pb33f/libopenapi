@@ -721,6 +721,7 @@ func TestConjunctiveNumericDomains(t *testing.T) {
 func TestPathParameterInheritance(t *testing.T) {
 	const api = `openapi: 3.2.0
 info: {title: Ledger, version: '1'}
+x-parameters: {name: &amount other, same: &alias amount, location: &where query}
 paths:
   /ledger:
     parameters:
@@ -740,6 +741,8 @@ components:
 		inherits                bool
 	}{
 		{"all", override, "", false},
+		{"alias same name", "{in: *where, name: *alias, schema: {type: integer}}", "", false},
+		{"alias other name", "{in: query, name: *amount, schema: {type: integer}}", "", true},
 		{"ref", ref, "    get: {parameters: [" + override + "], responses: {'200': {description: OK}}}", false},
 		{"header", "{in: header, name: amount, schema: {type: integer}}", "", true},
 		{"other", "{in: query, name: currency, schema: {type: string}}", "", true},
