@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pb33f/go-yaml"
+	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/testify/require"
 )
 
@@ -98,4 +100,38 @@ func TestMultipartDefaultBehindReferences(t *testing.T) {
 		require.Equal(t, equivalent, c.GetAllChanges()[0].GetUses()[0].Effect)
 		require.Zero(t, c.TotalBreakingChanges())
 	}
+}
+
+func TestPartMediaDefaults(t *testing.T) {
+	for _, tc := range []struct{ key, name, content, want string }{
+		{"encoding", "note", "schema: {properties: {note: {type: array, items: {type: string, contentEncoding: base64}}}}", "application/octet-stream"},
+		{"encoding", "note", "schema: {properties: {note: {type: object}}}", "application/json"},
+		{"encoding", "note", "schema: {properties: {note: {enum: [a,b]}}}", ""},
+		{"encoding", "note", "schema: {properties: {note: {type: 'null'}}}", ""},
+		{"encoding", "note", "schema: {properties: {note: {$ref: '#/Widget', type: string}}}", ""},
+		{"encoding", "missing", "schema: {type: object}", ""},
+		{"itemEncoding", "", "itemSchema: {type: number}", "text/plain"},
+		{"itemEncoding", "", "schema: {items: {type: object}}", "application/json"},
+		{"prefixEncoding", "1", "schema: {prefixItems: [{type: number}, {type: array}]}", "application/json"},
+		{"prefixEncoding", "2", "schema: {prefixItems: [{type: number}]}", ""},
+	} {
+		site := useSite{useOrigin: &useOrigin{graph: &contractIndex{}, part: useEdge{parent: &useVertex{node: contractNode(t, tc.content)}, key: tc.key, name: tc.name}}}
+		require.Equal(t, parseMediaRanges(tc.want), site.partTypes(&v3.Encoding{}), tc.content)
+	}
+}
+
+func TestPartMediaConservativeDefaults(t *testing.T) {
+	ref := contractNode(t, "{$ref: '#/Widget'}")
+	graph := &contractIndex{targets: map[*yaml.Node]*yaml.Node{ref.Content[1]: ref}}
+	a := useSite{useOrigin: &useOrigin{graph: graph, media: "multipart/form-data"}}
+	require.Nil(t, a.partSchema(ref))
+	require.Empty(t, a.partTypes(&v3.Encoding{}))
+	b := useSite{useOrigin: &useOrigin{graph: graph, media: "application/json"}}
+	require.Empty(t, encodingEffect(a, b, nil, nil))
+	var explicit v3.Encoding
+	explicit.Explode.ValueNode = contractNode(t, "false")
+	require.Equal(t, unknownEffect, encodingEffect(a, a, &explicit, &v3.Encoding{}))
+	types := parseMediaRanges(`text/plain; name="a\",b", text/csv`)
+	require.Len(t, types, 2)
+	require.Equal(t, `a",b`, types[0].parameters["name"])
 }

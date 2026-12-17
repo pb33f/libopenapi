@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/testify/require"
 )
 
@@ -431,4 +432,78 @@ func TestExactOneResponseGuaranteeRemoval(t *testing.T) {
 	require.Len(t, edits[0].GetUses(), 1)
 	require.True(t, edits[0].GetUses()[0].Breaking)
 	require.Equal(t, narrower, edits[0].GetUses()[0].Effect)
+}
+
+func TestUnionTagRequiresAnUnconditionalString(t *testing.T) {
+	tag := func(field string) *yaml.Node {
+		return contractNode(t, "{type: object, required: [kind], properties: {kind: {"+field+"}}}")
+	}
+	book := tag("type: string, enum: [book]")
+	film := tag("type: string, enum: [film]")
+	optional := contractNode(t, "{type: object, properties: {kind: {enum: [book]}}}")
+	for _, item := range []*yaml.Node{optional, tag("readOnly: true, enum: [book]")} {
+		_, ok := requiredTag(item, "kind")
+		require.False(t, ok)
+	}
+	require.True(t, exposedAlternative(unionBranch{tag: "kind", value: "book"}, unionBranch{tag: "kind", value: "film"}))
+	require.True(t, coversObject(book, book))
+	require.False(t, coversObject(book, film))
+	require.False(t, coversObject(book, optional))
+	require.False(t, coversObject(tag("type: number, enum: [book]"), book))
+	require.False(t, coversObject(tag("minLength: 5, enum: [book]"), book))
+	require.False(t, matchingFieldsCover(book, optional))
+}
+
+func TestUnionObjectProofsRespectClosedAndRequiredFields(t *testing.T) {
+	closed := contractNode(t, "{type: object, additionalProperties: false}")
+	required := contractNode(t, "{type: object, required: [code]}")
+	declared := contractNode(t, "{type: object, required: [code], properties: {code: {type: string}}}")
+	require.False(t, exposedAlternative(unionBranch{object: required}, unionBranch{object: declared}))
+	require.False(t, permitsRejectedValue(closed, declared))
+	require.False(t, matchingFieldsCover(closed, declared))
+	w := new(usageWalker)
+	require.False(t, w.rejectsExtraNull(closed, declared, nil))
+	require.False(t, w.broaderObject(closed, declared))
+}
+
+func TestOverlapRequiresIndependentEvidence(t *testing.T) {
+	selected := contractNode(t, "{type: object, properties: {memo: {type: string}}}")
+	rival := contractNode(t, "{type: object, required: [memo], properties: {memo: {type: integer}}}")
+	graph := &contractIndex{overlaps: []unionOverlap{{selected: selected, other: rival}}}
+	site := useSite{useOrigin: &useOrigin{graph: graph}, scope: selected, overlap: 1}
+	require.Equal(t, possibleMask, new(overlapProof).guard(site, site, "properties"))
+	// The changed field cannot also be used as independent proof that the rival rejects the object.
+	memo := usageField(usageField(selected, "properties"), "memo")
+	found, escapes := nestedEscape(selected, rival, memo, 4)
+	require.True(t, found)
+	require.False(t, escapes)
+	found, escapes = nestedEscape(selected, rival, contractNode(t, "{type: string}"), 4)
+	require.False(t, found)
+	require.False(t, escapes)
+}
+
+func TestStringGuardsDeclineUnprovenBounds(t *testing.T) {
+	valid := contractNode(t, "{type: string, minLength: 1}")
+	invalid := contractNode(t, "{type: string, minLength: -1}")
+	require.Equal(t, possibleMask, lengthGuard(valid, valid, "pattern"))
+	require.Equal(t, possibleMask, lengthGuard(valid, invalid, "minLength"))
+	enum := contractNode(t, "{type: string, enum: [blue], minLength: -1}")
+	require.False(t, distinctStringMember(enum, contractNode(t, "{enum: [red]}")))
+}
+
+func TestItemSeparationRequiresResolvedFields(t *testing.T) {
+	str := contractNode(t, "{type: string}")
+	w := usageWalker{targets: map[string]*yaml.Node{"#/components/schemas/Code": str}}
+	ref := contractNode(t, "{$ref: '#/components/schemas/Code'}")
+	external := contractNode(t, "{$ref: 'code.yaml'}")
+	require.True(t, w.fieldContains(ref, ref))
+	require.False(t, w.fieldContains(external, external))
+	require.False(t, w.fieldContains(str, contractNode(t, "{type: integer}")))
+	require.Nil(t, w.arrayItem(contractNode(t, "{type: array, minItems: 2, items: {type: object}}")))
+	empty := contractNode(t, "{type: object}")
+	declared := contractNode(t, "{type: object, properties: {code: {type: string}}}")
+	required := contractNode(t, "{type: object, required: [code], properties: {code: {$ref: 'code.yaml'}}}")
+	require.False(t, w.separateItems(empty, declared))
+	require.False(t, w.separateItems(declared, required))
+	require.False(t, w.separateItems(empty, required))
 }
