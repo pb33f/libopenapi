@@ -17,7 +17,9 @@ import (
 
 // ChangeUse describes one use of a changed constraint. At is a JSON Pointer
 // in the API document. Identity replaces positional parameter indexes with
-// their location and name when available. Flow is input or output from the provider's perspective.
+// their location and name when available. A suffix after # identifies
+// a constraint or retargeted field inside the referenced schema.
+// Flow is input or output from the provider's perspective.
 // Effect describes the accepted set at this use before policy overrides.
 // References is the outermost-first chain of references. Treat it as
 // read-only, since edits in one declaration can share a chain.
@@ -239,12 +241,12 @@ func (g *contractIndex) sites(node *yaml.Node) []useSite {
 		refs := owner.edges
 		if len(refs) > 0 && !slices.ContainsFunc(refs, func(e useEdge) bool { return e.key != v3.RefLabel }) {
 			load, _ := g.propertySites.LoadOrStore(owner, sync.OnceValue(func() []useSite {
-				return g.trace(owner, true)
+				return g.trace(owner, propertyTrace)
 			}))
 			return load.(func() []useSite)()
 		}
 	}
-	return g.trace(v, false)
+	return g.trace(v, schemaTrace)
 }
 
 // Each concurrent traversal owns its scratch space. The index and its
@@ -305,8 +307,8 @@ type traceMark struct {
 
 // Below a property, the scope stays fixed. Remember each form of overlap
 // by vertex and use the full key for other scopes and negated branches.
-func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute) bool {
-	if r.nested && !r.negated && r.scope == start {
+func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute, via *useVertex) bool {
+	if via == nil && r.nested && !r.negated && r.scope == start {
 		m := &t.marks[parent.id]
 		bit := uint8(1) << r.mask
 		if r.uncertain {
@@ -321,7 +323,7 @@ func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute
 		m.routes |= bit
 		return false
 	}
-	k := visitKey{parent, r}
+	k := visitKey{parent, via, r}
 	if t.reached[k] {
 		return true
 	}
@@ -333,13 +335,22 @@ func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute
 }
 
 type visitKey struct {
-	ref *useVertex
+	ref, via *useVertex
 	contractRoute
 }
 
+type traceMode uint8
+
+const (
+	schemaTrace traceMode = iota
+	propertyTrace
+	retargetTrace
+)
+
 // Walk back to each operation. Once paths meet at a shared reference with
 // identical constraints, its ancestors need to be expanded only once.
-func (g *contractIndex) trace(root *useVertex, nested bool) []useSite {
+func (g *contractIndex) trace(root *useVertex, mode traceMode) []useSite {
+	nested := mode == propertyTrace
 	node := root.node
 	t := g.takeScratch()
 	path, refs, sites := t.path[:0], t.refs[:0], t.sites[:0]
@@ -352,14 +363,20 @@ func (g *contractIndex) trace(root *useVertex, nested bool) []useSite {
 		for _, e := range n.edges {
 			next := r.ascend(e, len(refs) != 0)
 			if e.key == v3.RefLabel {
-				if t.seen(e.parent, node, next) {
+				// Distinct reference sites can point to both targets in
+				// both documents. Match the actual field that switched.
+				var via *useVertex
+				if mode == retargetTrace && len(path) > 0 {
+					via = path[0].parent
+				}
+				if t.seen(e.parent, node, next, via) {
 					continue
 				}
 				refs = append(refs, e.name)
 			}
 			path = append(path, e)
 			if e.parent == nil {
-				site := g.site(t, node, path, len(refs) > 0, next)
+				site := g.site(t, node, path, len(refs) > 0, next, mode == retargetTrace)
 				// Only the new reference chain is part of a retained use.
 				if !g.original && len(refs) > 0 {
 					site.refs = t.chain(refs, len(sites))
@@ -419,10 +436,10 @@ func (g *contractIndex) trace(root *useVertex, nested bool) []useSite {
 	return result
 }
 
-func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, referenced bool, r contractRoute) useSite {
+func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, referenced bool, r contractRoute, qualify bool) useSite {
 	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain, mask: r.mask, overlap: r.overlap}
 	var outer *useVertex
-	if referenced && !g.aliases && r.scope == node {
+	if referenced && !qualify && !g.aliases && r.scope == node {
 		for i := len(path) - 1; i >= 0; i-- {
 			if path[i].key == v3.RefLabel {
 				if path[i].object == schemaObject {
@@ -529,6 +546,23 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 	// properties. Keep the real source pointer and qualify the identity.
 	if nested.Len() > 0 {
 		site.identity += "#" + nested.String()
+	} else if qualify {
+		// One operation can reach the same declaration through many
+		// reference chains. Qualify only the field in its nearest owner.
+		for i := 1; i < len(path); i++ {
+			if path[i].key != v3.RefLabel {
+				continue
+			}
+			nested.WriteString(path[i].name)
+			for j := i - 1; j > 0; j-- {
+				writePointer(&nested, path[j].key)
+				if path[j].name != "" {
+					writePointer(&nested, path[j].name)
+				}
+			}
+			site.identity += nested.String()
+			break
+		}
 	}
 	if outer != nil {
 		outer.origin.Store(site.useOrigin)

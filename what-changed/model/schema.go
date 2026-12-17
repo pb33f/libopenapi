@@ -663,7 +663,7 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 			}, &changes)
 		}
 
-		c.classifySchema(lSchema, rSchema, changes)
+		c.classifySchema(lSchema, rSchema, changes, l.IsReference() && r.IsReference() && l.GetReference() != r.GetReference())
 		// Enum members and required names do not store their owner in
 		// NewObject. Capture the source path while the schema is in scope.
 		if len(changes) > 0 && c.indexes != nil && c.indexes.external != nil && rSchema != nil {

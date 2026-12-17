@@ -24,8 +24,8 @@ func TestTraceSeparatesLocalConstraintsAndPolarity(t *testing.T) {
 		{scope: other, nested: true},
 		{scope: start},
 	} {
-		require.False(t, scratch.seen(v, start, r))
-		require.True(t, scratch.seen(v, start, r))
+		require.False(t, scratch.seen(v, start, r, nil))
+		require.True(t, scratch.seen(v, start, r, nil))
 	}
 	require.Equal(t, []int{0}, scratch.touched)
 }
