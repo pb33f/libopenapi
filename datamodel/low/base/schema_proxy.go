@@ -379,6 +379,16 @@ func (sp *SchemaProxy) tryInlineHash() (uint64, bool) {
 }
 
 func (sp *SchemaProxy) hashInline(ctx comparisonHashContext) (uint64, bool) {
+	// A scalar type alone has the same hash as a one-element type
+	// list. Avoid building the transient model for these common leaves.
+	if n := sp.vn; n != nil && n.Kind == yaml.MappingNode && len(n.Content) == 2 &&
+		n.Content[0].Kind == yaml.ScalarNode && n.Content[0].Value == "type" &&
+		n.Content[1].Kind == yaml.ScalarNode && n.Content[1].ShortTag() == "!!str" {
+		return low.WithHasher(func(h *maphash.Hash) uint64 {
+			hashSchemaList(h, "type", []string{n.Content[1].Value}, true)
+			return h.Sum64()
+		}), true
+	}
 	s := hashSchemas.Get().(*Schema)
 	err := s.build(ctx, sp.vn, sp.idx, false)
 	var h uint64
