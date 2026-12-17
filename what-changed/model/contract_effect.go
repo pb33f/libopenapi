@@ -402,13 +402,13 @@ func boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) s
 				return equivalent
 			}
 		}
-		return constraintEffect(added)
+		return effectiveBound(ch, a, b, added)
 	}
 	order, ok := schemavalue.NumericOrder(ch.Original, ch.New)
 	if ok && (ch.Property == v3.MaximumLabel || ch.Property == v3.MinimumLabel || ch.Property == v3.ExclusiveMinimumLabel || ch.Property == v3.ExclusiveMaximumLabel) {
 		x, _ := a.types(old.RootNode)
 		y, _ := b.types(next.RootNode)
-		if x == integerType && y == integerType {
+		if x&numberType == integerType && y&numberType == integerType {
 			l, r := integerLimit(ch.Property, ch.Original), integerLimit(ch.Property, ch.New)
 			order = r.Cmp(l)
 		}
@@ -420,7 +420,7 @@ func boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) s
 		return equivalent
 	}
 	upper := strings.HasPrefix(ch.Property, "max") || ch.Property == v3.ExclusiveMaximumLabel
-	return constraintEffect((order < 0) == upper)
+	return effectiveBound(ch, a, b, (order < 0) == upper)
 }
 
 // integerLimit compares floor for maximum and ceiling for minimum. The
@@ -528,6 +528,42 @@ func (m enumMasks) contains(declaration, mask, value *yaml.Node, members []*yaml
 // search the declaration's own enum again for every changed value.
 func (s useSite) excludes(declaration, value *yaml.Node) bool {
 	value = utils.NodeAlias(value)
+	return s.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
+		switch key {
+		case v3.TypeLabel:
+			if types, ok := s.types(n); ok && types&literalType(value) == 0 {
+				return true
+			}
+		case v3.EnumLabel, v3.ConstLabel:
+			if n == declaration && key == v3.EnumLabel {
+				return false
+			}
+			members := v.Content
+			if key == v3.ConstLabel {
+				members = []*yaml.Node{v}
+			}
+			if !s.masks.contains(declaration, v, value, members) {
+				return true
+			}
+		case v3.MinLengthLabel, v3.MaxLengthLabel:
+			if value.ShortTag() == "!!str" {
+				length := utf8.RuneCountInString(value.Value)
+				if limit, err := strconv.Atoi(v.Value); err == nil && (key == v3.MinLengthLabel && length < limit || key == v3.MaxLengthLabel && length > limit) {
+					return true
+				}
+			}
+		case v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel:
+			if utils.IsNodeNumberValue(value) && rejectsNumber(n, key, v, value, s.graph.nullable) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// Follow only constraints on the same instance. A property, item or
+// alternative cannot impose a bound on every member of its parent.
+func (s useSite) anyConjunct(matches func(*yaml.Node, string, *yaml.Node) bool) bool {
 	seen := make(map[*yaml.Node]bool)
 	var rejects func(*yaml.Node) bool
 	rejects = func(n *yaml.Node) bool {
@@ -555,30 +591,8 @@ func (s useSite) excludes(declaration, value *yaml.Node) bool {
 						return true
 					}
 				}
-			case v3.TypeLabel:
-				if types, ok := s.types(n); ok && types&literalType(value) == 0 {
-					return true
-				}
-			case v3.EnumLabel, v3.ConstLabel:
-				if n == declaration && key == v3.EnumLabel {
-					continue
-				}
-				members := v.Content
-				if key == v3.ConstLabel {
-					members = []*yaml.Node{v}
-				}
-				if !s.masks.contains(declaration, v, value, members) {
-					return true
-				}
-			case v3.MinLengthLabel, v3.MaxLengthLabel:
-				if value.ShortTag() == "!!str" {
-					length := utf8.RuneCountInString(value.Value)
-					if limit, err := strconv.Atoi(v.Value); err == nil && (key == v3.MinLengthLabel && length < limit || key == v3.MaxLengthLabel && length > limit) {
-						return true
-					}
-				}
-			case v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel:
-				if utils.IsNodeNumberValue(value) && rejectsNumber(n, key, v, value, s.graph.nullable) {
+			default:
+				if matches(n, key, v) {
 					return true
 				}
 			}
@@ -627,4 +641,75 @@ func literalType(n *yaml.Node) typeSet {
 		return integerType
 	}
 	return stringType
+}
+
+// A bound matters only if the less restrictive side permits a value beyond
+// it at this use. The same declaration may have a stricter sibling elsewhere.
+func effectiveBound(ch *Change, before, after useSite, narrowing bool) string {
+	wide, tight := before, ch.New
+	if !narrowing {
+		wide, tight = after, ch.Original
+	}
+	kind := ch.Property
+	var domain typeSet
+	switch kind {
+	case v3.MinLengthLabel, v3.MaxLengthLabel:
+		domain = stringType
+	case v3.MinItemsLabel, v3.MaxItemsLabel:
+		domain = arrayType
+	case v3.MinPropertiesLabel, v3.MaxPropertiesLabel:
+		domain = objectType
+	default:
+		domain = numberType
+	}
+	upper := strings.HasPrefix(kind, "max") || kind == v3.ExclusiveMaximumLabel
+	exclusive := kind == v3.ExclusiveMaximumLabel || kind == v3.ExclusiveMinimumLabel
+	masked := wide.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
+		switch key {
+		case v3.TypeLabel:
+			types, ok := wide.types(n)
+			return ok && types&domain == 0
+		case v3.ConstLabel:
+			if wide.graph.nullable {
+				return false
+			}
+			if literalType(v)&domain == 0 {
+				return true
+			}
+			if domain == numberType {
+				order, ok := schemavalue.NumericOrder(tight, v.Value)
+				return ok && (order == 0 && !exclusive || order != 0 && (order < 0) == upper)
+			}
+			length := len(v.Content)
+			switch domain {
+			case stringType:
+				length = utf8.RuneCountInString(v.Value)
+			case objectType:
+				length /= 2
+			}
+			limit, err := strconv.Atoi(tight)
+			return err == nil && (upper && length <= limit || !upper && length >= limit)
+		}
+		if key != kind {
+			if domain != numberType || wide.graph.nullable {
+				return false
+			}
+			if upper && key != v3.MaximumLabel && key != v3.ExclusiveMaximumLabel ||
+				!upper && key != v3.MinimumLabel && key != v3.ExclusiveMinimumLabel {
+				return false
+			}
+		}
+		order, ok := schemavalue.NumericOrder(tight, v.Value)
+		if !ok {
+			return false
+		}
+		if order == 0 {
+			return !exclusive || key == kind
+		}
+		return (order < 0) == upper
+	})
+	if masked {
+		return equivalent
+	}
+	return constraintEffect(narrowing)
 }
