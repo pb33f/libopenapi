@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pb33f/libopenapi"
+	"github.com/pb33f/libopenapi/datamodel"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/libopenapi/what-changed/model"
 	"github.com/pb33f/testify/assert"
@@ -187,4 +188,53 @@ components:
 		"x-root": {Total: 1, Breaking: 1}, "x-new": {Total: 1},
 		"paths": {Total: 1, Breaking: 1}, "components": {Total: 1, Breaking: 1},
 	}, CreateOverallReport(doc).ChangeReport)
+}
+
+func TestOverallReportKeepsExternalResourcesSeparate(t *testing.T) {
+	change := func(name string, breaking bool) *model.SchemaChanges {
+		edit := &model.Change{SchemaResource: name, Property: "type", ChangeType: model.Modified, Breaking: breaking}
+		return &model.SchemaChanges{PropertyChanges: model.NewPropertyChanges([]*model.Change{edit})}
+	}
+	const request = "./schemas.yaml#/Request"
+	const response = "./schemas.yaml#/Response"
+	doc := &model.DocumentChanges{
+		ExternalSchemaChanges: map[string]*model.SchemaChanges{
+			request:  change(request, true),
+			response: change(response, false),
+		},
+	}
+	assert.Equal(t, map[string]*Changed{
+		request: {Total: 1, Breaking: 1}, response: {Total: 1},
+	}, CreateOverallReport(doc).ChangeReport)
+}
+
+func TestOverallReportOmitsEmptyReferenceOwners(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: Orders, version: '1'}
+paths:
+  /orders:
+    get:
+      responses:
+        '200':
+          description: Orders
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Order'}
+components:
+  schemas:
+    Order: {type: string, enum: [open]}
+`
+	for _, quick := range []bool{false, true} {
+		parse := func(source string) libopenapi.Document {
+			d, err := libopenapi.NewDocumentWithConfiguration([]byte(source), &datamodel.DocumentConfiguration{UseSchemaQuickHash: quick})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(d.Release)
+			return d
+		}
+		changes, err := libopenapi.CompareDocuments(parse(spec), parse(strings.Replace(spec, "[open]", "[open, closed]", 1)))
+		assert.Empty(t, err)
+		assert.Equal(t, map[string]*Changed{v3.ComponentsLabel: {Total: 1, Breaking: 1}}, CreateOverallReport(changes).ChangeReport, "quick hash %v", quick)
+	}
 }
