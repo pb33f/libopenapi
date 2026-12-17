@@ -120,3 +120,16 @@ func TestHashSchemaNumberUsesUpdatedValue(t *testing.T) {
 	require.NotEqual(t, hash(token, 8), hash(token, 9))
 	require.NotEqual(t, hash(token, 9007199254740992), hash(nil, 9007199254740992))
 }
+
+func TestHashSchemaNumberAgreesWithoutSourceToken(t *testing.T) {
+	for _, tc := range []struct {
+		literal string
+		value   float64
+	}{{"0.500", 0.5}, {"0.1", 0.1}, {"1000000", 1e6}, {"-0", 0}, {"-2.35e-4", -0.000235}} {
+		left := &Schema{}
+		left.Minimum = low.NodeReference[float64]{KeyNode: &yaml.Node{Kind: yaml.ScalarNode, Value: "minimum"}, Value: tc.value}
+		right := &Schema{Minimum: left.Minimum}
+		right.Minimum.ValueNode = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: tc.literal}
+		require.True(t, low.AreEqual(left, right), tc.literal)
+	}
+}
