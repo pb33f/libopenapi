@@ -50,13 +50,12 @@ func (g *contractIndex) schemaSites(schema *base.Schema, match *retargetMatch) [
 	return sites
 }
 
-func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Change, retarget bool) {
+func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Change, retarget bool, authored *schemaComparisonPair) {
 	if d.indexes == nil || old == nil || next == nil {
 		return
 	}
 	var l, r []useSite
-	var fields *propertyIndex
-	var oldMasks, nextMasks enumMasks
+	var checks schemaChecks
 	for _, ch := range changes {
 		switch ch.Property {
 		case v3.EnumLabel, v3.RequiredLabel, v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel,
@@ -67,7 +66,9 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 		}
 		if l == nil {
 			left, right := d.indexes.left.load(), d.indexes.right.load()
-			if retarget {
+			if authored != nil {
+				l, r = left.sites(authored.left), right.sites(authored.right)
+			} else if retarget {
 				l = left.schemaSites(old, &retargetMatch{right, next.RootNode})
 				r = right.schemaSites(next, &retargetMatch{left, old.RootNode})
 			} else {
@@ -79,20 +80,25 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 			// Even a single bound edit can test an entire enum against
 			// the same sibling constraint in sameFiniteDomain.
 			if len(old.Enum.Value) > 1 {
-				oldMasks = make(enumMasks)
+				checks.oldMasks = make(enumMasks)
 			}
 			if len(next.Enum.Value) > 1 {
-				nextMasks = make(enumMasks)
+				checks.nextMasks = make(enumMasks)
 			}
 		}
-		if fields == nil && (ch.Property == v3.RequiredLabel || ch.Property == v3.PropertiesLabel) {
-			fields = &propertyIndex{old: exactFields(old), next: exactFields(next)}
+		if checks.old == nil && checks.next == nil && (ch.Property == v3.RequiredLabel || ch.Property == v3.PropertiesLabel) {
+			checks.old, checks.next = exactFields(old), exactFields(next)
 		}
 		// A run of references to the same value can share the constraint
 		// evaluation. A local restriction or a different flow starts a new run.
 		var lastOld, lastNew *yaml.Node
 		var lastFlow, result string
-		d.classify(ch, CompSchema, l, r, func(a, b useSite) string {
+		if ch.Property == v3.EnumLabel && len(old.Enum.Value) != 0 && len(next.Enum.Value) != 0 {
+			checks.member = changedMember(ch, old.RootNode, next.RootNode, checks.oldMasks, checks.nextMasks)
+		} else {
+			checks.member = enumMember{}
+		}
+		d.classify(ch, CompSchema, l, r, &checks.member, func(a, b useSite) string {
 			if a.scope == nil {
 				a.scope = old.RootNode
 			}
@@ -101,15 +107,14 @@ func (d documentComparison) classifySchema(old, next *base.Schema, changes []*Ch
 			}
 			if a.scope != lastOld || b.scope != lastNew || a.flow != lastFlow {
 				lastOld, lastNew, lastFlow = a.scope, b.scope, a.flow
-				a.masks, b.masks = oldMasks, nextMasks
-				result = schemaEffect(ch, old, next, fields, a, b)
+				result = schemaEffect(ch, old, next, &checks, a, b)
 			}
 			return result
 		})
 	}
 }
 
-func (d documentComparison) classify(ch *Change, component string, left, right []useSite, effect func(useSite, useSite) string) {
+func (d documentComparison) classify(ch *Change, component string, left, right []useSite, member *enumMember, effect func(useSite, useSite) string) {
 	if len(left) == 0 || len(right) == 0 {
 		return
 	}
@@ -139,7 +144,11 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		}
 		change := unknownEffect
 		removedOutput := false
-		if !a.uncertain && !b.uncertain && a.negated == b.negated && (a.mask == fullyMasked) == (b.mask == fullyMasked) {
+		exact := false
+		if a.union != nil && b.union != nil && member != nil && member.value != nil {
+			change, exact = member.effect(a, b)
+		}
+		if !exact && !a.uncertain && !b.uncertain && a.negated == b.negated && (a.mask == fullyMasked) == (b.mask == fullyMasked) {
 			change = effect(a, b)
 			// Exactly-one validation can mask or reverse a set change.
 			// A client still loses a named response member. Check its
@@ -165,7 +174,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		breaks := change == replaced || change == narrower && a.flow == "input" || change == wider && a.flow == "output"
 		if change == unknownEffect {
 			breaks = ch.Breaking
-		} else if change != equivalent && (a.mask == possibleMask || b.mask == possibleMask) {
+		} else if !exact && change != equivalent && (a.mask == possibleMask || b.mask == possibleMask) {
 			// An overlapping anyOf can hide the edit. Preserve a safe
 			// direction even when a strict set difference is unproven.
 			guard := possibleMask
@@ -251,7 +260,7 @@ func (rules *BreakingRulesConfig) explicitAction(component, property string, kin
 	return action
 }
 
-func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, b useSite) string {
+func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b useSite) string {
 	added := ch.ChangeType == PropertyAdded || ch.ChangeType == ObjectAdded
 	switch ch.Property {
 	case v3.RequiredLabel:
@@ -259,10 +268,10 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 		if !added {
 			name = ch.Original
 		}
-		if hiddenProperty(fields.old[name], a.flow) && hiddenProperty(fields.next[name], b.flow) {
+		if hiddenProperty(checks.old[name], a.flow) && hiddenProperty(checks.next[name], b.flow) {
 			return equivalent
 		}
-		if added && a.flow == "output" && fields.old[name] == nil && (restrictsProperties(old.AdditionalProperties.Value) || restrictsProperties(old.UnevaluatedProperties.Value)) {
+		if added && a.flow == "output" && checks.old[name] == nil && (restrictsProperties(old.AdditionalProperties.Value) || restrictsProperties(old.UnevaluatedProperties.Value)) {
 			if ch.Breaking {
 				return replaced
 			}
@@ -271,9 +280,9 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 	case v3.PropertiesLabel:
 		// A property edit belongs to the containing object. The new or
 		// removed child has no counterpart on the other side of the diff.
-		field := fields.next[ch.New]
+		field := checks.next[ch.New]
 		if !added {
-			field = fields.old[ch.Original]
+			field = checks.old[ch.Original]
 		}
 		if field == nil || (added && ch.NewObject != field) || (!added && ch.OriginalObject != field) {
 			return ""
@@ -318,11 +327,11 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 		if old.Enum.IsEmpty() || next.Enum.IsEmpty() {
 			return constraintEffect(old.Enum.IsEmpty())
 		}
-		side, decl, get := a, old.RootNode, ch.OriginalObject
+		side := a
 		if added {
-			side, decl, get = b, next.RootNode, ch.NewObject
+			side = b
 		}
-		if member, ok := get.(func() *yaml.Node); ok && side.excludes(decl, member()) {
+		if checks.member.value != nil && side.excludes(checks.member) {
 			return equivalent
 		}
 		return constraintEffect(!added)
@@ -334,14 +343,14 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 				return equivalent
 			}
 			null := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
-			before := old.Nullable.Value && !old.Type.IsEmpty() && !a.excludes(nil, null)
-			after := next.Nullable.Value && !next.Type.IsEmpty() && !b.excludes(nil, null)
+			before := old.Nullable.Value && !old.Type.IsEmpty() && !a.excludes(enumMember{value: null})
+			after := next.Nullable.Value && !next.Type.IsEmpty() && !b.excludes(enumMember{value: null})
 			return booleanEffect(after, before)
 		}
 		// A dialect migration can encode the same nullability in type.
 		fallthrough
 	case v3.TypeLabel:
-		if sameFiniteDomain(old, next, a, b) {
+		if checks.sameFiniteDomain(old, next, a, b) {
 			return equivalent
 		}
 		return typeEffect(a, b, old.RootNode, next.RootNode)
@@ -357,13 +366,13 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 	case v3.UniqueItemsLabel:
 		return booleanEffect(old.UniqueItems.Value, next.UniqueItems.Value)
 	default:
-		return boundEffect(ch, old, next, a, b, added)
+		return checks.boundEffect(ch, old, next, a, b, added)
 	}
 }
 
 // Compare the allowed members of a fixed scalar enum when another
 // constraint changes. The same bound can be redundant at just one use.
-func sameFiniteDomain(old, next *base.Schema, a, b useSite) bool {
+func (checks *schemaChecks) sameFiniteDomain(old, next *base.Schema, a, b useSite) bool {
 	if len(old.Enum.Value) == 0 || !slices.EqualFunc(old.Enum.Value, next.Enum.Value, func(x, y low.ValueReference[*yaml.Node]) bool {
 		return x.Value.Kind == yaml.ScalarNode && y.Value.Kind == yaml.ScalarNode && x.Value.Value == y.Value.Value && x.Value.Tag == y.Value.Tag
 	}) {
@@ -372,17 +381,17 @@ func sameFiniteDomain(old, next *base.Schema, a, b useSite) bool {
 	// The values are equal, but sibling enum masks are indexed by the
 	// member nodes in their own document. Keep each lookup on its side.
 	for i, v := range old.Enum.Value {
-		if a.excludes(old.RootNode, v.Value) != b.excludes(next.RootNode, next.Enum.Value[i].Value) {
+		if a.excludes(enumMember{v.Value, old.RootNode, checks.oldMasks}) != b.excludes(enumMember{next.Enum.Value[i].Value, next.RootNode, checks.nextMasks}) {
 			return false
 		}
 	}
 	return true
 }
 
-func boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) string {
+func (checks *schemaChecks) boundEffect(ch *Change, old, next *base.Schema, a, b useSite, added bool) string {
 	switch ch.Property {
 	case v3.MinLengthLabel, v3.MaxLengthLabel, v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel:
-		if sameFiniteDomain(old, next, a, b) {
+		if checks.sameFiniteDomain(old, next, a, b) {
 			return equivalent
 		}
 	}
@@ -456,14 +465,14 @@ func booleanEffect(old, next bool) string {
 }
 
 func typeEffect(a, b useSite, old, next *yaml.Node) string {
-	x, ok := a.types(old)
-	y, valid := b.types(next)
+	x, ok := a.graph.types(old)
+	y, valid := b.graph.types(next)
 	if !ok || !valid {
 		return unknownEffect
 	}
 	if x^y == nullType {
 		null := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
-		if x&nullType != 0 && a.excludes(nil, null) || y&nullType != 0 && b.excludes(nil, null) {
+		if x&nullType != 0 && a.excludes(enumMember{value: null}) || y&nullType != 0 && b.excludes(enumMember{value: null}) {
 			return equivalent
 		}
 	}
@@ -479,7 +488,12 @@ func typeEffect(a, b useSite, old, next *yaml.Node) string {
 	}
 }
 
-type propertyIndex struct{ old, next map[string]*base.SchemaProxy }
+// Keep the declaration caches once per schema pair, outside the per-use list.
+type schemaChecks struct {
+	old, next           map[string]*base.SchemaProxy
+	oldMasks, nextMasks enumMasks
+	member              enumMember
+}
 
 func exactFields(s *base.Schema) map[string]*base.SchemaProxy {
 	fields := make(map[string]*base.SchemaProxy)
@@ -498,13 +512,13 @@ func hiddenProperty(p *base.SchemaProxy, flow string) bool {
 	return false
 }
 
-func (s useSite) types(node *yaml.Node) (typeSet, bool) {
+func (g *contractIndex) types(node *yaml.Node) (typeSet, bool) {
 	t := usageField(node, v3.TypeLabel)
 	if t == nil {
 		return nullType | booleanType | objectType | arrayType | stringType | numberType, true
 	}
 	nullable := usageField(node, v3.NullableLabel)
-	w := usageWalker{nullable: s.graph.nullable}
+	w := usageWalker{nullable: g.nullable}
 	return w.declaredTypes(utils.NodeAlias(t), nullable != nil && strings.EqualFold(nullable.Value, "true"))
 }
 
@@ -540,38 +554,11 @@ func (m enumMasks) contains(declaration, mask, value *yaml.Node, members []*yaml
 
 // excludes checks whether another conjunct rules out this member. Do not
 // search the declaration's own enum again for every changed value.
-func (s useSite) excludes(declaration, value *yaml.Node) bool {
-	value = utils.NodeAlias(value)
+func (s useSite) excludes(m enumMember) bool {
+	m.value = utils.NodeAlias(m.value)
 	return s.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
-		switch key {
-		case v3.TypeLabel:
-			if types, ok := s.types(n); ok && types&literalType(value) == 0 {
-				return true
-			}
-		case v3.EnumLabel, v3.ConstLabel:
-			if n == declaration && key == v3.EnumLabel {
-				return false
-			}
-			members := v.Content
-			if key == v3.ConstLabel {
-				members = []*yaml.Node{v}
-			}
-			if !s.masks.contains(declaration, v, value, members) {
-				return true
-			}
-		case v3.MinLengthLabel, v3.MaxLengthLabel:
-			if value.ShortTag() == "!!str" {
-				length := utf8.RuneCountInString(value.Value)
-				if limit, err := strconv.Atoi(v.Value); err == nil && (key == v3.MinLengthLabel && length < limit || key == v3.MaxLengthLabel && length > limit) {
-					return true
-				}
-			}
-		case v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel:
-			if utils.IsNodeNumberValue(value) && rejectsNumber(n, key, v, value, s.graph.nullable) {
-				return true
-			}
-		}
-		return false
+		accepts, known := m.matches(s.graph, n, key, v)
+		return known && !accepts
 	})
 }
 
@@ -614,26 +601,6 @@ func (s useSite) anyConjunct(matches func(*yaml.Node, string, *yaml.Node) bool) 
 		return false
 	}
 	return rejects(s.scope)
-}
-
-func rejectsNumber(schema *yaml.Node, keyword string, bound, value *yaml.Node, booleanExclusives bool) bool {
-	order, ok := schemavalue.NumericOrder(bound.Value, value.Value)
-	if !ok {
-		return false
-	}
-	lower := keyword == v3.MinimumLabel || keyword == v3.ExclusiveMinimumLabel
-	if order != 0 {
-		return (order < 0) == lower
-	}
-	if !booleanExclusives {
-		return keyword == v3.ExclusiveMinimumLabel || keyword == v3.ExclusiveMaximumLabel
-	}
-	flag := v3.ExclusiveMaximumLabel
-	if lower {
-		flag = v3.ExclusiveMinimumLabel
-	}
-	v := usageField(schema, flag)
-	return v != nil && strings.EqualFold(v.Value, "true")
 }
 
 func literalType(n *yaml.Node) typeSet {
@@ -681,7 +648,7 @@ func effectiveBound(ch *Change, old, next *yaml.Node, before, after useSite, nar
 		wide.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
 			switch key {
 			case v3.TypeLabel:
-				types, ok := wide.types(n)
+				types, ok := wide.graph.types(n)
 				limit.integer = limit.integer || ok && types&numberType == integerType
 			case v3.MultipleOfLabel:
 				if step, ok := utils.ParseBoundedRat(v.Value); ok && step.Sign() > 0 {
@@ -699,7 +666,7 @@ func effectiveBound(ch *Change, old, next *yaml.Node, before, after useSite, nar
 	if wide.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
 		switch key {
 		case v3.TypeLabel:
-			types, ok := wide.types(n)
+			types, ok := wide.graph.types(n)
 			return ok && types&limit.domain == 0
 		case v3.ConstLabel:
 			return !wide.graph.nullable && limit.accepts(v)

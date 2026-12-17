@@ -610,3 +610,113 @@ func TestWideAnyOfSharedEdit(t *testing.T) {
 		require.False(t, w.rejectsExtraNull(u.branches[1].object, u.branches[0].object, mixed, fields))
 	}
 }
+
+func TestOverlappingEnumMemberAtEachUse(t *testing.T) {
+	for _, tc := range []struct{ name, keyword, branch, other, value, forward, reverse string }{
+		{"second match", "oneOf", "type: string, ", "{type: string, enum: [B, C]}", "B", narrower, wider},
+		{"still accepted", "anyOf", "type: string, ", "{type: string, enum: [B, C]}", "B", equivalent, equivalent},
+		{"genuine change", "anyOf", "type: string, ", "{type: string, enum: [C, D]}", "B", wider, narrower},
+		{"unicode", "oneOf", "maxLength: 1, ", "{enum: [é, C]}", "é", narrower, wider},
+		{"length", "oneOf", "maxLength: 2, ", "{minLength: 1, enum: [B, C]}", "B", narrower, wider},
+		{"excluded", "oneOf", "maxLength: 1, ", "{enum: [BB, C]}", "BB", equivalent, equivalent},
+		{"annotations", "oneOf", "readOnly: false, description: status, ", "{x-test: 1, enum: [B, C]}", "B", narrower, wider},
+		{"inclusive", "oneOf", "minimum: 1, ", "{maximum: 1, enum: [1, 2]}", "1", narrower, wider},
+		{"exclusive", "oneOf", "exclusiveMaximum: 1, ", "{enum: [1, 2]}", "1", equivalent, equivalent},
+		{"third match", "oneOf", "", "{enum: [B, C]}, {const: B}", "B", equivalent, equivalent},
+		{"typed", "oneOf", "", "{enum: ['1', C]}", "1", wider, narrower},
+		{"numeric equality", "oneOf", "", "{enum: [1.0, 2]}", "1", narrower, wider},
+		{"null", "anyOf", "", "{type: 'null'}", "null", equivalent, equivalent},
+		{"conjunction", "oneOf", "", "{allOf: [{type: string}, {enum: [B, X]}]}", "B", narrower, wider},
+		{"not an enum mask", "oneOf", "", "{pattern: '^B'}", "B", unknownEffect, unknownEffect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := usageSpec(usageShared, "    Widget: {"+tc.keyword+": [{"+tc.branch+"enum: [A]}, "+tc.other+"]}")
+			after := strings.Replace(before, "[A]", "[A, "+tc.value+"]", 1)
+			for _, want := range []string{tc.forward, tc.reverse} {
+				c := compareUsageDocuments(t, before, after)
+				require.NotNil(t, c)
+				require.Equal(t, 1, c.TotalChanges())
+				e := c.GetAllChanges()[0]
+				require.Equal(t, "enum", e.Property)
+				require.Len(t, e.GetUses(), 2)
+				for _, u := range e.GetUses() {
+					require.Equal(t, want, u.Effect)
+					if want != unknownEffect {
+						require.Equal(t, want == narrower && u.Flow == "input" || want == wider && u.Flow == "output", u.Breaking)
+					}
+				}
+				before, after = after, before
+			}
+		})
+	}
+}
+
+func TestOverlappingEnumMemberSharedAcrossDifferentUnions(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	operation := strings.Replace(usageShared, ref, "{oneOf: ["+ref+", {enum: [B, C]}]}", 1)
+	operation = strings.Replace(operation, "schema: "+ref, "schema: {anyOf: ["+ref+", {enum: [B, C]}]}", 1)
+	before := usageSpec(operation, "    Widget: {type: string, enum: [A]}")
+	c := compareUsageDocuments(t, before, strings.Replace(before, "[A]", "[A, B]", 1))
+	require.NotNil(t, c)
+	require.Equal(t, 1, c.TotalBreakingChanges())
+	uses := c.GetAllChanges()[0].GetUses()
+	require.Len(t, uses, 2)
+	require.Equal(t, narrower, uses[0].Effect)
+	require.Equal(t, equivalent, uses[1].Effect)
+	require.True(t, uses[0].Breaking)
+	require.False(t, uses[1].Breaking)
+}
+
+func TestEnumMemberProofBoundaries(t *testing.T) {
+	b := contractNode(t, "B")
+	g := &contractIndex{targets: make(map[*yaml.Node]*yaml.Node)}
+	check := memberCheck{enumMember: enumMember{value: b}, graph: g}
+	for _, tc := range []struct {
+		schema         string
+		accepts, known bool
+	}{
+		{"true", true, true},
+		{"{oneOf: [true, true]}", false, true},
+		{"{oneOf: []}", false, false},
+		{"{allOf: [{type: boolean}, true]}", false, true},
+		{"{anyOf: [{const: C}, {enum: [B]}]}", true, true},
+		{"{enum: false}", false, false},
+		{"{enum: [B], writeOnly: true}", false, false},
+		{"{minimum: 3}", true, true},
+		{"{maxLength: bad}", true, false},
+		{"{$ref: 'unavailable'}", false, false},
+	} {
+		v, k := check.accepts(contractNode(t, tc.schema))
+		require.Equal(t, tc.known, k, tc.schema)
+		if k {
+			require.Equal(t, tc.accepts, v, tc.schema)
+		}
+	}
+	ref := contractNode(t, "{$ref: '#/components/schemas/Loop'}")
+	g.targets[ref.Content[1]] = ref
+	_, known := check.accepts(ref)
+	require.False(t, known)
+	loop := contractNode(t, "{anyOf: [true]}")
+	loop.Content[1].Content[0] = &yaml.Node{Kind: yaml.AliasNode, Alias: loop}
+	_, known = check.accepts(loop)
+	require.False(t, known)
+	g.nullable = true
+	for _, schema := range []string{"{const: B}", "{$ref: 'a', type: string}"} {
+		_, known = check.accepts(contractNode(t, schema))
+		require.False(t, known)
+	}
+	a := useSite{useOrigin: &useOrigin{graph: g}, union: contractNode(t, "true")}
+	other := a
+	other.union = ref
+	_, known = check.enumMember.effect(a, other)
+	require.False(t, known)
+	require.Nil(t, changedMember(&Change{}, nil, nil, nil, nil).value)
+}
+
+func TestEnumMemberLocalConjunctionAndOuterGuard(t *testing.T) {
+	before := usageSpec(usageRequestOnly, "    Widget: {maxLength: 1, allOf: [{oneOf: [{enum: [A]}, {enum: [BB, C]}]}]}")
+	c := compareUsageDocuments(t, before, strings.Replace(before, "[A]", "[A, BB]", 1))
+	require.NotNil(t, c)
+	require.Zero(t, c.TotalBreakingChanges())
+	require.Equal(t, equivalent, c.GetAllChanges()[0].GetUses()[0].Effect)
+}

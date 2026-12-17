@@ -676,7 +676,16 @@ func (w *usageWalker) instanceTypes(node *yaml.Node) (typeSet, bool) {
 			return bound, bounded && bound != 0
 		}
 		if node = w.localTarget(ref); node == nil {
-			return 0, false
+			// A loaded external declaration can prove two branch types
+			// disjoint. Never resolve a further pointer in the wrong file.
+			if w.index == nil || !utils.IsExternalRef(ref) {
+				return 0, false
+			}
+			target := w.mapped.lookup(w.index)[ref]
+			if target == nil || target.Node == nil || usageField(target.Node, v3.RefLabel) != nil {
+				return 0, false
+			}
+			node = target.Node
 		}
 	}
 }

@@ -261,7 +261,7 @@ func TestClassificationRetainsDefaultForUnmatchedUses(t *testing.T) {
 	d := documentComparison{}
 	ch := &Change{Breaking: true}
 	for _, sites := range [][]useSite{nil, {output}} {
-		d.classify(ch, CompSchema, []useSite{input}, sites, nil)
+		d.classify(ch, CompSchema, []useSite{input}, sites, nil, nil)
 		require.Nil(t, ch.GetUses())
 		require.True(t, ch.Breaking)
 	}
@@ -289,5 +289,14 @@ func TestNestedRoutesRetainUncertaintyInEitherOrder(t *testing.T) {
 		sites := new(contractIndex).trace(leaf, true, nil)
 		require.Len(t, sites, 1)
 		require.True(t, sites[0].uncertain)
+	}
+}
+
+func TestPathParameterWithoutResolvedIdentity(t *testing.T) {
+	item := contractNode(t, "{post: {parameters: [{in: query, name: account}]}}")
+	cycle := contractNode(t, "{$ref: '#/components/parameters/Loop'}")
+	g := contractIndex{targets: map[*yaml.Node]*yaml.Node{cycle.Content[1]: cycle}}
+	for _, p := range []*yaml.Node{cycle, contractNode(t, "{$ref: '#/components/parameters/Missing'}"), contractNode(t, "{name: account}")} {
+		require.False(t, g.fullyOverridden(item, p))
 	}
 }
