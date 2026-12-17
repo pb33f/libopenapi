@@ -8047,3 +8047,59 @@ func TestSchemaChangesCompositionIndex(t *testing.T) {
 	_, ok := empty.CompositionIndex()
 	require.False(t, ok)
 }
+
+func TestKubernetesListTopologyRemoval(t *testing.T) {
+	const extension = "x-kubernetes-list-type"
+	for _, tc := range []struct {
+		name, shape, extension string
+		breaking               bool
+	}{
+		{"status details", "allOf: [{$ref: '#/components/schemas/StatusDetails'}]", extension, false},
+		{"object", "type: object", extension, false},
+		{"nested", "allOf: [{description: detail}, {allOf: [{type: object}]}]", extension, false},
+		{"nullable", "type: [object, 'null']", extension, false},
+		{"list", "type: array, items: {type: string}", extension, true},
+		{"list reference", "allOf: [{$ref: '#/components/schemas/Causes'}]", extension, true},
+		{"mixed types", "type: [object, array]", extension, true},
+		{"alternative", "anyOf: [{type: object}, {type: array}]", extension, true},
+		{"missing type", "description: untyped", extension, true},
+		{"other annotation", "type: object", "x-kubernetes-map-type", true},
+		{"other spelling", "type: object", "x-Kubernetes-list-type", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := func(extra string) string {
+				return usageSpec(usageResponseOnly, `    Widget:
+      type: object
+      properties:
+        details: {`+tc.shape+extra+`}
+    StatusDetails:
+      type: object
+      properties:
+        causes: {$ref: '#/components/schemas/Causes'}
+    Causes:
+      type: array
+      items: {type: string}`)
+			}
+			left, right := build(", "+tc.extension+": atomic"), build("")
+			diff := compareUsageDocuments(t, left, right)
+			require.NotNil(t, diff)
+			edits := diff.GetAllChanges()
+			require.Len(t, edits, 1)
+			change := edits[0]
+			require.Equal(t, ObjectRemoved, change.ChangeType)
+			require.Equal(t, strings.ToLower(tc.extension), change.Property)
+			require.Equal(t, "atomic", change.Original)
+			require.NotNil(t, change.Context.OriginalColumn)
+			require.Equal(t, tc.breaking, change.Breaking)
+			reverse := compareUsageDocuments(t, right, left)
+			require.False(t, reverse.GetAllChanges()[0].Breaking)
+			require.Nil(t, compareUsageDocuments(t, left, left))
+		})
+	}
+}
+
+func TestArrayExclusionNeedsProof(t *testing.T) {
+	require.False(t, excludesArrays(nil, nil))
+	schema := &base.Schema{RootNode: &yaml.Node{}}
+	require.False(t, excludesArrays(schema, map[*yaml.Node]bool{schema.RootNode: true}))
+}
