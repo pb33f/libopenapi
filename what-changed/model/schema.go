@@ -2434,6 +2434,12 @@ func selectBestSchemaCompositionPairCandidates(
 		return nil
 	}
 
+	// Single rows are linear. Up to three columns have at most six
+	// assignments, so no assignment solver or cost vectors are needed.
+	if len(matrix) > 1 && len(matrix[0]) > 3 {
+		return minimumCompositionAssignment(matrix)
+	}
+
 	used := make([]bool, len(matrix[0]))
 	current := make([]schemaCompositionPairCandidate, 0, len(matrix))
 	var best []schemaCompositionPairCandidate
@@ -2468,6 +2474,14 @@ func (c *schemaComparison) pairUnmatchedSchemaCompositionEntries(
 ) []schemaCompositionPair {
 	if len(leftEntries) == 0 || len(rightEntries) == 0 {
 		return nil
+	}
+
+	// A shared reference can change every quick hash even though no
+	// branch changed locally. Prove the optimum before building n*m scores.
+	if len(leftEntries) > 3 && len(leftEntries) == len(rightEntries) {
+		if pairs := c.unchangedCompositionPairs(leftEntries, rightEntries); pairs != nil {
+			return pairs
+		}
 	}
 
 	var matrix [][]schemaCompositionPairCandidate
