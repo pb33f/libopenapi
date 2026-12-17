@@ -138,3 +138,28 @@ func TestSmallComparisonReleasesSourcesOnly(t *testing.T) {
 	require.True(t, previous[0].Breaking)
 	require.False(t, previous[1].Breaking)
 }
+
+func TestContractIndexForNextComparison(t *testing.T) {
+	g := indexContract(nil)
+	field, sibling := &yaml.Node{}, &yaml.Node{}
+	g.nullable, g.unsupported, g.aliases, g.original = true, true, true, true
+	g.schemaUsage = g.visited[schemaObject]
+	g.schemaUsage[field] = requestSchema
+	g.propertySites.Store(field, func() []useSite { return []useSite{{scope: field}} })
+	g.overlaps = append(g.overlaps, objectOverlap{field, sibling})
+	previous := g.overlaps
+	require.True(t, g.reset())
+	require.Empty(t, g.overlaps)
+	require.Zero(t, previous[0])
+	require.Nil(t, g.schemaUsage)
+	require.Empty(t, g.visited[schemaObject])
+	_, cached := g.propertySites.Load(field)
+	require.False(t, cached)
+	require.False(t, g.nullable || g.unsupported || g.aliases || g.original)
+
+	g.overlaps = make([]objectOverlap, vertexBlock+1)
+	require.False(t, g.reset())
+	g.overlaps = nil
+	g.scratch = append(g.scratch, &traceScratch{sites: make([]useSite, 129)})
+	require.False(t, g.reset())
+}
