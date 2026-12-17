@@ -218,23 +218,28 @@ func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
 // appears in that operation's change tree. Keep the external result as a
 // fallback when the entry document's hashes skip the operation entirely.
 func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, changes map[string]*SchemaChanges) {
-	unique := make(map[string]*index.Reference)
+	unique := make(map[*yaml.Node]*index.Reference)
 	for _, ref := range idx.GetAllReferenceSchemas() {
 		if ref.Node == nil || len(ref.Node.Content) != 2 {
 			continue
 		}
-		name := ref.Node.Content[1].Value
-		if changes[name] == nil || !strings.Contains(name, "#/components/schemas/") {
+		// Different relative spellings of one target still make it shared.
+		target := e.after[ref.Node]
+		if target == nil {
 			continue
 		}
-		if _, seen := unique[name]; seen {
-			unique[name] = nil
+		if _, seen := unique[target]; seen {
+			unique[target] = nil
 		} else {
-			unique[name] = ref
+			unique[target] = ref
 		}
 	}
-	for name, ref := range unique {
+	for _, ref := range unique {
 		if ref != nil && strings.HasPrefix(ref.Definition, "#/paths/") {
+			name := ref.Node.Content[1].Value
+			if changes[name] == nil || !strings.Contains(name, "#/components/schemas/") {
+				continue
+			}
 			if e.direct == nil {
 				e.direct = make(map[*yaml.Node]string)
 				e.remaining = changes
