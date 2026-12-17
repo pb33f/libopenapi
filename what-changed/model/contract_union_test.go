@@ -571,33 +571,40 @@ func TestCompositionMembersRetainAuthoredIdentity(t *testing.T) {
 }
 
 func TestWideAnyOfSharedEdit(t *testing.T) {
-	var branches []string
-	for i := 0; i < 64; i++ {
-		branches = append(branches, fmt.Sprintf("{type: object, properties: {key%d: {type: string}, code: {$ref: '#/components/schemas/Code'}}}", i))
-	}
-	spec := usageSpec(usageRequestOnly, "    Widget: {anyOf: ["+strings.Join(branches, ",")+"]}\n    Code: {type: integer, maximum: 10}")
-	doc := namedContractDocument(t, spec, nil)
-	g := indexContract(doc.Index)
-	defer g.release()
-	require.Len(t, g.wide, 1)
-	u := g.wide[0]
-	e := useEdge{key: "anyOf", name: "0"}
-	u.resolve(g, &e)
-	for _, guard := range u.guards {
-		require.Equal(t, unmasked, guard)
-	}
-	changes := compareUsageDocuments(t, spec, strings.Replace(spec, "maximum: 10", "maximum: 9", 1))
-	require.Equal(t, 1, changes.TotalBreakingChanges())
-	require.Equal(t, narrower, changes.GetAllChanges()[0].GetUses()[0].Effect)
+	for _, required := range []bool{false, true} {
+		var branches []string
+		for i := 0; i < 64; i++ {
+			extra := ""
+			if required {
+				extra = fmt.Sprintf("required: [key%d], ", i)
+			}
+			branches = append(branches, fmt.Sprintf("{type: object, %sproperties: {key%d: {type: string}, code: {$ref: '#/components/schemas/Code'}}}", extra, i))
+		}
+		spec := usageSpec(usageRequestOnly, "    Widget: {anyOf: ["+strings.Join(branches, ",")+"]}\n    Code: {type: integer, maximum: 10}")
+		doc := namedContractDocument(t, spec, nil)
+		g := indexContract(doc.Index)
+		defer g.release()
+		require.Len(t, g.wide, 1)
+		u := g.wide[0]
+		e := useEdge{key: "anyOf", name: "0"}
+		u.resolve(g, &e)
+		for _, guard := range u.guards {
+			require.Equal(t, unmasked, guard)
+		}
+		changes := compareUsageDocuments(t, spec, strings.Replace(spec, "maximum: 10", "maximum: 9", 1))
+		require.Equal(t, 1, changes.TotalBreakingChanges())
+		require.Equal(t, narrower, changes.GetAllChanges()[0].GetUses()[0].Effect)
 
-	// A new unknown branch could accept the chosen value. A required
-	// field on another branch also prevents the common null witness.
-	w := usageWalker{}
-	mixed := append(u.branches, unionBranch{})
-	require.False(t, w.independentObjects(mixed, indexUnionFields(mixed)))
-	mixed[len(u.branches)] = unionBranch{object: contractNode(t, "{type: object, required: [key0]}")}
-	fields := indexUnionFields(mixed)
-	require.True(t, fields.fields["key0"].required)
-	require.False(t, w.independentObjects(mixed, fields))
-	require.False(t, w.rejectsExtraNull(u.branches[1].object, u.branches[0].object, mixed, fields))
+		// An unknown branch could accept the chosen value. Individual
+		// pair checks cannot use null if they rely on an omitted key.
+		w := usageWalker{}
+		require.Equal(t, !required, w.rejectsExtraNull(u.branches[1].object, u.branches[0].object, u.branches, u.fields))
+		mixed := append(u.branches, unionBranch{})
+		require.False(t, w.independentObjects(mixed, indexUnionFields(mixed)))
+		mixed[len(u.branches)] = unionBranch{object: contractNode(t, "{type: object, required: [key0]}")}
+		fields := indexUnionFields(mixed)
+		require.True(t, fields.fields["key0"].required)
+		require.False(t, w.independentObjects(mixed, fields))
+		require.False(t, w.rejectsExtraNull(u.branches[1].object, u.branches[0].object, mixed, fields))
+	}
 }
