@@ -1069,6 +1069,12 @@ func TestSchemaProxy_CachedQuickHash_Declines(t *testing.T) {
 
 func TestComparisonHashMatchesResolvedSchema(t *testing.T) {
 	for _, input := range []string{
+		`{type: string}`,
+		`{type: 'null'}`,
+		`{type: [string]}`,
+		`{type: integer}`,
+		`{type: ''}`,
+		`{type: boolean, x-flag: true}`,
 		`{type: [string, 'null'], title: T, description: test, format: uri, pattern: "^a", minLength: 1, maxLength: 4, nullable: true, default: abc, const: abc, enum: [true, "true"]}`,
 		`{type: number, minimum: 1.0000000000000001, maximum: 9007199254740993, multipleOf: 1, readOnly: true, writeOnly: false, deprecated: true}`,
 		`{type: object, required: [id], minProperties: 1, maxProperties: 2}`,
