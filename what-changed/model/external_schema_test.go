@@ -403,3 +403,62 @@ func TestExternalSchemaAndSiblingBothChange(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalSchemaAndLocalLimit(t *testing.T) {
+	for _, place := range []string{"inline", "component", "union"} {
+		for _, quick := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/quick=%t", place, quick), func(t *testing.T) {
+				load := func(max, local string) *v3.Document {
+					ref := "{$ref: stock.yaml, maximum: " + local + "}"
+					op, widget := usageRequestOnly, "{type: string}"
+					if place == "component" {
+						widget = ref
+					} else {
+						if place == "union" {
+							ref = "{oneOf: [" + ref + ", {type: string}]}"
+						}
+						op = strings.Replace(op, "{$ref: '#/components/schemas/Widget'}", ref, 1)
+					}
+					cfg := datamodel.NewDocumentConfiguration()
+					cfg.UseSchemaQuickHash = quick
+					return namedContractDocumentWithConfig(t, usageSpec(op, "    Widget: "+widget), map[string]string{"stock.yaml": "type: integer\nmaximum: " + max + "\n"}, cfg)
+				}
+				for _, tc := range []struct{ old, next, local string }{
+					{"8", "8", ""}, {"8", "9", wider}, {"9", "8", narrower},
+				} {
+					c := CompareDocuments(load("10", tc.old), load("9", tc.next))
+					require.NotNil(t, c)
+					expected := 1
+					if tc.local != "" {
+						expected++
+					}
+					require.Equal(t, expected, c.TotalChanges())
+					for _, ch := range c.GetAllChanges() {
+						want := tc.local
+						if ch.SchemaResource != "" {
+							want = equivalent
+						}
+						require.Len(t, ch.GetUses(), 1, ch.Property)
+						u := ch.GetUses()[0]
+						require.Equal(t, want, u.Effect, ch.SchemaResource)
+						require.Equal(t, want == narrower, ch.Breaking)
+						require.Equal(t, ch.Breaking, u.Breaking)
+						require.NotContains(t, u.At, "allOf")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestExternalTypeProofRequiresALoadedTarget(t *testing.T) {
+	doc := namedContractDocument(t, usageSpec(usageRequestOnly, "    Widget: {type: integer}"), nil)
+	w := usageWalker{index: doc.Index}
+	_, ok := w.instanceTypes(contractNode(t, "{$ref: missing.yaml}"))
+	require.False(t, ok)
+	// A pointer inside the other file must not bind to this document's
+	// integer declaration merely because its name is the same.
+	w.mapped.lookup(doc.Index)["alias.yaml"] = &index.Reference{Node: contractNode(t, "{$ref: '#/components/schemas/Widget'}")}
+	_, ok = w.instanceTypes(contractNode(t, "{$ref: alias.yaml}"))
+	require.False(t, ok)
+}

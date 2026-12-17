@@ -172,11 +172,10 @@ type useOrigin struct {
 type useSite struct {
 	*useOrigin
 	refs                         []string
-	scope                        *yaml.Node
+	scope, union                 *yaml.Node
 	negated, uncertain, exactOne bool
 	mask                         unionGuard
 	overlap                      uint32
-	masks                        enumMasks
 }
 
 // contractRoute tracks constraints that can affect the same value. A property
@@ -546,6 +545,9 @@ func (g *contractIndex) fullyOverridden(item, parameter *yaml.Node) bool {
 
 func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, referenced bool, r contractRoute, qualify bool) useSite {
 	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain, exactOne: r.exactOne, mask: r.mask, overlap: r.overlap}
+	if !r.negated && (r.uncertain || r.mask == possibleMask) && r.mask != fullyMasked {
+		site.union = memberUnion(path)
+	}
 	var outer *useVertex
 	if referenced && !qualify && !g.aliases && r.scope == node {
 		for i := len(path) - 1; i >= 0; i-- {

@@ -663,7 +663,19 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 			}, &changes)
 		}
 
-		c.classifySchema(lSchema, rSchema, changes, l.IsReference() && r.IsReference() && l.GetReference() != r.GetReference())
+		c.classifySchema(lSchema, rSchema, changes, l.IsReference() && r.IsReference() && l.GetReference() != r.GetReference(), nil)
+		// Normalization copies the sibling keywords into the first allOf
+		// member. The usage graph follows the original mapping instead.
+		if len(sc.AllOfChanges) > 0 && len(lallOf) == 2 && len(rallOf) == 2 &&
+			l.IsTransformedRefWithSiblings() && r.IsTransformedRefWithSiblings() &&
+			l.GetTransformedRefReference() == r.GetTransformedRefReference() {
+			for _, branch := range sc.AllOfChanges {
+				if i, ok := branch.CompositionIndex(); ok && i == 0 {
+					c.classifySchema(lallOf[0].Value.Schema(), rallOf[0].Value.Schema(), branch.Changes, false,
+						&schemaComparisonPair{l.TransformedRef, r.TransformedRef})
+				}
+			}
+		}
 		// Enum members and required names do not store their owner in
 		// NewObject. Capture the source path while the schema is in scope.
 		if len(changes) > 0 && c.indexes != nil && c.indexes.external != nil && rSchema != nil {

@@ -38,7 +38,7 @@ func TestNewResponseFieldAgainstDictionary(t *testing.T) {
 		object := "type: object, additionalProperties: " + tc.extra
 		old := constraintSchema(t, object)
 		next := constraintSchema(t, object+", properties: {sku: {type: string}}")
-		fields := &propertyIndex{old: exactFields(old), next: exactFields(next)}
+		fields := &schemaChecks{old: exactFields(old), next: exactFields(next)}
 		ch := &Change{Property: v3.PropertiesLabel, ChangeType: ObjectAdded, New: "sku", NewObject: fields.next["sku"]}
 		require.Equal(t, tc.want, schemaEffect(ch, old, next, fields, site, site), tc.extra)
 		if tc.want == equivalent {
@@ -50,7 +50,7 @@ func TestNewResponseFieldAgainstDictionary(t *testing.T) {
 	old := constraintSchema(t, "type: object, unevaluatedProperties: false")
 	next := constraintSchema(t, "type: object, additionalProperties: true, unevaluatedProperties: false")
 	ch := &Change{Property: v3.AdditionalPropertiesLabel, ChangeType: PropertyAdded}
-	require.Equal(t, unknownEffect, schemaEffect(ch, old, next, nil, site, site))
+	require.Equal(t, unknownEffect, schemaEffect(ch, old, next, &schemaChecks{}, site, site))
 }
 
 func TestDialectMigrationAndNullMembership(t *testing.T) {
@@ -59,13 +59,13 @@ func TestDialectMigrationAndNullMembership(t *testing.T) {
 	a := useSite{useOrigin: &useOrigin{graph: &contractIndex{nullable: true}}, scope: legacy.RootNode}
 	b := useSite{useOrigin: &useOrigin{graph: &contractIndex{}}, scope: union.RootNode}
 	ch := &Change{Property: v3.NullableLabel, ChangeType: PropertyRemoved}
-	require.Equal(t, equivalent, schemaEffect(ch, legacy, union, nil, a, b))
-	require.Equal(t, equivalent, schemaEffect(ch, legacy, union, nil, b, b))
+	require.Equal(t, equivalent, schemaEffect(ch, legacy, union, &schemaChecks{}, a, b))
+	require.Equal(t, equivalent, schemaEffect(ch, legacy, union, &schemaChecks{}, b, b))
 	// A boolean exclusive flag and a numeric exclusive limit use different units.
 	left := constraintSchema(t, "minimum: 1, exclusiveMinimum: true")
 	right := constraintSchema(t, "exclusiveMinimum: 1")
 	ch = &Change{Property: v3.ExclusiveMinimumLabel, ChangeType: Modified, Original: "true", New: "1"}
-	require.Equal(t, unknownEffect, boundEffect(ch, left, right, a, b, false))
+	require.Equal(t, unknownEffect, (&schemaChecks{}).boundEffect(ch, left, right, a, b, false))
 
 	enum := contractNode(t, "{type: [string, 'null'], enum: [one, two]}")
 	b.scope = enum
@@ -92,7 +92,7 @@ func TestValueExcludedBySiblingConstraints(t *testing.T) {
 		{"{type: object}", "{a: 1}", false},
 	} {
 		s := useSite{useOrigin: &useOrigin{graph: &contractIndex{}}, scope: contractNode(t, tc.schema)}
-		require.Equal(t, tc.excluded, s.excludes(nil, contractNode(t, tc.value)), "%s with %s", tc.schema, tc.value)
+		require.Equal(t, tc.excluded, s.excludes(enumMember{value: contractNode(t, tc.value)}), "%s with %s", tc.schema, tc.value)
 	}
 }
 
@@ -102,9 +102,9 @@ func TestEquivalentBoundSpellingsAndMissingTypes(t *testing.T) {
 	a := useSite{useOrigin: &useOrigin{graph: &contractIndex{nullable: true}}}
 	old := constraintSchema(t, "minimum: 1")
 	next := constraintSchema(t, "minimum: 1, exclusiveMinimum: false")
-	require.Equal(t, equivalent, boundEffect(&Change{Property: v3.ExclusiveMinimumLabel, ChangeType: PropertyAdded, New: "false"}, old, next, a, a, true))
-	require.Equal(t, equivalent, boundEffect(&Change{Property: v3.MinimumLabel, ChangeType: Modified, Original: "1", New: "1.00"}, old, next, a, a, false))
-	types, ok := a.types(old.RootNode)
+	require.Equal(t, equivalent, (&schemaChecks{}).boundEffect(&Change{Property: v3.ExclusiveMinimumLabel, ChangeType: PropertyAdded, New: "false"}, old, next, a, a, true))
+	require.Equal(t, equivalent, (&schemaChecks{}).boundEffect(&Change{Property: v3.MinimumLabel, ChangeType: Modified, Original: "1", New: "1.00"}, old, next, a, a, false))
+	types, ok := a.graph.types(old.RootNode)
 	require.True(t, ok)
 	require.Equal(t, numberType|objectType|stringType|arrayType|nullType|booleanType, types)
 	// An out-of-range sibling cannot prove that an authored edit is redundant.
