@@ -539,3 +539,32 @@ func TestWideUnionTracesOnlyEditedRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestCompositionMembersRetainAuthoredIdentity(t *testing.T) {
+	for _, keyword := range []string{"oneOf", "anyOf", "allOf"} {
+		spec := func(branches string) string {
+			return usageSpec(usageRequestOnly, "    Widget: {"+keyword+": [{type: string}"+branches+"]}\n    Receipt: {type: object}")
+		}
+		before := spec("")
+		for _, fields := range []string{"type: integer, minimum: 4", "minimum: 4, type: integer"} {
+			after := spec(", {" + fields + "}, {$ref: '#/components/schemas/Receipt'}")
+			for _, removed := range []bool{false, true} {
+				l, r := before, after
+				if removed {
+					l, r = r, l
+				}
+				var members []string
+				for _, ch := range compareUsageDocuments(t, l, r).GetAllChanges() {
+					if ch.Property == keyword {
+						if removed {
+							members = append(members, ch.OriginalEncoded)
+						} else {
+							members = append(members, ch.NewEncoded)
+						}
+					}
+				}
+				require.ElementsMatch(t, []string{`{"minimum":4,"type":"integer"}`, `{"$ref":"#/components/schemas/Receipt"}`}, members, keyword)
+			}
+		}
+	}
+}
