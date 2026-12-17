@@ -771,3 +771,31 @@ components:
 		})
 	}
 }
+
+func BenchmarkSingleEnumEditInWideUnion(b *testing.B) {
+	for _, count := range []int{128, 256, 512} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			var values, others strings.Builder
+			for i := 0; i < count; i++ {
+				fmt.Fprintf(&values, "%d,", i)
+				fmt.Fprintf(&others, ", {const: %d}", count+i)
+			}
+			parse := func(extra string) *v3.Document {
+				src := usageSpec(usageRequestOnly, "    Widget: {oneOf: [{enum: ["+values.String()+extra+"]}"+others.String()+"]}")
+				info, err := datamodel.ExtractSpecInfo([]byte(src))
+				require.NoError(b, err)
+				doc, err := v3.CreateDocumentFromConfig(info, datamodel.NewDocumentConfiguration())
+				require.NoError(b, err)
+				return doc
+			}
+			left, right := parse(""), parse(fmt.Sprint(count))
+			b.ReportAllocs()
+			for b.Loop() {
+				changes := CompareDocuments(left, right)
+				if changes == nil || changes.TotalChanges() != 1 || changes.TotalBreakingChanges() != 1 {
+					b.Fatal("adding a second match must reject one request value")
+				}
+			}
+		})
+	}
+}

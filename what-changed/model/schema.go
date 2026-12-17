@@ -643,6 +643,15 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 		patterns := c.checkMappedSchemaOfASchema(lPattProp, rPattProp, &changes)
 		sc.PatternPropertiesChanges = patterns
 
+		prior := c.authored
+		if c.indexes != nil && len(lallOf) == 2 && len(rallOf) == 2 &&
+			l.IsTransformedRefWithSiblings() && r.IsTransformedRefWithSiblings() &&
+			l.GetTransformedRefReference() == r.GetTransformedRefReference() {
+			sources := make(map[*yaml.Node]*yaml.Node)
+			c.bindSiblings(sources, l, lallOf[0].Value.GetValueNode())
+			c.bindSiblings(sources, r, rallOf[0].Value.GetValueNode())
+			c.authored = sources
+		}
 		compositionCount := 0
 		for _, size := range [4]int{len(loneOf) + len(roneOf), len(lallOf) + len(rallOf), len(lanyOf) + len(ranyOf), len(lprefix) + len(rprefix)} {
 			if size > 0 {
@@ -663,19 +672,8 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 			}, &changes)
 		}
 
-		c.classifySchema(lSchema, rSchema, changes, l.IsReference() && r.IsReference() && l.GetReference() != r.GetReference(), nil)
-		// Normalization copies the sibling keywords into the first allOf
-		// member. The usage graph follows the original mapping instead.
-		if len(sc.AllOfChanges) > 0 && len(lallOf) == 2 && len(rallOf) == 2 &&
-			l.IsTransformedRefWithSiblings() && r.IsTransformedRefWithSiblings() &&
-			l.GetTransformedRefReference() == r.GetTransformedRefReference() {
-			for _, branch := range sc.AllOfChanges {
-				if i, ok := branch.CompositionIndex(); ok && i == 0 {
-					c.classifySchema(lallOf[0].Value.Schema(), rallOf[0].Value.Schema(), branch.Changes, false,
-						&schemaComparisonPair{l.TransformedRef, r.TransformedRef})
-				}
-			}
-		}
+		c.authored = prior
+		c.classifySchema(lSchema, rSchema, changes, l.IsReference() && r.IsReference() && l.GetReference() != r.GetReference())
 		// Enum members and required names do not store their owner in
 		// NewObject. Capture the source path while the schema is in scope.
 		if len(changes) > 0 && c.indexes != nil && c.indexes.external != nil && rSchema != nil {

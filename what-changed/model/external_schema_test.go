@@ -462,3 +462,39 @@ func TestExternalTypeProofRequiresALoadedTarget(t *testing.T) {
 	_, ok = w.instanceTypes(contractNode(t, "{$ref: alias.yaml}"))
 	require.False(t, ok)
 }
+
+func TestNestedSiblingConstraintKeepsAuthoredUse(t *testing.T) {
+	for _, tc := range []struct{ body, suffix string }{
+		{"properties: {balance: {maximum: 8}}", "/properties/balance"},
+		{"properties: {balance: {$ref: '#/components/schemas/Widget', maximum: 8}}", "/properties/balance"},
+		// allOf constrains the same input value at the parent use.
+		{"allOf: [{maximum: 8}]", ""},
+		{"items: {maximum: 8}", "/items"},
+	} {
+		for _, external := range []bool{false, true} {
+			ref := "'#/components/schemas/Widget'"
+			if external {
+				ref = "stock.yaml"
+			}
+			op := strings.Replace(usageRequestOnly, "{$ref: '#/components/schemas/Widget'}", "{$ref: "+ref+", "+tc.body+"}", 1)
+			load := func(op string) *v3.Document {
+				return namedContractDocument(t, usageSpec(op, "    Widget: {}"), map[string]string{"stock.yaml": "{}\n"})
+			}
+			c := CompareDocuments(load(op), load(strings.Replace(op, "maximum: 8", "maximum: 9", 1)))
+			require.NotNil(t, c, tc.body)
+			require.Equal(t, 1, c.TotalChanges(), tc.body)
+			uses := c.GetAllChanges()[0].GetUses()
+			require.Len(t, uses, 1, tc.body)
+			require.True(t, strings.HasSuffix(uses[0].At, "/schema"+tc.suffix), uses[0].At)
+			require.Equal(t, wider, uses[0].Effect)
+			require.False(t, uses[0].Breaking)
+		}
+	}
+}
+
+func TestSiblingBindingRejectsIncompatibleTrees(t *testing.T) {
+	sources := make(map[*yaml.Node]*yaml.Node)
+	copied := contractNode(t, "{price: {maximum: 9}}")
+	bindSiblingTree(sources, copied, contractNode(t, "{price: {maximum: 8}, stock: {type: integer}}"))
+	require.Empty(t, sources)
+}

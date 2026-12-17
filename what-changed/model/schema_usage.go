@@ -471,6 +471,9 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 			w.unknown = true
 			if w.graph != nil && utils.IsExternalRef(ref) {
 				w.walkMapped(value, ref, object, sameInstance)
+				if object == schemaObject && w.siblings {
+					continue
+				}
 			}
 			return
 		}
