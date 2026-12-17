@@ -219,37 +219,36 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	ch.Breaking = breaking
 }
 
-// Merge retains the original action pointers for inherited defaults. Compare
-// their identity so an explicit override equal to the default still wins.
+type defaultActions struct {
+	rule                     BreakingChangeRule
+	added, modified, removed bool
+}
+
+// An explicit action equal to the default must also override the per-use
+// verdict. Merge keeps the action pointer for each inherited field.
 func (rules *BreakingRulesConfig) explicitAction(component, property string, kind int) *bool {
-	defaults := GenerateDefaultBreakingRules()
-	if rules == nil || rules == defaults && defaults.inherited == nil {
+	if rules == nil {
 		return nil
 	}
-	action := func(r *BreakingChangeRule) *bool {
-		if r == nil {
-			return nil
-		}
-		switch kind {
-		case PropertyAdded, ObjectAdded:
-			return r.Added
-		case PropertyRemoved, ObjectRemoved:
-			return r.Removed
-		default:
-			return r.Modified
-		}
-	}
-	v := action(rules.GetRule(component, property))
-	var original *BreakingChangeRule
-	if defaults.inherited != nil {
-		original = lookupRule(defaults.inherited, component, property)
-	} else {
-		original = defaults.GetRule(component, property)
-	}
-	if v == action(original) {
+	rule := rules.GetRule(component, property)
+	if rule == nil {
 		return nil
 	}
-	return v
+	base := GenerateDefaultBreakingRules().inherited[component+"."+property]
+	var action, original *bool
+	var initial bool
+	switch kind {
+	case PropertyAdded, ObjectAdded:
+		action, original, initial = rule.Added, base.rule.Added, base.added
+	case PropertyRemoved, ObjectRemoved:
+		action, original, initial = rule.Removed, base.rule.Removed, base.removed
+	default:
+		action, original, initial = rule.Modified, base.rule.Modified, base.modified
+	}
+	if action == nil || action == original && *action == initial {
+		return nil
+	}
+	return action
 }
 
 func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, b useSite) string {

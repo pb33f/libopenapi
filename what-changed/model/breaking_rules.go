@@ -47,7 +47,18 @@ func ResetActiveBreakingRulesConfig() {
 // The returned config is cached and reused for performance.
 func GenerateDefaultBreakingRules() *BreakingRulesConfig {
 	defaultRulesOnce.Do(func() {
-		defaultRulesCache = buildDefaultRules()
+		defaults := buildDefaultRules()
+		// Snapshot before any caller can merge, replace, or dereference a flag.
+		rules := make(map[string]*BreakingChangeRule)
+		addRulesToCache(rules, CompSchema, reflect.ValueOf(defaults.Schema).Elem())
+		addRulesToCache(rules, CompEncoding, reflect.ValueOf(defaults.Encoding).Elem())
+		defaults.inherited = make(map[string]defaultActions, len(rules))
+		for name, r := range rules {
+			if r != nil {
+				defaults.inherited[name] = defaultActions{*r, *r.Added, *r.Modified, *r.Removed}
+			}
+		}
+		defaultRulesCache = defaults
 	})
 	return defaultRulesCache
 }
