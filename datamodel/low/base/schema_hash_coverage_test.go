@@ -133,3 +133,18 @@ func TestHashSchemaNumberAgreesWithoutSourceToken(t *testing.T) {
 		require.True(t, low.AreEqual(left, right), tc.literal)
 	}
 }
+
+func TestSchemaHashRetainsOutOfRangeLiterals(t *testing.T) {
+	// Both literals underflow float64 and exceed the exact parser's budget.
+	hash := func(raw string) uint64 {
+		return hashOf(func(h *maphash.Hash) {
+			hashSchemaNumber(h, "minimum", 0, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: raw})
+		})
+	}
+	require.NotEqual(t, hash("1e-999"), hash("2e-999"))
+
+	// Programmatic models can contain an empty member before it is built.
+	incomplete := new(Schema)
+	incomplete.OneOf.Value = []low.ValueReference[*SchemaProxy]{{}}
+	require.NotEqual(t, new(Schema).Hash(), incomplete.Hash())
+}

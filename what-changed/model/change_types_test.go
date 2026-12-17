@@ -28,6 +28,11 @@ func TestChange_MarshalJSON(t *testing.T) {
 	assert.Equal(t, "modified", rebuilt["changeText"])
 	assert.Equal(t, float64(1), rebuilt["change"])
 	assert.NotContains(t, rebuilt, "schemaResource")
+	assert.NotContains(t, rebuilt, "occurrences")
+	change.Occurrences = 1
+	assert.NotContains(t, rinseAndRepeat(&change), "occurrences")
+	change.Occurrences = 3
+	assert.Equal(t, float64(3), rinseAndRepeat(&change)["occurrences"])
 
 	change = Change{
 		ChangeType: ObjectAdded,

@@ -599,6 +599,8 @@ func TestWideAnyOfSharedEdit(t *testing.T) {
 		// pair checks cannot use null if they rely on an omitted key.
 		w := usageWalker{}
 		require.Equal(t, !required, w.rejectsExtraNull(u.branches[1].object, u.branches[0].object, u.branches, u.fields))
+		duplicate := []unionBranch{u.branches[0], u.branches[0]}
+		require.False(t, w.independentObjects(duplicate, indexUnionFields(duplicate)))
 		mixed := append(u.branches, unionBranch{})
 		require.False(t, w.independentObjects(mixed, indexUnionFields(mixed)))
 		mixed[len(u.branches)] = unionBranch{object: contractNode(t, "{type: object, required: [key0]}")}

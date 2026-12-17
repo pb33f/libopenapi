@@ -95,3 +95,19 @@ func TestValueExcludedBySiblingConstraints(t *testing.T) {
 		require.Equal(t, tc.excluded, s.excludes(nil, contractNode(t, tc.value)), "%s with %s", tc.schema, tc.value)
 	}
 }
+
+func TestEquivalentBoundSpellingsAndMissingTypes(t *testing.T) {
+	var defaults *BreakingRulesConfig
+	require.Nil(t, defaults.explicitAction(CompSchema, PropMinimum, Modified))
+	a := useSite{useOrigin: &useOrigin{graph: &contractIndex{nullable: true}}}
+	old := constraintSchema(t, "minimum: 1")
+	next := constraintSchema(t, "minimum: 1, exclusiveMinimum: false")
+	require.Equal(t, equivalent, boundEffect(&Change{Property: v3.ExclusiveMinimumLabel, ChangeType: PropertyAdded, New: "false"}, old, next, a, a, true))
+	require.Equal(t, equivalent, boundEffect(&Change{Property: v3.MinimumLabel, ChangeType: Modified, Original: "1", New: "1.00"}, old, next, a, a, false))
+	types, ok := a.types(old.RootNode)
+	require.True(t, ok)
+	require.Equal(t, numberType|objectType|stringType|arrayType|nullType|booleanType, types)
+	// An out-of-range sibling cannot prove that an authored edit is redundant.
+	limit := useBound{keyword: v3.MinimumLabel, token: "2", domain: numberType}
+	require.False(t, limit.impliedBy(old.RootNode, v3.MinimumLabel, contractNode(t, "1e-999"), false))
+}

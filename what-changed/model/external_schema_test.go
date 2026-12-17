@@ -180,7 +180,7 @@ func TestExternalLookupScopesAndMissingOwners(t *testing.T) {
 	require.Same(t, expected, resolved.Index)
 	require.Nil(t, target.Index)
 	// Equal spellings with different target nodes cannot be resolved by text alone.
-	second.OriginalReference = &index.Reference{RawRef: key}
+	second.OriginalReference = &index.Reference{RawRef: key, FullDefinition: first.OriginalReference.FullDefinition, SchemaIdBase: first.OriginalReference.SchemaIdBase}
 	var ambiguous externalReferences
 	require.Nil(t, ambiguous.lookup(idx)[key])
 	second.Reference = nil
@@ -239,8 +239,9 @@ func TestExternalSchemaOwnershipCollisions(t *testing.T) {
 	require.Contains(t, schemas, "stock.yaml")
 	require.Nil(t, schemas["stock.yaml"].target)
 	refs[0].Node = nil
-	var result externalComparison
-	result.recordDirectComponents(idx, nil)
+	// A direct external file is not a component of the entry document.
+	result := externalComparison{after: map[*yaml.Node]*yaml.Node{refs[1].Node: second.Node}}
+	result.recordDirectComponents(idx, map[string]*SchemaChanges{"stock.yaml": {}})
 	require.Empty(t, result.direct)
 }
 
