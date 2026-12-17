@@ -67,7 +67,7 @@ func (w *usageWalker) walkUnion(value *yaml.Node, dir schemaDirection, exclusive
 	branches := w.describeBranches(seq, true)
 	for i, n := range seq.Content {
 		w.edge.name = strconv.Itoa(i)
-		guard, pair := w.branchGuard(branches, i, w.edge.key == v3.OneOfLabel)
+		guard, pair := w.branchGuard(branches, i, w.edge.key == v3.OneOfLabel, nil)
 		w.edge.guard, w.edge.overlap = guard, 0
 		if pair.selected != nil {
 			w.graph.overlaps = append(w.graph.overlaps, pair)
@@ -88,12 +88,14 @@ type wideUnion struct {
 	branches           []unionBranch
 	guards             []unionGuard
 	targets            map[string]*yaml.Node
+	fields             *unionFields
 }
 
 func (u *wideUnion) resolve(g *contractIndex, edge *useEdge) {
 	i, _ := strconv.Atoi(edge.name)
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	oneOf := edge.key == v3.OneOfLabel
 	if u.targets == nil {
 		u.targets = make(map[string]*yaml.Node)
 	}
@@ -101,13 +103,17 @@ func (u *wideUnion) resolve(g *contractIndex, edge *useEdge) {
 	if u.branches == nil {
 		u.branches = w.describeBranches(u.seq, true)
 		u.guards = make([]unionGuard, len(u.branches))
-		for j := range u.guards {
-			u.guards[j] = deferredGuard
+		if !oneOf {
+			u.fields = indexUnionFields(u.branches)
+		}
+		if oneOf || !w.independentObjects(u.branches, u.fields) {
+			for j := range u.guards {
+				u.guards[j] = deferredGuard
+			}
 		}
 	}
-	oneOf := edge.key == v3.OneOfLabel
 	if u.guards[i] == deferredGuard {
-		guard, pair := w.branchGuard(u.branches, i, oneOf)
+		guard, pair := w.branchGuard(u.branches, i, oneOf, u.fields)
 		u.guards[i] = guard
 		if !oneOf {
 			g.overlaps[u.start+i] = pair
@@ -253,7 +259,7 @@ func simpleShape(n *yaml.Node, keys ...string) bool {
 	return true
 }
 
-func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool) (unionGuard, unionOverlap) {
+func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool, fields *unionFields) (unionGuard, unionOverlap) {
 	branch := branches[i]
 	result := unmasked
 	var rival *yaml.Node
@@ -272,7 +278,7 @@ func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool) (un
 		}
 		if !oneOf && (exposedAlternative(branch, other) ||
 			w.separateItems(branch.item, other.item) ||
-			len(branches) > 2 && w.rejectsExtraNull(branch.object, other.object, branches)) {
+			len(branches) > 2 && w.rejectsExtraNull(branch.object, other.object, branches, fields)) {
 			continue
 		}
 		if branch.object != nil && other.object != nil {
@@ -628,10 +634,76 @@ func (w *usageWalker) separateItems(a, b *yaml.Node) bool {
 	return false
 }
 
+// Index the required names once. A shared edit may visit every alternative,
+// so scanning the entire union again for each pair would be cubic.
+type unionField struct {
+	count    int
+	required bool
+}
+type unionFields struct {
+	fields  map[string]unionField
+	unknown bool
+}
+
+func indexUnionFields(branches []unionBranch) *unionFields {
+	index := &unionFields{fields: make(map[string]unionField)}
+	for _, b := range branches {
+		if b.object == nil {
+			if b.types == 0 || b.types&objectType != 0 {
+				index.unknown = true
+				break
+			}
+			continue
+		}
+		if keys := usageField(b.object, v3.RequiredLabel); keys != nil {
+			for _, key := range keys.Content {
+				name := utils.NodeAlias(key).Value
+				f := index.fields[name]
+				f.required = true
+				index.fields[name] = f
+			}
+		}
+		for name := range keywordFields(usageField(b.object, v3.PropertiesLabel)) {
+			f := index.fields[name]
+			f.count++
+			index.fields[name] = f
+		}
+	}
+	return index
+}
+
+// If every open object has its own optional non-null field, setting all
+// rivals' private fields to null rejects them simultaneously.
+func (w *usageWalker) independentObjects(branches []unionBranch, index *unionFields) bool {
+	if index.unknown {
+		return false
+	}
+	for _, b := range branches {
+		if b.object == nil || !openObject(b.object) {
+			return false
+		}
+		unique := false
+		for name, field := range keywordFields(usageField(b.object, v3.PropertiesLabel)) {
+			f := index.fields[name]
+			if f.required || f.count != 1 || conditionalField(field) {
+				continue
+			}
+			if types, ok := w.instanceTypes(field); ok && types&nullType == 0 {
+				unique = true
+				break
+			}
+		}
+		if !unique {
+			return false
+		}
+	}
+	return true
+}
+
 // Use null for extra fields that no alternative requires. This choice
 // cannot conflict with a required-field omission used to escape another
 // rival. A conditional field or a nullable type provides no such proof.
-func (w *usageWalker) rejectsExtraNull(a, b *yaml.Node, branches []unionBranch) bool {
+func (w *usageWalker) rejectsExtraNull(a, b *yaml.Node, branches []unionBranch, index *unionFields) bool {
 	if a == nil || b == nil || !openObject(a) {
 		return false
 	}
@@ -641,6 +713,12 @@ func (w *usageWalker) rejectsExtraNull(a, b *yaml.Node, branches []unionBranch) 
 			continue
 		}
 		if types, ok := w.instanceTypes(field); !ok || types&nullType != 0 {
+			continue
+		}
+		if index != nil {
+			if !index.unknown && !index.fields[name].required {
+				return true
+			}
 			continue
 		}
 		if !slices.ContainsFunc(branches, func(branch unionBranch) bool {
