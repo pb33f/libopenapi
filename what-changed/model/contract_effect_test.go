@@ -412,3 +412,85 @@ func TestAliasedReferencesKeepBothLocations(t *testing.T) {
 	require.Contains(t, uses[0].At, "/requestBody/")
 	require.Contains(t, uses[1].At, "/responses/200/")
 }
+
+func TestSharedNamedPropertyUses(t *testing.T) {
+	const op = usageShared + `
+        default:
+          description: error
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Widget'}`
+	const record = "\n    Record: {type: object, properties: {id: {type: string}}}"
+	const ref = "{$ref: '#/components/schemas/Record'}"
+	for _, field := range []string{
+		"{type: string}", ref, "{allOf: [" + ref + "]}", "{anyOf: [{type: string}, " + ref + "]}",
+		"{type: string, readOnly: true}", "{type: string, writeOnly: true}",
+	} {
+		t.Run(field, func(t *testing.T) {
+			for _, extra := range []string{"", ", additionalProperties: true"} {
+				build := func(value string) string {
+					return usageSpec(op, "    Widget: {type: object"+extra+", properties: {id: {type: string}"+value+"}}"+record)
+				}
+				l, r := build(""), build(", payment_record: "+field)
+				for _, remove := range []bool{false, true} {
+					if remove {
+						l, r = r, l
+					}
+					diff := compareUsageDocuments(t, l, r)
+					require.NotNil(t, diff)
+					require.Equal(t, 1, diff.TotalChanges())
+					edit := diff.GetAllChanges()[0]
+					require.Equal(t, "payment_record", edit.New+edit.Original)
+					require.Equal(t, remove, edit.Breaking)
+					uses := edit.GetUses()
+					require.Len(t, uses, 3)
+					want := map[string]string{
+						"/paths/~1widgets/post/requestBody/content/application~1json/schema":       "input",
+						"/paths/~1widgets/post/responses/200/content/application~1json/schema":     "output",
+						"/paths/~1widgets/post/responses/default/content/application~1json/schema": "output",
+					}
+					for _, u := range uses {
+						require.Equal(t, want[u.At], u.Flow)
+						delete(want, u.At)
+						require.Equal(t, []string{"#/components/schemas/Widget"}, u.References)
+						require.NotNil(t, u.Context.OriginalColumn)
+						require.NotNil(t, u.Context.NewColumn)
+						hidden := u.Flow == "input" && strings.Contains(field, "readOnly") || u.Flow == "output" && strings.Contains(field, "writeOnly")
+						effect := wider
+						if hidden {
+							effect = equivalent
+						} else if (u.Flow == "input") == remove {
+							effect = narrower
+						}
+						require.Equal(t, effect, u.Effect)
+						require.Equal(t, remove && !hidden, u.Breaking)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestNamedPropertyReplacementLocationsAndRules(t *testing.T) {
+	defer ResetActiveBreakingRulesConfig()
+	rules := new(BreakingRulesConfig)
+	rules.Merge(GenerateDefaultBreakingRules())
+	rules.Merge(&BreakingRulesConfig{Schema: &SchemaRules{Properties: rule(true, false, false)}})
+	SetActiveBreakingRulesConfig(rules)
+	build := func(fields string) string {
+		return usageSpec(usageResponseOnly, "    Widget: {type: object, properties: {"+fields+"}}")
+	}
+	diff := compareUsageDocuments(t, build("legacy: {type: string}"), build("first: {type: string}, second: {type: number}"))
+	require.Equal(t, 3, diff.TotalChanges())
+	for _, ch := range diff.GetAllChanges() {
+		require.Len(t, ch.GetUses(), 1)
+		removed := ch.ChangeType == ObjectRemoved
+		require.Equal(t, !removed, ch.Breaking)
+		require.Equal(t, removed, ch.GetUses()[0].Breaking)
+		if removed {
+			require.Equal(t, "legacy", ch.Original)
+			require.NotNil(t, ch.Context.OriginalLine)
+			require.Nil(t, ch.Context.NewLine)
+		}
+	}
+}
