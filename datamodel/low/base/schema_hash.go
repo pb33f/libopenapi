@@ -347,29 +347,37 @@ func hashSchemaInt(h *maphash.Hash, label string, value int64) {
 // Keep the original precision of parsed bounds. Programmatically constructed
 // and edited values may have no matching source token.
 func hashSchemaNumber(h *maphash.Hash, label string, value float64, node *yaml.Node) {
-	var token string
-	if node != nil {
-		raw := utils.NodeAlias(node).Value
-		if parsed, err := strconv.ParseFloat(raw, 64); parsed == value && (err == nil || math.IsInf(parsed, 0)) {
-			token = raw
-		}
+	if value == 0 {
+		value = 0 // Normalize negative zero before formatting.
 	}
-	if token == "" {
+	if node == nil {
 		hashSchemaFloat(h, label, value)
 		return
 	}
-	hashSchemaNumericToken(h, label, token)
+	var buf [32]byte
+	short := strconv.AppendFloat(buf[:0], value, 'g', -1, 64)
+	raw := utils.NodeAlias(node).Value
+	if raw != string(short) {
+		if parsed, err := strconv.ParseFloat(raw, 64); parsed == value && (err == nil || math.IsInf(parsed, 0)) {
+			// Preserve precision when two distinct literals round to one float.
+			// Alternate spellings of the model value use its normal float hash.
+			n, exact := utils.ParseBoundedRat(raw)
+			if !exact {
+				low.HashString(h, label, raw)
+				return
+			}
+			if canonical, ok := utils.ParseBoundedRat(string(short)); !ok || n.Cmp(canonical) != 0 {
+				low.HashString(h, label, n.RatString())
+				return
+			}
+		}
+	}
+	hashSchemaText(h, label, short)
 }
 
 func hashSchemaFloat(h *maphash.Hash, label string, value float64) {
-	hashSchemaNumericToken(h, label, strconv.FormatFloat(value, 'g', -1, 64))
-}
-
-func hashSchemaNumericToken(h *maphash.Hash, label, token string) {
-	if n, ok := utils.ParseBoundedRat(token); ok {
-		token = n.RatString()
-	}
-	low.HashString(h, label, token)
+	var buf [32]byte
+	hashSchemaText(h, label, strconv.AppendFloat(buf[:0], value, 'g', -1, 64))
 }
 
 // hashSchemaText is low.HashString for text that is already formatted into a byte slice.
