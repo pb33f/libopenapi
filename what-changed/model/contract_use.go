@@ -408,6 +408,11 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 				g.wide[e.overlap].resolve(g, &e)
 			}
 			next := r.ascend(e, len(refs) != 0)
+			if e.object == pathItemObject && e.key == v3.ParametersLabel && g.fullyOverridden(e.parent.node, n.node) {
+				// Retain the path declaration and its location. No operation
+				// uses its constraints in this revision.
+				next.mask, next.uncertain = fullyMasked, false
+			}
 			if e.key == v3.RefLabel {
 				if match != nil && len(refs) == 1 && g.local[e.name] == n.node && match.unrelated(e.name, path) {
 					continue
@@ -478,6 +483,65 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 	g.scratch = append(g.scratch, t)
 	g.scratchMu.Unlock()
 	return result
+}
+
+// Use only references resolved by the walk. A cycle or missing target
+// cannot prove that an operation overrides the path parameter.
+func (g *contractIndex) parameterIdentity(node *yaml.Node) (string, string) {
+	for remaining := len(g.targets); node != nil; remaining-- {
+		ref := usageField(node, v3.RefLabel)
+		if ref == nil {
+			in, name := usageField(node, "in"), usageField(node, "name")
+			if in != nil && name != nil {
+				return in.Value, name.Value
+			}
+			break
+		}
+		if remaining == 0 {
+			break
+		}
+		node = g.targets[ref]
+	}
+	return "", ""
+}
+
+// A single inheriting operation makes the path-level constraint effective.
+// Check only path parameters reached by an actual change.
+func (g *contractIndex) fullyOverridden(item, parameter *yaml.Node) bool {
+	in, name := g.parameterIdentity(parameter)
+	if in == "" || name == "" {
+		return false
+	}
+	overrides := func(op *yaml.Node) bool {
+		params := utils.NodeAlias(usageField(op, v3.ParametersLabel))
+		if params == nil || params.Kind != yaml.SequenceNode {
+			return false
+		}
+		for _, p := range params.Content {
+			if loc, key := g.parameterIdentity(p); loc == in && key == name {
+				return true
+			}
+		}
+		return false
+	}
+	found := false
+	for key, value := range usageFields(item) {
+		switch {
+		case utils.IsHttpVerb(key) || key == v3.QueryLabel:
+			if !overrides(value) {
+				return false
+			}
+			found = true
+		case key == v3.AdditionalOperationsLabel:
+			for _, op := range usageFields(value) {
+				if !overrides(op) {
+					return false
+				}
+				found = true
+			}
+		}
+	}
+	return found
 }
 
 func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, referenced bool, r contractRoute, qualify bool) useSite {
@@ -566,13 +630,8 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 			start := b.Len()
 			writePointer(&b, e.name)
 			if e.key == v3.ParametersLabel && i > 0 {
-				parameter := path[i-1].parent.node
-				if ref := usageField(parameter, v3.RefLabel); ref != nil {
-					parameter = g.targets[ref]
-				}
-				name, in := usageField(parameter, "name"), usageField(parameter, "in")
-				if name != nil && in != nil {
-					paramStart, paramEnd, paramName = start, b.Len(), in.Value+"="+name.Value
+				if in, name := g.parameterIdentity(path[i-1].parent.node); in != "" && name != "" {
+					paramStart, paramEnd, paramName = start, b.Len(), in+"="+name
 				}
 			}
 		}

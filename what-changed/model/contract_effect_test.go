@@ -717,3 +717,54 @@ func TestConjunctiveNumericDomains(t *testing.T) {
 		}
 	}
 }
+
+func TestPathParameterInheritance(t *testing.T) {
+	const api = `openapi: 3.2.0
+info: {title: Ledger, version: '1'}
+paths:
+  /ledger:
+    parameters:
+      - {in: query, name: amount, schema: {type: integer, maximum: 10}}
+    post:
+      parameters: [%s]
+      responses: {'204': {description: OK}}
+%s
+components:
+  parameters:
+    Amount: {name: amount, in: query, schema: {type: integer}}
+`
+	const override = "{in: query, name: amount, schema: {type: integer}}"
+	const ref = "{$ref: '#/components/parameters/Amount'}"
+	for _, tc := range []struct {
+		name, param, additional string
+		inherits                bool
+	}{
+		{"all", override, "", false},
+		{"ref", ref, "    get: {parameters: [" + override + "], responses: {'200': {description: OK}}}", false},
+		{"header", "{in: header, name: amount, schema: {type: integer}}", "", true},
+		{"other", "{in: query, name: currency, schema: {type: string}}", "", true},
+		{"inherited", ref, "    get: {responses: {'200': {description: OK}}}", true},
+		{"query", ref, "    query: {responses: {'200': {description: OK}}}", true},
+		{"extra", ref, "    additionalOperations: {LOCK: {responses: {'200': {description: OK}}}}", true},
+		{"extra overridden", ref, "    additionalOperations: {LOCK: {parameters: [" + ref + "], responses: {'200': {description: OK}}}}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := fmt.Sprintf(api, tc.param, tc.additional)
+			after := strings.Replace(before, "maximum: 10", "maximum: 9", 1)
+			c := compareUsageDocuments(t, before, after)
+			require.NotNil(t, c)
+			require.Equal(t, 1, c.TotalChanges())
+			ch := c.GetAllChanges()[0]
+			require.Equal(t, tc.inherits, ch.Breaking)
+			require.Len(t, ch.GetUses(), 1)
+			u := ch.GetUses()[0]
+			require.Equal(t, tc.inherits, u.Breaking)
+			require.Equal(t, "/paths/~1ledger/parameters/query=amount/schema", u.Identity)
+			want := equivalent
+			if tc.inherits {
+				want = narrower
+			}
+			require.Equal(t, want, u.Effect)
+		})
+	}
+}
