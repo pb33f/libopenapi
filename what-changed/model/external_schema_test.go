@@ -299,14 +299,14 @@ func TestExternalAliasesPreserveEachUse(t *testing.T) {
 	for _, responseFirst := range []bool{false, true} {
 		const local = "'#/components/schemas/Widget'"
 		request, _, _ := strings.Cut(usageShared, "      responses:")
-		request = strings.Replace(request, local, "'./stock.yaml#/quantity'", 1)
-		response := strings.Replace(usageResponseOnly, local, "'stock.yaml#/quantity'", 1)
+		request = strings.Replace(request, local, "'./stock.yaml#/components/schemas/Quantity'", 1)
+		response := strings.Replace(usageResponseOnly, local, "'stock.yaml#/components/schemas/Quantity'", 1)
 		operation := request + response
 		if responseFirst {
 			operation = response + "\n" + strings.TrimSuffix(request, "\n")
 		}
 		load := func(limit string) *v3.Document {
-			return namedContractDocument(t, usageSpec(operation, "    Unused: {type: string}"), map[string]string{"stock.yaml": "quantity: {type: integer, maximum: " + limit + "}"})
+			return namedContractDocument(t, usageSpec(operation, "    Unused: {type: string}"), map[string]string{"stock.yaml": usageSpec(usageResponseOnly, "    Widget: {}\n    Quantity: {type: integer, maximum: "+limit+"}")})
 		}
 		for _, narrow := range []bool{false, true} {
 			a, b := load("10"), load("9")
@@ -317,6 +317,8 @@ func TestExternalAliasesPreserveEachUse(t *testing.T) {
 			require.NotNil(t, changes)
 			require.Equal(t, 1, changes.TotalBreakingChanges())
 			require.Equal(t, 1, changes.TotalChanges())
+			require.Contains(t, changes.GetAllChanges()[0].SchemaResource, "stock.yaml#/components/schemas/Quantity")
+			require.Contains(t, changes.GetAllChanges()[0].Path, "Quantity")
 			uses := changes.GetAllChanges()[0].GetUses()
 			require.Len(t, uses, 2)
 			require.Equal(t, "input", uses[0].Flow)
