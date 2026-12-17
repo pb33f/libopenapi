@@ -325,6 +325,12 @@ func CompareDocuments(l, r any) *DocumentChanges {
 
 		// extensions
 		dc.ExtensionChanges = CompareExtensions(lDoc.Extensions, rDoc.Extensions)
+		if shared := d.indexes.examples; shared != nil && len(shared.changes) > 0 {
+			if dc.ComponentsChanges == nil {
+				dc.ComponentsChanges = &ComponentsChanges{PropertyChanges: NewPropertyChanges(nil)}
+			}
+			dc.ComponentsChanges.ExampleChanges = shared.changes
+		}
 		d.release()
 	}
 
