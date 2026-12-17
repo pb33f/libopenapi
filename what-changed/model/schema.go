@@ -2045,77 +2045,29 @@ func extractScalarTypeName(node *yaml.Node) (string, bool) {
 	return node.Value, true
 }
 
-func checkExamples(lSchema *base.Schema, rSchema *base.Schema, changes *[]*Change) {
-	if lSchema == nil && rSchema == nil {
-		return
+// Schema examples are ordered instance values. Match by position so equal
+// examples retain their own locations, including repeated objects.
+func checkExamples(lSchema, rSchema *base.Schema, changes *[]*Change) {
+	examples := func(s *base.Schema) []*yaml.Node {
+		if s == nil || s.Examples.ValueNode == nil {
+			return nil
+		}
+		return s.Examples.ValueNode.Content
 	}
-
-	// check examples (3.1+)
-	var lExampKey, rExampKey []string
-	lExampN := make(map[string]*yaml.Node)
-	rExampN := make(map[string]*yaml.Node)
-	lExampVal := make(map[string]any)
-	rExampVal := make(map[string]any)
-
-	// create keys by hashing values
-	if lSchema != nil && lSchema.Examples.ValueNode != nil {
-		for i := range lSchema.Examples.ValueNode.Content {
-			key := low.GenerateHashString(lSchema.Examples.ValueNode.Content[i].Value)
-			lExampKey = append(lExampKey, key)
-			lExampVal[key] = lSchema.Examples.ValueNode.Content[i].Value
-			lExampN[key] = lSchema.Examples.ValueNode.Content[i]
-
+	left, right := examples(lSchema), examples(rSchema)
+	common := min(len(left), len(right))
+	for i := 0; i < common; i++ {
+		l, r := left[i], right[i]
+		ids := schemavalue.IDs([]*yaml.Node{l, r})
+		if ids[0] != ids[1] {
+			CreateChangeWithEncoding(changes, Modified, v3.ExamplesLabel, l, r, BreakingModified(CompSchema, PropExamples), l.Value, r.Value)
 		}
 	}
-	if rSchema != nil && rSchema.Examples.ValueNode != nil {
-		for i := range rSchema.Examples.ValueNode.Content {
-			key := low.GenerateHashString(rSchema.Examples.ValueNode.Content[i].Value)
-			rExampKey = append(rExampKey, key)
-			rExampVal[key] = rSchema.Examples.ValueNode.Content[i].Value
-			rExampN[key] = rSchema.Examples.ValueNode.Content[i]
-		}
+	for _, l := range left[common:] {
+		CreateChangeWithEncoding(changes, ObjectRemoved, v3.ExamplesLabel, l, nil, BreakingRemoved(CompSchema, PropExamples), l.Value, nil)
 	}
-
-	// if examples equal lengths, check for equality
-	if len(lExampKey) == len(rExampKey) {
-		for i := range lExampKey {
-			if lExampKey[i] != rExampKey[i] {
-				CreateChangeWithEncoding(changes, Modified, v3.ExamplesLabel,
-					lExampN[lExampKey[i]], rExampN[rExampKey[i]], BreakingModified(CompSchema, PropExamples),
-					lExampVal[lExampKey[i]], rExampVal[rExampKey[i]])
-			}
-		}
-	}
-	// examples were removed.
-	if len(lExampKey) > len(rExampKey) {
-		for i := range lExampKey {
-			if i < len(rExampKey) && lExampKey[i] != rExampKey[i] {
-				CreateChangeWithEncoding(changes, Modified, v3.ExamplesLabel,
-					lExampN[lExampKey[i]], rExampN[rExampKey[i]], BreakingModified(CompSchema, PropExamples),
-					lExampVal[lExampKey[i]], rExampVal[rExampKey[i]])
-			}
-			if i >= len(rExampKey) {
-				CreateChangeWithEncoding(changes, ObjectRemoved, v3.ExamplesLabel,
-					lExampN[lExampKey[i]], nil, BreakingRemoved(CompSchema, PropExamples),
-					lExampVal[lExampKey[i]], nil)
-			}
-		}
-	}
-
-	// examples were added
-	if len(lExampKey) < len(rExampKey) {
-		for i := range rExampKey {
-			if i < len(lExampKey) && lExampKey[i] != rExampKey[i] {
-				CreateChangeWithEncoding(changes, Modified, v3.ExamplesLabel,
-					lExampN[lExampKey[i]], rExampN[rExampKey[i]], BreakingModified(CompSchema, PropExamples),
-					lExampVal[lExampKey[i]], rExampVal[rExampKey[i]])
-			}
-			if i >= len(lExampKey) {
-				CreateChangeWithEncoding(changes, ObjectAdded, v3.ExamplesLabel,
-					nil, rExampN[rExampKey[i]], BreakingAdded(CompSchema, PropExamples),
-					nil, rExampVal[rExampKey[i]])
-			}
-		}
+	for _, r := range right[common:] {
+		CreateChangeWithEncoding(changes, ObjectAdded, v3.ExamplesLabel, nil, r, BreakingAdded(CompSchema, PropExamples), nil, r.Value)
 	}
 }
 

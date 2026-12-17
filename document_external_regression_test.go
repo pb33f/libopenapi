@@ -551,3 +551,53 @@ paths:
 		}
 	}
 }
+
+func TestSchemaExampleReferencesAreData(t *testing.T) {
+	const api = `openapi: 3.1.0
+info: {title: Ledger, version: '1'}
+paths:
+  /ledger:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Entry'}
+            examples:
+              live: {$ref: '#/components/examples/Entry'}
+      responses: {'204': {description: saved}}
+components:
+  examples:
+    Entry: {value: {amount: 10}}
+  schemas:
+    Entry:
+      type: object
+      examples:
+        - {$ref: 'account.json'}
+        - {nested: [{$ref: 'missing.json'}]}
+`
+	for _, quick := range []bool{false, true} {
+		build := func(name string) Document {
+			cfg := externalRegressionConfig(t, nil)
+			cfg.UseSchemaQuickHash = quick
+			cfg.SpecFilePath = filepath.Join(cfg.BasePath, "api.yaml")
+			d, err := NewDocumentWithConfiguration([]byte(strings.Replace(api, "account.json", name, 1)), cfg)
+			require.NoError(t, err)
+			t.Cleanup(d.Release)
+			return d
+		}
+		changes, err := CompareDocuments(build("before.json"), build("after.json"))
+		require.NoError(t, err)
+		require.NotNil(t, changes)
+		require.Equal(t, 1, changes.TotalChanges())
+		edit := changes.GetAllChanges()[0]
+		require.False(t, edit.Breaking)
+		require.Empty(t, edit.GetUses())
+		require.Equal(t, "examples", edit.Property)
+		require.Contains(t, edit.OriginalEncoded, "before.json")
+		require.Contains(t, edit.NewEncoded, "after.json")
+		require.Equal(t, *edit.Context.OriginalLine, *edit.Context.NewLine)
+		same, err := CompareDocuments(build("same.json"), build("same.json"))
+		require.NoError(t, err)
+		require.Nil(t, same)
+	}
+}

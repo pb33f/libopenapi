@@ -1272,3 +1272,32 @@ components:
 		}
 	}
 }
+
+func TestSchemaExamplesAreNotReferenceSites(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: Ledger, version: '1'}
+paths: {}
+components:
+  schemas:
+    Record:
+      examples: &samples
+        - {$ref: 'literal.json'}
+        - {nested: {$ref: 'nested.json'}}
+      properties:
+        examples: {$ref: '#/components/schemas/Sample'}
+    Sample:
+      examples: *samples
+  examples:
+    Alias: {$ref: '#/components/examples/Named'}
+    Named: {value: {$ref: 'payload.json'}}
+`
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(spec), &root))
+	idx := NewSpecIndex(&root)
+	var refs []string
+	for _, ref := range idx.GetRawReferencesSequenced() {
+		refs = append(refs, ref.RawRef)
+	}
+	require.ElementsMatch(t, []string{"#/components/schemas/Sample", "#/components/examples/Named"}, refs)
+	require.Empty(t, idx.GetReferenceIndexErrors())
+}
