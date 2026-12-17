@@ -245,20 +245,35 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 		}
 		return constraintEffect(added)
 	case v3.PropertiesLabel:
-		// Giving an unconstrained output property a type can only restrict
-		// its values. Keep the locations of this compatible change.
-		if added && a.flow == "output" && old.AdditionalProperties.Value == nil &&
-			old.PatternProperties.Value == nil && old.UnevaluatedProperties.IsEmpty() {
-			if field := fields.next[ch.New]; field != nil && usageField(field.GetValueNode(), v3.TypeLabel) != nil {
-				return narrower
-			}
+		// A property edit belongs to the containing object. The new or
+		// removed child has no counterpart on the other side of the diff.
+		field := fields.next[ch.New]
+		if !added {
+			field = fields.old[ch.Original]
 		}
-		if !added || old.AdditionalProperties.Value == nil || old.PatternProperties.Value != nil {
+		if field == nil || (added && ch.NewObject != field) || (!added && ch.OriginalObject != field) {
 			return ""
 		}
+		if hiddenProperty(field, a.flow) {
+			return equivalent
+		}
+		// On an open object the named request contract gains an accepted
+		// field. In a response the new declaration constrains that field.
+		// This also applies to references and composed schemas. Required
+		// membership has its own edit and compatibility check.
+		if !added || (!restrictsProperties(old.AdditionalProperties.Value) &&
+			old.PatternProperties.Value == nil && old.UnevaluatedProperties.IsEmpty()) {
+			if a.flow == "input" {
+				return constraintEffect(!added)
+			}
+			return constraintEffect(added)
+		}
+		if old.AdditionalProperties.Value == nil || old.PatternProperties.Value != nil {
+			return unknownEffect
+		}
 		if extra := old.AdditionalProperties.Value; extra.IsA() {
-			from, to := extra.A.Schema(), fields.next[ch.New]
-			if from == nil || to == nil || to.Schema() == nil {
+			from, to := extra.A.Schema(), field
+			if from == nil || to.Schema() == nil {
 				return unknownEffect
 			}
 			if schemaNodeHasSingleKey(from.RootNode, v3.TypeLabel) && schemaNodeHasSingleKey(to.Schema().RootNode, v3.TypeLabel) {
@@ -266,16 +281,13 @@ func schemaEffect(ch *Change, old, next *base.Schema, fields *propertyIndex, a, 
 			}
 			return unknownEffect
 		} else if extra.B {
-			return ""
+			return unknownEffect
 		}
 		// A required addition on a closed object already carries this break.
 		for _, v := range next.Required.Value {
 			if v.Value == ch.New {
 				return ""
 			}
-		}
-		if hiddenProperty(fields.next[ch.New], b.flow) {
-			return equivalent
 		}
 		return wider
 	case v3.EnumLabel:
