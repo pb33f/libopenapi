@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
@@ -20,6 +21,9 @@ type externalComparison struct {
 	roots         map[schemaComparisonPair]*base.SchemaProxy
 	before, after map[*yaml.Node]*yaml.Node
 	paths         map[*yaml.Node]string
+	direct        map[*yaml.Node]string
+	mu            sync.Mutex
+	remaining     map[string]*SchemaChanges
 }
 
 type externalSchema struct {
@@ -204,7 +208,61 @@ func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
 			}
 		}
 	}
+	if len(changes) != 0 {
+		d.indexes.external.recordDirectComponents(d.indexes.right.idx, changes)
+	}
 	return changes
+}
+
+// An OpenAPI component referenced directly by one operation traditionally
+// appears in that operation's change tree. Keep the external result as a
+// fallback when the entry document's hashes skip the operation entirely.
+func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, changes map[string]*SchemaChanges) {
+	unique := make(map[string]*index.Reference)
+	for _, ref := range idx.GetAllReferenceSchemas() {
+		if ref.Node == nil || len(ref.Node.Content) != 2 {
+			continue
+		}
+		name := ref.Node.Content[1].Value
+		if changes[name] == nil || !strings.Contains(name, "#/components/schemas/") {
+			continue
+		}
+		if _, seen := unique[name]; seen {
+			unique[name] = nil
+		} else {
+			unique[name] = ref
+		}
+	}
+	for name, ref := range unique {
+		if ref != nil && strings.HasPrefix(ref.Definition, "#/paths/") {
+			if e.direct == nil {
+				e.direct = make(map[*yaml.Node]string)
+				e.remaining = changes
+			}
+			e.direct[ref.Node] = name
+		}
+	}
+}
+
+// Path comparisons may run concurrently. Transfer an existing result once
+// instead of recomputing the same edit at the reference.
+func (e *externalComparison) takeDirect(ref *yaml.Node) *SchemaChanges {
+	name, ok := e.direct[ref]
+	if !ok {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ch := e.remaining[name]
+	delete(e.remaining, name)
+	if ch != nil {
+		// Operations are grouped by path. The source file and exact
+		// reference stay on the edit's context and use records.
+		for _, edit := range ch.GetAllChanges() {
+			edit.SchemaResource = ""
+		}
+	}
+	return ch
 }
 
 // Component proxies can hold the authored mapping. Proxies reached through
