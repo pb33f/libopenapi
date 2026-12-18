@@ -2125,14 +2125,14 @@ func (c *schemaComparison) extractSchemaChanges(
 }
 
 func tupleSource(item low.ValueReference[*base.SchemaProxy]) *yaml.Node {
-	if item.ValueNode != nil {
+	if item.Value == nil {
 		return item.ValueNode
 	}
-	if item.Value == nil {
-		return nil
+	if ref := item.Value.GetReferenceNode(); ref != nil {
+		return ref
 	}
-	if item.Value.IsReference() && item.Value.GetReferenceNode() != nil {
-		return item.Value.GetReferenceNode()
+	if item.ValueNode != nil {
+		return item.ValueNode
 	}
 	return item.Value.GetValueNode()
 }

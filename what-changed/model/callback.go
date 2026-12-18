@@ -140,7 +140,9 @@ func (d documentComparison) compareCallback(l, r *v3.Callback) *CallbackChanges 
 			continue
 		}
 		// run comparison.
-		expChanges[k] = d.comparePathItems(lValues[k].Value, rValues[k].Value)
+		if child := d.comparePathItems(lValues[k].Value, rValues[k].Value); child != nil {
+			expChanges[k] = child
+		}
 	}
 
 	// check right path item hashes
