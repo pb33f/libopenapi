@@ -279,6 +279,7 @@ func TestExternalReferenceMissingTarget(t *testing.T) {
 	w := usageWalker{index: doc.Index, graph: &contractIndex{}}
 	w.walkMapped(contractNode(t, "./missing.yaml"), "./missing.yaml", schemaObject, responseSchema)
 	require.Empty(t, w.graph.targets)
+	require.True(t, w.unknown)
 	require.Same(t, doc.Index, w.index)
 	local := lazyContract{idx: doc.Index}
 	require.False(t, local.ownsSchema(componentDeclarations(doc)()["Widget"]))
@@ -582,5 +583,51 @@ paths:
 			require.Len(t, change.GetAllChanges()[0].GetUses(), 2)
 			require.NotEmpty(t, change.GetAllChanges()[0].SchemaResource)
 		}
+	}
+}
+
+func TestResolvedExternalRequiredDirection(t *testing.T) {
+	const field = "{type: object, properties: {c: {$ref: './stock.yaml#/components/schemas/Stock'}}}"
+	for _, tc := range []struct {
+		name, operation string
+		added, removed  bool
+	}{
+		{"response", usageResponseOnly, false, true},
+		{"request", usageRequestOnly, true, false},
+		{"shared", usageShared, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := usageSpec(strings.ReplaceAll(tc.operation, "{$ref: '#/components/schemas/Widget'}", field), "    Widget: {}")
+			load := func(required string) *v3.Document {
+				source := usageSpec(usageResponseOnly, "    Widget: {}\n    Stock: {type: object, properties: {id: {type: string}, unit: {type: string}}, required: ["+required+"]}")
+				return namedContractDocument(t, spec, map[string]string{"stock.yaml": source})
+			}
+			left, right := load("id"), load("id, unit")
+			for _, expected := range []bool{tc.added, tc.removed} {
+				changes := CompareDocuments(left, right).GetAllChanges()
+				require.Len(t, changes, 1)
+				require.Equal(t, "required", changes[0].Property)
+				require.Equal(t, expected, changes[0].Breaking)
+				require.NotEmpty(t, changes[0].GetUses())
+				for _, u := range changes[0].GetUses() {
+					require.NotEqual(t, unknownEffect, u.Effect)
+				}
+				left, right = right, left
+			}
+		})
+	}
+}
+
+func TestExternalRequiredWithoutCompatibleDialectStaysConservative(t *testing.T) {
+	spec := usageSpec(strings.ReplaceAll(usageResponseOnly, "#/components/schemas/Widget", "./stock.yaml#/components/schemas/Stock"), "    Widget: {}")
+	load := func(header, required string) *v3.Document {
+		source := header + "components:\n  schemas:\n    Stock: {type: object, required: [" + required + "]}"
+		return namedContractDocument(t, spec, map[string]string{"stock.yaml": source})
+	}
+	for _, header := range []string{"", "openapi: 3.0.3\n", "openapi: 3.1.0\njsonSchemaDialect: https://example.com/custom\n"} {
+		changes := CompareDocuments(load(header, "id"), load(header, "id, unit")).GetAllChanges()
+		require.Len(t, changes, 1)
+		require.True(t, changes[0].Breaking)
+		require.Equal(t, unknownEffect, changes[0].GetUses()[0].Effect)
 	}
 }
