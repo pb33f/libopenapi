@@ -173,5 +173,9 @@ func TestJSONValueIDsOverflowingExponent(t *testing.T) {
 	require.NotEqual(t, ids[0], ids[2])
 	require.Zero(t, ids[3])
 	require.Equal(t, ids[2], ids[4])
+	require.False(t, IsNodeStringValue(values[0]))
+	require.True(t, IsNodeNumberValue(values[0]))
+	require.True(t, IsNodeStringValue(values[2]))
+	require.True(t, IsNodeStringValue(values[4]))
 	require.False(t, IsNodeFloatValue(values[5]), "invalid JSON numbers must stay text")
 }

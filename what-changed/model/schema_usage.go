@@ -6,6 +6,8 @@ package model
 import (
 	"context"
 	"iter"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,7 +76,7 @@ func (l *lazyContract) ownsSchema(p *base.SchemaProxy) bool {
 	}
 	declarations := l.schemas()
 	for range len(declarations) {
-		target := declarations[name]
+		target := declarations[index.DecodeJSONPointerToken(name)]
 		if target == nil {
 			return false
 		}
@@ -193,6 +195,7 @@ type usageWalker struct {
 	// as the ones made elsewhere: a oneOf in them is shared.
 	droppedVisited [schemaObject + 1]schemaUsage
 	targets        map[string]*yaml.Node
+	fallbacks      map[*index.SpecIndex]*dynamicScopes
 	mapped         externalReferences
 	unknown        bool
 	// nullable adds null to the types of a schema. Only OpenAPI 3.0 defines it, so it is kept when the version is unknown.
@@ -232,7 +235,6 @@ func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
 			sharedUnions: sharedUnions,
 		}
 		if graph != nil && !sharedUnions {
-			w.unknown = len(idx.GetAllSchemaIds()) != 0
 			w.graph = graph
 			w.visited = graph.visited
 			w.targets = graph.local
@@ -275,12 +277,13 @@ func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
 	// document is walked again with every oneOf shared, and only what that reaches through those keywords is added.
 	// Nothing tells what the model leaves out around a $ref whose value is an alias, so there all of that walk counts.
 	if w.madeExclusive && (w.throughDropped || w.unreadRef) {
-		// The walk reaches the same schemas whichever unions it shares, and the first one found the document known.
+		// the first walk already checked reachability. Replay only changes union directions.
 		shared := walk(true)
+		additional := shared.droppedVisited[schemaObject]
 		if w.unreadRef {
-			return shared.usage()
+			additional = shared.usage()
 		}
-		for node, dir := range shared.droppedVisited[schemaObject] {
+		for node, dir := range additional {
 			usage[node] |= dir
 		}
 	}
@@ -397,10 +400,11 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 	sameInstance := dir
 	hasRef := false
 	if object == schemaObject {
-		if utils.ResolveMergeNodes(node) != node {
-			// The index may return a distinct expanded mapping for each reference to this schema.
-			w.unknown = true
-			return
+		if merged := utils.ResolveMergeNodes(node); merged != node {
+			// keep the authored location while inspecting inherited assertions
+			// in both walks. The index may expand the same mapping separately.
+			visited[node] = sharedSchema
+			node = merged
 		}
 		for key, value := range usageFields(node) {
 			switch key {
@@ -412,13 +416,15 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 					// another branch accepts the same object.
 					if vertex != nil {
 						vertex.checksEvaluation = true
+						vertex.unsafeScope = vertex.unsafeScope || node != vertex.node
 					}
 				}
-			case v3.DiscriminatorLabel:
-				// implicit discriminator targets prevent a directional
-				// proof on this object and its descendants only.
+			case v3.DiscriminatorLabel, v3.DynamicRefLabel, "$recursiveRef", "$id":
+				// resource and dispatch rules affect this subtree only.
 				dir, sameInstance = sharedSchema, sharedSchema
-				visited[node] |= sharedSchema
+				if vertex != nil {
+					visited[vertex.node] |= sharedSchema
+				}
 			case v3.RefLabel:
 				hasRef = true
 			}
@@ -457,6 +463,20 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 					vertex.unsafeScope = vertex.unsafeScope || !knownUsageDialect(value)
 				}
 			}
+		}
+		if vertex != nil && object == schemaObject && (key == v3.DynamicRefLabel || key == "$recursiveRef") {
+			// a dynamic lookup can still select its static fallback. Keep
+			// every reachable use conservative, including nested fields.
+			ref := utils.NodeAlias(value).Value
+			w.edge.name, w.edge.key = ref, v3.RefLabel
+			if target, owner := w.fallbackTarget(value, ref); target != nil {
+				if owner == w.index {
+					w.walkReached(target, schemaObject, sharedSchema, true)
+				} else {
+					w.walkExternalTarget(value, target, owner, schemaObject, sharedSchema)
+				}
+			}
+			continue
 		}
 		if key == v3.RefLabel {
 			ref := utils.NodeAlias(value).Value
@@ -536,6 +556,15 @@ func (w *usageWalker) schemaField(key string, value *yaml.Node, dir, sameInstanc
 	case v3.AnyOfLabel:
 		w.walkUnion(value, sameInstance, w.graph != nil && w.exclusiveBranches(value))
 	case v3.AllOfLabel, v3.DependentSchemasLabel:
+		if key == v3.AllOfLabel && sameInstance != sharedSchema {
+			// a dynamic conjunct can constrain fields declared by its peers.
+			for _, branch := range utils.NodeAlias(value).Content {
+				if usageField(branch, v3.DynamicRefLabel) != nil || usageField(branch, "$recursiveRef") != nil {
+					sameInstance = sharedSchema
+					break
+				}
+			}
+		}
 		w.each(value, schemaObject, sameInstance)
 	case v3.ThenLabel, v3.ElseLabel:
 		w.walk(value, schemaObject, sameInstance)
@@ -565,13 +594,10 @@ func (w *usageWalker) schemaField(key string, value *yaml.Node, dir, sameInstanc
 		if !knownUsageDialect(value) {
 			w.unknown = true
 		}
-	case v3.DiscriminatorLabel:
-		if w.graph == nil {
+	case v3.DiscriminatorLabel, v3.DynamicRefLabel, "$recursiveRef", "$id":
+		if w.graph == nil && !w.sharedUnions {
 			w.unknown = true
 		}
-	case v3.DynamicRefLabel, "$recursiveRef", "$id":
-		// Resource scopes need more than local pointer reachability.
-		w.unknown = true
 	}
 }
 
@@ -766,6 +792,110 @@ func (w *usageWalker) localTarget(ref string) *yaml.Node {
 	return nil
 }
 
+// dynamic lookups may only follow a static fallback in an already loaded
+// resource. Resolve the URI before choosing a file, even for identical text.
+func (w *usageWalker) fallbackTarget(value *yaml.Node, ref string) (*yaml.Node, *index.SpecIndex) {
+	base := w.dynamicScopes(w.index).bases[value]
+	if base == "" {
+		base = w.index.GetSpecAbsolutePath()
+	}
+	// fragment-only references keep the registered resource name. Parsing
+	// a relative $id as a retrieval URL would add a leading slash.
+	resolved := base + ref
+	if !strings.HasPrefix(ref, "#") {
+		// in-memory documents can register a relative $id verbatim. Only
+		// use the retrieval base when the document has no such resource.
+		resource, _ := index.SplitRefFragment(ref)
+		if cfg := w.index.GetConfig(); base == "" && cfg != nil && w.index.GetSchemaById(resource) == nil {
+			if cfg.BaseURL != nil {
+				base = strings.TrimSuffix(cfg.BaseURL.String(), "/") + "/"
+			} else if cfg.AllowFileLookup {
+				dir, _ := filepath.Abs(cfg.BasePath)
+				base = dir + string(filepath.Separator)
+			}
+		}
+		var err error
+		resolved, err = index.ResolveRefAgainstSchemaId(ref, &index.SchemaIdScope{BaseUri: base})
+		if err != nil {
+			return nil, nil
+		}
+	}
+	location, fragment := index.SplitRefFragment(resolved)
+	owner := w.index
+	if location != owner.GetSpecAbsolutePath() && owner.GetSchemaById(location) == nil {
+		owner = w.mapped.owner(owner, location)
+		if owner == nil {
+			return nil, nil
+		}
+	}
+	name, err := url.PathUnescape(fragment)
+	if err != nil {
+		return nil, nil
+	}
+	if len(name) > 1 && !strings.HasPrefix(name, "#/") {
+		return w.dynamicScopes(owner).anchors[location+name], owner
+	}
+	// a pointer inside a resource is relative to that resource's root.
+	// never retry an unresolved pointer against the enclosing document.
+	var target *index.Reference
+	if location != owner.GetSpecAbsolutePath() {
+		target = owner.ResolveRefViaSchemaId(resolved)
+	} else if owner != w.index || strings.HasPrefix(name, "#/") {
+		target = owner.FindComponentInRoot(context.Background(), fragment)
+	}
+	if target != nil {
+		return target.Node, owner
+	}
+	return nil, nil
+}
+
+type dynamicScopes struct {
+	bases   map[*yaml.Node]string
+	anchors map[string]*yaml.Node
+}
+
+// anchor names and relative references share the nearest enclosing $id.
+// index these scopes lazily, once per document with a dynamic lookup.
+func (w *usageWalker) dynamicScopes(idx *index.SpecIndex) *dynamicScopes {
+	if cached := w.fallbacks[idx]; cached != nil {
+		return cached
+	}
+	if w.fallbacks == nil {
+		w.fallbacks = make(map[*index.SpecIndex]*dynamicScopes)
+	}
+	resources := make(map[string]string)
+	for _, entry := range idx.GetAllSchemaIds() {
+		resources[entry.DefinitionPath] = entry.GetKey()
+	}
+	scopes := &dynamicScopes{bases: make(map[*yaml.Node]string), anchors: make(map[string]*yaml.Node)}
+	for _, schema := range idx.GetAllSchemas() {
+		for key, value := range keywordFields(schema.Node) {
+			switch key {
+			case v3.AnchorLabel, v3.DynamicAnchorLabel, v3.DynamicRefLabel, "$recursiveRef":
+				base := idx.GetSpecAbsolutePath()
+				for path := schema.Definition; path != ""; {
+					if uri := resources[path]; uri != "" {
+						base = uri
+						break
+					}
+					i := strings.LastIndexByte(path, '/')
+					if i < 0 {
+						break
+					}
+					path = path[:i]
+				}
+				if key == v3.AnchorLabel || key == v3.DynamicAnchorLabel {
+					scopes.anchors[base+"#"+utils.NodeAlias(value).Value] = schema.Node
+				} else {
+					scopes.bases[value] = base
+				}
+			}
+		}
+	}
+	w.fallbacks[idx] = scopes
+	return scopes
+}
+
 // Follow only references already resolved by the owning index. An authored
 // pointer in an external file is relative to that file, never to the API root.
 // Missing and ambiguous targets cannot establish an exclusive direction.
@@ -775,7 +905,7 @@ func (w *usageWalker) walkMapped(value *yaml.Node, ref string, object usageObjec
 		w.unknown = true
 		return
 	}
-	if !w.unknown && w.mapped.checked != target.Index {
+	if w.mapped.checked != target.Index {
 		// ResolveDocumentVersion may inherit the entry document's version.
 		// Require the external document itself to declare compatible semantics.
 		w.mapped.checked = target.Index
@@ -787,19 +917,37 @@ func (w *usageWalker) walkMapped(value *yaml.Node, ref string, object usageObjec
 		dialect := usageField(root, v3.JSONSchemaDialectLabel)
 		compatible := version != nil && (w.nullable && strings.HasPrefix(version.Value, "3.0.") ||
 			!w.nullable && (strings.HasPrefix(version.Value, "3.1.") || strings.HasPrefix(version.Value, "3.2.")))
-		w.unknown = !compatible || dialect != nil && !knownUsageDialect(dialect) || len(target.Index.GetAllSchemaIds()) != 0
+		w.mapped.uncertain = !compatible || dialect != nil && !knownUsageDialect(dialect)
 	}
-	w.graph.targets[value] = target.Node
+	if w.mapped.uncertain {
+		dir = sharedSchema
+	}
+	w.walkExternalTarget(value, target.Node, target.Index, object, dir)
+}
+
+func (w *usageWalker) walkExternalTarget(value, node *yaml.Node, owner *index.SpecIndex, object usageObject, dir schemaDirection) {
+	w.graph.targets[value] = node
 	previous, local := w.index, w.targets
-	w.index, w.targets = target.Index, make(map[string]*yaml.Node)
-	w.walkReached(target.Node, object, dir, true)
+	w.index, w.targets = owner, make(map[string]*yaml.Node)
+	w.walkReached(node, object, dir, true)
 	w.index, w.targets = previous, local
 }
 
 type externalReferences struct {
-	checked *index.SpecIndex
-	byIndex map[*index.SpecIndex]map[string]*index.Reference
-	owners  map[string]*index.SpecIndex
+	checked   *index.SpecIndex
+	uncertain bool
+	byIndex   map[*index.SpecIndex]map[string]*index.Reference
+	owners    map[string]*index.SpecIndex
+}
+
+func (m *externalReferences) owner(idx *index.SpecIndex, location string) *index.SpecIndex {
+	if m.owners == nil && idx.GetRolodex() != nil {
+		m.owners = make(map[string]*index.SpecIndex)
+		for _, owner := range idx.GetRolodex().GetIndexes() {
+			m.owners[owner.GetSpecAbsolutePath()] = owner
+		}
+	}
+	return m.owners[location]
 }
 
 func (m *externalReferences) lookup(idx *index.SpecIndex) map[string]*index.Reference {
@@ -836,14 +984,8 @@ func (m *externalReferences) lookup(idx *index.SpecIndex) map[string]*index.Refe
 		// index. Recover the owner from the same rolodex without reopening
 		// the file or mutating the shared reference.
 		if target.Index == nil && idx.GetRolodex() != nil {
-			if m.owners == nil {
-				m.owners = make(map[string]*index.SpecIndex)
-				for _, owner := range idx.GetRolodex().GetIndexes() {
-					m.owners[owner.GetSpecAbsolutePath()] = owner
-				}
-			}
 			location, _, _ := strings.Cut(target.FullDefinition, "#")
-			if owner := m.owners[location]; owner != nil {
+			if owner := m.owner(idx, location); owner != nil {
 				target = &index.Reference{Node: target.Node, Index: owner, Path: target.Path}
 			}
 		}

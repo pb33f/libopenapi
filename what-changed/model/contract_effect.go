@@ -45,7 +45,7 @@ func (g *contractIndex) candidateSites(node *yaml.Node) []useSite {
 	return load.(func() []useSite)()
 }
 
-// A YAML merge gives the built schema a new mapping. The graph links the
+// a YAML merge gives the built schema a new mapping. The graph links the
 // authored mapping, while constraint evaluation needs the expanded one.
 func (g *contractIndex) schemaSites(schema *base.Schema, match *retargetMatch) []useSite {
 	if match != nil && !g.unsupported {
@@ -150,7 +150,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	if !d.options.OmitUses {
 		uses = make([]ChangeUse, 0, min(len(left), len(right)))
 	}
-	matched, changed := false, false
+	matched, changed, hidden := false, false, false
 	breaking := false
 	var proof overlapProof
 	var prior schemaComparisonPair
@@ -184,9 +184,11 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		}
 		if !exact && !a.uncertain && !b.uncertain && a.negated == b.negated && (a.mask == fullyMasked) == (b.mask == fullyMasked) {
 			change = effect(a, b)
-			// exactly-one validation can mask or reverse a set change.
-			// A client still loses a named response member. Check its
-			// visibility before the union changes the set direction.
+			// a required field can be invisible in the only direction
+			// that would otherwise break. Check before masking by a union.
+			hidden = hidden || ch.Property == v3.RequiredLabel && change == equivalent
+			// check for lost response members before exactly-one validation
+			// can mask or reverse the direction of the change.
 			removedOutput = a.conditions&b.conditions&oneOfCover != 0 && a.flow == FlowOutput && change == wider &&
 				(ch.Property == v3.PropertiesLabel && ch.ChangeType == ObjectRemoved ||
 					ch.Property == v3.RequiredLabel && ch.ChangeType == PropertyRemoved)
@@ -207,7 +209,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		}
 		breaks := change == replaced || change == narrower && a.flow == FlowInput || change == wider && a.flow == FlowOutput
 		if exact && change != equivalent && (a.conditions|b.conditions)&enclosingAssertion != 0 {
-			// The surrounding object may hide this difference, but cannot
+			// the surrounding object may hide this difference, but cannot
 			// turn a safe direction into a breaking one.
 			change = unknownEffect
 		} else if change == unknownEffect {
@@ -237,8 +239,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			continue
 		}
 		u := ChangeUse{At: b.at, Flow: a.flow, Effect: change, Breaking: breaks, References: b.refs}
-		// share a copied location across constraints at the same use.
-		// The original position can differ after a parameter reorder.
+		// share the location only if a parameter reorder did not move the use.
 		pos := b.position.Load()
 		if pos == nil || pos.oldLine != a.node.Line || pos.oldColumn != a.node.Column {
 			if positions == nil {
@@ -266,7 +267,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	}
 	// required already checks both directions and closed objects. Keep its
 	// conservative verdict when a parent applicator can change that proof.
-	if ch.Property == v3.RequiredLabel && ch.Breaking && !breaking && changed {
+	if ch.Property == v3.RequiredLabel && ch.Breaking && !breaking && changed && !hidden {
 		breaking = true
 		for i := range uses {
 			if uses[i].Effect != equivalent {
@@ -331,7 +332,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 		}
 		return constraintEffect(added)
 	case v3.PropertiesLabel:
-		// A property edit belongs to the containing object. The new or
+		// a property edit belongs to the containing object. The new or
 		// removed child has no counterpart on the other side of the diff.
 		field := checks.next[ch.New]
 		if !added {
@@ -344,9 +345,8 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 			return equivalent
 		}
 		// on an open object the named request contract gains an accepted
-		// field. In a response the new declaration constrains that field.
-		// This also applies to references and composed schemas. Required
-		// membership has its own edit and compatibility check.
+		// field. In a response the new declaration constrains that field,
+		// including references and composed schemas. Check required separately.
 		if !added || (!restrictsProperties(old.AdditionalProperties.Value) &&
 			old.PatternProperties.Value == nil && old.UnevaluatedProperties.IsEmpty()) {
 			if a.flow == FlowInput {
@@ -369,7 +369,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 		} else if extra.B {
 			return unknownEffect
 		}
-		// A required addition on a closed object already carries this break.
+		// a required addition on a closed object already carries this break.
 		for _, v := range next.Required.Value {
 			if v.Value == ch.New {
 				return ""
@@ -378,6 +378,13 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 		return wider
 	case v3.EnumLabel:
 		if (old.Enum.IsEmpty() || next.Enum.IsEmpty()) && !checks.member.typeExcludes(old, next, a, b) {
+			wide, domain := a, next.Enum.ValueNode
+			if next.Enum.IsEmpty() {
+				wide, domain = b, old.Enum.ValueNode
+			}
+			if checks.coveredByEnum(wide, domain) {
+				return equivalent
+			}
 			return constraintEffect(old.Enum.IsEmpty())
 		}
 		side := a
@@ -400,7 +407,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 			after := next.Nullable.Value && !next.Type.IsEmpty() && !b.excludes(enumMember{value: null})
 			return booleanEffect(after, before)
 		}
-		// A dialect migration can encode the same nullability in type.
+		// a dialect migration can encode the same nullability in type.
 		fallthrough
 	case v3.TypeLabel:
 		if checks.sameFiniteDomain(old, next, a, b) {
@@ -434,7 +441,9 @@ func (checks *schemaChecks) sameFiniteDomain(old, next *base.Schema, a, b useSit
 	// the values are equal, but sibling enum masks are indexed by the
 	// member nodes in their own document. Keep each lookup on its side.
 	for i, v := range old.Enum.Value {
-		if a.excludes(enumMember{v.Value, old.RootNode, checks.oldMasks}) != b.excludes(enumMember{next.Enum.Value[i].Value, next.RootNode, checks.nextMasks}) {
+		before, knownBefore := a.exclusion(enumMember{v.Value, old.RootNode, checks.oldMasks})
+		after, knownAfter := b.exclusion(enumMember{next.Enum.Value[i].Value, next.RootNode, checks.nextMasks})
+		if !knownBefore || !knownAfter || before != after {
 			return false
 		}
 	}
@@ -448,7 +457,7 @@ func (checks *schemaChecks) boundEffect(ch *Change, old, next *base.Schema, a, b
 			return equivalent
 		}
 	}
-	// OpenAPI 3.0 uses switches on minimum and maximum. An absent
+	// in OpenAPI 3.0, switches qualify minimum and maximum. An absent
 	// switch has the same meaning as false.
 	if (ch.Property == v3.ExclusiveMinimumLabel || ch.Property == v3.ExclusiveMaximumLabel) && (a.graph.nullable || b.graph.nullable) {
 		if a.graph.nullable != b.graph.nullable {
@@ -546,6 +555,62 @@ type schemaChecks struct {
 	old, next           map[string]*base.SchemaProxy
 	oldMasks, nextMasks enumMasks
 	member              enumMember
+	covered             map[*yaml.Node]bool
+}
+
+// adding or removing a whole enum has no effect if the unrestricted side
+// already admits only its members. Share the proof across all member edits.
+func (checks *schemaChecks) coveredByEnum(wide useSite, domain *yaml.Node) bool {
+	if result, ok := checks.covered[wide.scope]; ok {
+		return result
+	}
+	types := booleanType | nullType | numberType | objectType | arrayType | stringType
+	var declaration *yaml.Node
+	var candidates []*yaml.Node
+	covered := wide.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
+		switch key {
+		case v3.TypeLabel:
+			if t, ok := wide.graph.types(n); ok {
+				types &= t
+			}
+		case v3.EnumLabel:
+			if v.Kind == yaml.SequenceNode && (candidates == nil || len(v.Content) < len(candidates)) {
+				declaration, candidates = n, v.Content
+			}
+		case v3.ConstLabel:
+			if !wide.graph.nullable {
+				declaration, candidates = nil, []*yaml.Node{v}
+			}
+		}
+		return false
+	})
+	if candidates == nil && types&^(booleanType|nullType) == 0 {
+		if types&booleanType != 0 {
+			candidates = append(candidates,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"})
+		}
+		if types&nullType != 0 {
+			candidates = append(candidates, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"})
+		}
+	}
+	if domain = utils.NodeAlias(domain); !covered && candidates != nil && domain != nil {
+		masks := make(enumMasks)
+		covered = true
+		for _, candidate := range candidates {
+			value := utils.NodeAlias(candidate)
+			if !masks.contains(declaration, domain, value, domain.Content) &&
+				!wide.excludes(enumMember{value, declaration, masks}) {
+				covered = false
+				break
+			}
+		}
+	}
+	if checks.covered == nil {
+		checks.covered = make(map[*yaml.Node]bool)
+	}
+	checks.covered[wide.scope] = covered
+	return covered
 }
 
 func exactFields(s *base.Schema) map[string]*base.SchemaProxy {
@@ -575,13 +640,13 @@ func (g *contractIndex) types(node *yaml.Node) (typeSet, bool) {
 	return w.declaredTypes(utils.NodeAlias(t), nullable != nil && strings.EqualFold(nullable.Value, "true"))
 }
 
-// A single schema comparison can produce many member edits. Intersect each
+// a single schema comparison can produce many member edits. Intersect each
 // sibling enum once per side, never sharing mutable state between comparisons.
 type enumMasks map[*yaml.Node]map[*yaml.Node]bool
 
 func (m enumMasks) contains(declaration, mask, value *yaml.Node, members []*yaml.Node) bool {
-	// A singleton (including const) only needs a pair comparison.
-	// Indexing an entire domain per rival makes a wide union quadratic.
+	// compare singletons directly to avoid indexing the entire domain
+	// for each rival in a wide union.
 	if len(members) == 1 {
 		other := utils.NodeAlias(members[0])
 		if value.ShortTag() == other.ShortTag() && !utils.IsNodeFloatValue(value) && !utils.IsNodeFloatValue(other) {
@@ -627,11 +692,19 @@ func (m enumMasks) contains(declaration, mask, value *yaml.Node, members []*yaml
 // excludes checks whether another conjunct rules out this member. Do not
 // search the declaration's own enum again for every changed value.
 func (s useSite) excludes(m enumMember) bool {
+	excluded, _ := s.exclusion(m)
+	return excluded
+}
+
+func (s useSite) exclusion(m enumMember) (excluded, known bool) {
 	m.value = utils.NodeAlias(m.value)
-	return s.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
-		accepts, known := m.matches(s.graph, n, key, v)
-		return known && !accepts
+	known = true
+	excluded = s.anyConjunct(func(n *yaml.Node, key string, v *yaml.Node) bool {
+		accepts, ok := m.conjunct(s.graph, n, key, v, true)
+		known = known && ok
+		return ok && !accepts
 	})
+	return excluded, excluded || known
 }
 
 // follow only constraints on the same instance. A property, item or
@@ -695,7 +768,7 @@ func literalType(n *yaml.Node) typeSet {
 	case "!!float":
 		x, ok := utils.ParseBoundedRat(n.Value)
 		if !ok {
-			// Test integrality from the digits without expanding a huge exponent.
+			// test integrality from the digits without expanding a huge exponent.
 			if !json.Valid([]byte(n.Value)) {
 				return 0
 			}
@@ -712,7 +785,7 @@ func literalType(n *yaml.Node) typeSet {
 	return stringType
 }
 
-// A bound matters only if the less restrictive side permits a value beyond
+// a bound matters only if the less restrictive side permits a value beyond
 // it at this use. The same declaration may have a stricter sibling elsewhere.
 func effectiveBound(ch *Change, old, next *yaml.Node, before, after useSite, narrowing bool) string {
 	wide, tight, declaration := before, ch.New, next
@@ -792,7 +865,7 @@ func boundExclusive(n *yaml.Node, key string, booleanFlags bool) bool {
 func (l useBound) accepts(v *yaml.Node) bool {
 	kind := literalType(v)
 	if kind == 0 {
-		// The token is numeric even when its exact value is unavailable.
+		// the token is numeric even when its exact value is unavailable.
 		return l.domain != numberType
 	}
 	if kind&l.domain == 0 {

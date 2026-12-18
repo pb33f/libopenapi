@@ -163,4 +163,6 @@ func TestHashSchemaNumberRetainsRoundedDigits(t *testing.T) {
 	require.NotEqual(t, hash("1.00000000000000010"), hash("1.0"))
 	require.NotEqual(t, hash("1e-400"), hash("0"))
 	require.Equal(t, hash("-1000000.00"), hash("-1e6"))
+	require.Equal(t, hash("9007199254740993"), hash("9_007_199_254_740_993.0_0"))
+	require.NotEqual(t, hash("9007199254740992"), hash("9_007_199_254_740_993.0_0"))
 }

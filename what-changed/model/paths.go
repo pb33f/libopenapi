@@ -242,5 +242,5 @@ func (d documentComparison) comparePaths(l, r any) *PathsChanges {
 // comparisons of references can leave all their edits with the declaration.
 // prune empty branches before storing them in a parent or sibling map.
 func (d documentComparison) emptyDelegated(c interface{ TotalChanges() int }) bool {
-	return d.indexes != nil && (d.indexes.examples != nil || d.indexes.external != nil) && c.TotalChanges() == 0
+	return d.indexes != nil && c.TotalChanges() == 0
 }

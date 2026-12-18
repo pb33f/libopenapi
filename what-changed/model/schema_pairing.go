@@ -8,8 +8,8 @@ import (
 	"math/bits"
 )
 
-// Pairing equal stable keys in source order minimizes the position tie-break.
-// It is globally optimal only if every pair also scores zero edits.
+// pairing equal stable keys in source order minimizes the position tie-break
+// but is globally optimal only if every pair also scores zero edits.
 func (c *schemaComparison) unchangedCompositionPairs(left, right []schemaCompositionEntry) []schemaCompositionPair {
 	byKey := make(map[string][]int, len(right))
 	for i := range right {
@@ -32,13 +32,12 @@ func (c *schemaComparison) unchangedCompositionPairs(left, right []schemaComposi
 	return pairs
 }
 
-// minimumCompositionAssignment uses the rectangular Hungarian algorithm.
-// Each row is matched once, and the smaller side is always the row axis.
-// The search takes O(rows² * columns) edge visits instead of enumerating
-// every permutation. Keep potentials and tentative costs per row or column.
+// minimumCompositionAssignment uses the rectangular Hungarian algorithm
+// to match each row once. Using the smaller side as rows bounds the search
+// to O(rows² * columns) edge visits with per-row and per-column scratch space.
 func minimumCompositionAssignment(matrix [][]schemaCompositionPairCandidate) []schemaCompositionPairCandidate {
 	rows, cols := len(matrix), len(matrix[0])
-	// Both axes are in source order, even after exact matches are removed.
+	// both axes are in source order, even after exact matches are removed.
 	swapped := matrix[0][0].left.position != matrix[0][1].left.position
 	left, right := rows, cols
 	if swapped {
@@ -54,7 +53,7 @@ func minimumCompositionAssignment(matrix [][]schemaCompositionPairCandidate) []s
 	breakBits := mismatchBits + uint(bits.Len(uint(maxBreaks)))
 	positionBits := uint(bits.Len(uint(right)))
 
-	// Pack the same priorities as schemaCompositionPairingIsBetter. Each
+	// pack the same priorities as schemaCompositionPairingIsBetter. Each
 	// field can hold its sum over all pairs. The last field rewards earlier
 	// left positions, then earlier right positions. A missing left position
 	// earns zero. Arbitrary precision keeps even very wide ties exact.
@@ -77,7 +76,7 @@ func minimumCompositionAssignment(matrix [][]schemaCompositionPairCandidate) []s
 		dst.Sub(dst, &tmp)
 	}
 
-	// Column zero is the root of the augmenting path. Index zero in
+	// column zero is the root of the augmenting path. Index zero in
 	// owner represents a free column.
 	u, v := make([]big.Int, rows+1), make([]big.Int, cols+1)
 	best := make([]big.Int, cols+1)

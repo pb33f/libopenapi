@@ -55,7 +55,11 @@ func (e *encoder) encode(n *yaml.Node) string {
 		}
 		fields := make([]string, 0, len(n.Content)/2)
 		for i := 0; i < len(n.Content); i += 2 {
-			key, _ := json.Marshal(n.Content[i].Value)
+			name := utils.NodeAlias(n.Content[i])
+			if name == nil || name.Kind != yaml.ScalarNode {
+				return ""
+			}
+			key, _ := json.Marshal(name.Value)
 			value := e.encode(n.Content[i+1])
 			if value == "" {
 				return ""
@@ -96,21 +100,20 @@ func (e *encoder) encode(n *yaml.Node) string {
 				return x.FloatString(digits)
 			}
 		}
-		if e.identity {
-			// preserve YAML-only scalars in comparison keys. These tokens
-			// cannot collide with a JSON value or appear in a JSON report.
-			switch strings.ToLower(n.Value) {
-			case ".inf", "+.inf", "-.inf", ".nan":
-				return n.ShortTag() + ":" + n.Value
-			}
+		if !e.identity {
+			return ""
 		}
-		return ""
 	case "!!null":
 		return "null"
 	case "!!bool":
 		return strings.ToLower(n.Value)
 	}
 	quoted, _ := json.Marshal(n.Value)
+	if e.identity && n.Kind == yaml.ScalarNode && n.ShortTag() != "!!str" {
+		// quote both parts so arbitrary tag text cannot imitate a sibling.
+		tag, _ := json.Marshal(n.ShortTag())
+		return string(tag) + ":" + string(quoted)
+	}
 	return string(quoted)
 }
 

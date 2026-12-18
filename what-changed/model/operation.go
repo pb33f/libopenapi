@@ -508,34 +508,47 @@ func checkServers(lServers, rServers low.NodeReference[[]low.ValueReference[*v3.
 func checkSecurity(lSecurity, rSecurity low.NodeReference[[]low.ValueReference[*base.SecurityRequirement]],
 	changes *[]*Change, oc any,
 ) {
-	// Multiple alternatives can require the same schemes with different
-	// scopes. Reserve exact matches before pairing the edited alternatives.
+	// alternatives are ORed. Keep the first authored index of each distinct
+	// alternative, including those with the same schemes but different scopes.
 	key := func(r *base.SecurityRequirement) string {
 		names := r.GetKeys()
 		sort.Strings(names)
 		return strings.Join(names, "|")
 	}
-	indices := make(map[string][]int, len(rSecurity.Value))
-	for i, entry := range rSecurity.Value {
-		name := key(entry.Value)
-		indices[name] = append(indices[name], i)
+	type alternative struct {
+		schemes string
+		hash    uint64
 	}
+	exact := make(map[alternative]int, len(rSecurity.Value))
 	matched := make([]bool, len(rSecurity.Value))
+	for i, entry := range rSecurity.Value {
+		id := alternative{key(entry.Value), entry.Value.Hash()}
+		if _, duplicate := exact[id]; duplicate {
+			matched[i] = true
+			continue
+		}
+		exact[id] = i
+	}
 	var unmatched []int
 	for i, entry := range lSecurity.Value {
-		name := key(entry.Value)
-		candidates := indices[name]
-		found := false
-		for k, j := range candidates {
-			if low.AreEqual(entry.Value, rSecurity.Value[j].Value) {
+		id := alternative{key(entry.Value), entry.Value.Hash()}
+		if j, seen := exact[id]; seen {
+			if j >= 0 {
 				matched[j] = true
-				indices[name] = append(candidates[:k], candidates[k+1:]...)
-				found = true
-				break
 			}
+			continue
 		}
-		if !found {
-			unmatched = append(unmatched, i)
+		exact[id] = -1 // only on the left
+		unmatched = append(unmatched, i)
+	}
+	// pair edited alternatives in source order after reserving exact matches.
+	indices := make(map[string][]int)
+	if len(unmatched) > 0 {
+		for i, entry := range rSecurity.Value {
+			if !matched[i] {
+				name := key(entry.Value)
+				indices[name] = append(indices[name], i)
+			}
 		}
 	}
 

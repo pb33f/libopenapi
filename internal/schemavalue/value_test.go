@@ -35,6 +35,27 @@ func TestEncodeYAMLLiterals(t *testing.T) {
 	require.Equal(t, "1e900000", Encode(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: "1e900000"}))
 }
 
+func TestCompoundLiteralIdentity(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(`- &name alpha
+- &renamed alpha
+- {*name: 1, x: .inf}
+- {*renamed: 1, x: .inf}
+- {alpha: 1, x: .inf}
+- {d: 2026-01-01, s: "2026-01-01"}
+- {d: "2026-01-01", s: 2026-01-01}
+- {d: !custom abc}
+- {d: !!binary abc}
+`), &doc))
+	values := doc.Content[0].Content
+	ids := IDs(values)
+	require.Equal(t, ids[2], ids[3])
+	require.Equal(t, ids[2], ids[4])
+	require.NotEqual(t, ids[5], ids[6])
+	require.NotEqual(t, ids[7], ids[8])
+	require.JSONEq(t, `{"d":"abc"}`, Encode(values[7]))
+}
+
 func TestEncodeAliasLimits(t *testing.T) {
 	var doc yaml.Node
 	require.NoError(t, yaml.Unmarshal([]byte("&loop [*loop]"), &doc))
@@ -52,8 +73,9 @@ func TestIDsSeparateUnsupportedAndOutOfRangeLiterals(t *testing.T) {
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: token}
 	}
 	missing := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Value: "n"}}}
-	nonJSON := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Value: "n"}, float(".inf")}}
+	nonJSON := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Value: "n"}, float(".inf")}}
 	require.Empty(t, Encode(missing))
+	require.Empty(t, Encode(&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.SequenceNode}, float("1")}}))
 	require.Empty(t, Encode(nonJSON))
 	ids := IDs([]*yaml.Node{float("1.0"), float("1e0"), float("1e401"), float("1e401"), float("2e401"), nil, nil, nonJSON})
 	require.Equal(t, ids[0], ids[1])
