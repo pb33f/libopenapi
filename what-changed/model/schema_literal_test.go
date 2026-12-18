@@ -4,6 +4,7 @@
 package model
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/pb33f/libopenapi/datamodel/low/base"
@@ -52,5 +53,17 @@ func TestCompareLargeJSONExponents(t *testing.T) {
 		require.Equal(t, 1, ch.TotalBreakingChanges())
 		require.Equal(t, tt.a, ch.GetAllChanges()[0].Original)
 		require.Equal(t, tt.b, ch.GetAllChanges()[0].New)
+	}
+}
+
+func TestOverflowTokenIsNumericInSchemaHashes(t *testing.T) {
+	for _, field := range []string{`"enum":[%s]`, `"examples":[%s]`, `"const":%s`, `"default":%s`} {
+		doc := func(token string) string {
+			return fmt.Sprintf(`{"openapi":"3.1.0","info":{"title":"Limits","version":"1"},"paths":{"/item":{"post":{"requestBody":{"content":{"application/json":{"schema":{%s}}}},"responses":{"204":{"description":"ok"}}}}}}`, fmt.Sprintf(field, token))
+		}
+		require.Nil(t, compareUsageDocuments(t, doc("1e400"), doc("10e399")), field)
+		change := compareUsageDocuments(t, doc("1e400"), doc(`"1e400"`))
+		require.NotNil(t, change, field)
+		require.NotZero(t, change.TotalChanges())
 	}
 }

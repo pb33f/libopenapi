@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
-	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1372,15 +1371,18 @@ func scalarTagAndValueForHash(n *yaml.Node, normalizeNumericScalars bool) (strin
 	if n.Kind != yaml.ScalarNode {
 		return n.Tag, n.Value
 	}
-	if !normalizeNumericScalars {
-		return n.Tag, n.Value
+	// Out-of-range JSON numbers have a constructible string tag in the
+	// public tree. Their hash must still distinguish them from quoted text.
+	tag := n.Tag
+	if tag == "!!str" && utils.IsNodeFloatValue(n) {
+		tag = "!!float"
 	}
-	if n.Tag != "!!int" && n.Tag != "!!float" {
-		return n.Tag, n.Value
+	if !normalizeNumericScalars || tag != "!!int" && tag != "!!float" {
+		return tag, n.Value
 	}
-	rat, ok := new(big.Rat).SetString(n.Value)
+	rat, ok := utils.ParseBoundedRat(n.Value)
 	if !ok {
-		return n.Tag, n.Value
+		return tag, n.Value
 	}
 	return "!!number", rat.RatString()
 }
