@@ -334,15 +334,23 @@ type traceMark struct {
 	routes uint8
 }
 
-// below a property, the scope stays fixed. Remember each form of overlap
-// by vertex and use the full key for other scopes and negated branches.
+// Keep direct references separate from routes below a property. These
+// common cases only need a bit per vertex. Use full keys for other routes.
 func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute) bool {
-	if r.branch == nil && r.nested && !r.exactOne && !r.negated && r.scope == start {
-		m := &t.marks[parent.id]
-		bit := uint8(1) << r.mask
-		if r.uncertain {
-			bit = 1 << unresolved
+	const directRoute uint8 = 1 << (deferredGuard + 1)
+	var bit uint8
+	if r.branch == nil && !r.exactOne && !r.negated && r.scope == start {
+		if r.nested {
+			bit = 1 << r.mask
+			if r.uncertain {
+				bit = 1 << unresolved
+			}
+		} else if !r.uncertain && r.mask == unmasked && r.overlap == 0 {
+			bit = directRoute
 		}
+	}
+	if bit != 0 {
+		m := &t.marks[parent.id]
 		if m.routes&bit != 0 {
 			return true
 		}
@@ -415,6 +423,21 @@ func (m *retargetMatch) unrelated(owner string, path []useEdge) bool {
 // Keep sibling fields distinct when a union can mask or invert one
 // route. A direct or disjoint sibling still needs its own proof.
 func competingFields(root *useVertex, nested bool) map[*useVertex]bool {
+	// The walk stops at properties. When every reference is a direct
+	// field there is no intervening union that can change its proof.
+	if !slices.ContainsFunc(root.edges, func(e useEdge) bool {
+		if e.key != v3.RefLabel || e.object != schemaObject {
+			return false
+		}
+		for _, parent := range e.parent.edges {
+			if parent.object == schemaObject && parent.key != v3.PropertiesLabel {
+				return true
+			}
+		}
+		return false
+	}) {
+		return nil
+	}
 	// Distinguish an overlap from a oneOf that can invert a witness.
 	type guard uint8
 	const (
