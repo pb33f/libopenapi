@@ -223,11 +223,6 @@ func (r contractRoute) ascend(e useEdge, throughRef bool) contractRoute {
 		r.negated = !r.negated
 		r.nested = true
 	case v3.OneOfLabel, v3.AnyOfLabel:
-		// two properties of the same owner may cover different values
-		// through the same reference. Keep the union as part of the route.
-		if throughRef && !r.nested && e.guard != unmasked {
-			r.branch = e.parent
-		}
 		if e.key == v3.OneOfLabel && (e.guard == complement || e.guard == fullyMasked) {
 			r.exactOne = true
 		}
@@ -417,10 +412,65 @@ func (m *retargetMatch) unrelated(owner string, path []useEdge) bool {
 	return to != nil && to != m.target
 }
 
+// Keep sibling fields distinct when a union can mask or invert one
+// route. A direct or disjoint sibling still needs its own proof.
+func competingFields(root *useVertex) map[*useVertex]bool {
+	type field struct {
+		vertex  *useVertex
+		guarded bool
+	}
+	var owners map[*useVertex][]field
+	var competing, visited map[*useVertex]bool
+	var follow func(*useVertex, bool)
+	follow = func(v *useVertex, guarded bool) {
+		if prev, ok := visited[v]; ok && (prev || !guarded) {
+			return
+		}
+		if visited == nil {
+			visited = make(map[*useVertex]bool)
+		}
+		visited[v] = guarded
+		for _, edge := range v.edges {
+			if edge.object != schemaObject {
+				continue
+			}
+			switch edge.key {
+			case v3.RefLabel, v3.AllOfLabel:
+				follow(edge.parent, guarded)
+			case v3.AnyOfLabel, v3.OneOfLabel:
+				follow(edge.parent, guarded || edge.guard != unmasked)
+			case v3.PropertiesLabel:
+				if owners == nil {
+					owners = make(map[*useVertex][]field)
+				}
+				owners[edge.parent] = append(owners[edge.parent], field{v, guarded})
+			}
+		}
+	}
+	for _, e := range root.edges {
+		if e.key == v3.RefLabel && e.object == schemaObject && len(e.parent.edges) > 0 && e.parent.edges[0].object == schemaObject {
+			follow(e.parent, false)
+		}
+	}
+	for _, group := range owners {
+		if len(group) < 2 || !slices.ContainsFunc(group, func(f field) bool { return f.guarded }) {
+			continue
+		}
+		if competing == nil {
+			competing = make(map[*useVertex]bool)
+		}
+		for _, f := range group {
+			competing[f.vertex] = true
+		}
+	}
+	return competing
+}
+
 // walk back to each operation. Once paths meet at a shared reference with
 // identical constraints, its ancestors need to be expanded only once.
 func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch) []useSite {
 	node := root.node
+	competing := competingFields(root)
 	t := g.takeScratch()
 	path, refs, sites := t.path[:0], t.refs[:0], t.sites[:0]
 	var visit func(*useVertex, contractRoute)
@@ -434,6 +484,9 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 				g.wide[e.overlap].resolve(g, &e)
 			}
 			next := r.ascend(e, len(refs) != 0)
+			if competing != nil && competing[e.parent] {
+				next.branch = e.parent
+			}
 			if e.object == pathItemObject && e.key == v3.ParametersLabel && g.fullyOverridden(e.parent.node, n.node) {
 				// retain the path declaration and its location. No operation
 				// uses its constraints in this revision.
@@ -450,7 +503,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 			}
 			path = append(path, e)
 			if e.parent == nil {
-				site := g.site(t, node, path, len(refs) > 0, next, match != nil || next.branch != nil && next.nested && len(refs) > 1)
+				site := g.site(t, node, path, len(refs) > 0, next, match != nil)
 				// only the new reference chain is part of a retained use.
 				if !g.original && len(refs) > 0 {
 					site.refs = t.chain(refs, len(sites))
@@ -575,8 +628,24 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 	if !r.negated && (r.uncertain || r.mask == possibleMask) && r.mask != fullyMasked {
 		site.union = memberUnion(path)
 	}
+	// Find the property containing a union even across reference aliases.
+	// Branch indexes are not stable when a union is reordered.
+	branch, owner := -1, -1
+	if r.branch != nil && r.nested && referenced {
+		for i, e := range path {
+			if e.parent == r.branch {
+				branch = i
+			}
+			if branch >= 0 && i > branch && e.key == v3.RefLabel {
+				if i > branch+1 {
+					owner = i
+				}
+				break
+			}
+		}
+	}
 	var outer *useVertex
-	if referenced && !qualify && !g.aliases && r.scope == node {
+	if referenced && owner < 0 && !qualify && !g.aliases && r.scope == node {
 		for i := len(path) - 1; i >= 0; i-- {
 			if path[i].key == v3.RefLabel {
 				if path[i].object == schemaObject {
@@ -676,7 +745,20 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 	}
 	// an outer reference can lead to different constraints on two
 	// properties. Keep the real source pointer and qualify the identity.
-	if nested.Len() > 0 {
+	if owner >= 0 && nested.Len() == 0 && !qualify {
+		nested.WriteString(path[owner].name)
+		for j := owner - 1; j > branch; j-- {
+			e := path[j]
+			if isOrderInsensitiveSchemaCompositionLabel(e.key) {
+				continue
+			}
+			writePointer(&nested, e.key)
+			if e.name != "" {
+				writePointer(&nested, e.name)
+			}
+		}
+		site.identity += nested.String()
+	} else if nested.Len() > 0 {
 		site.identity += "#" + nested.String()
 	} else if qualify {
 		// one operation can reach the same declaration through many
