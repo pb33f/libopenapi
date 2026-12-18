@@ -99,8 +99,12 @@ func (c *BreakingRulesConfig) Merge(override *BreakingRulesConfig) {
 	c.invalidateCache()
 	// Keep the origin of each inherited action with this configuration.
 	// A later reset of the package defaults must not turn it into an override.
+	if len(override.inherited) == 0 {
+		return
+	}
+	rules := c.directionalRules()
 	for name, incoming := range override.inherited {
-		rule := c.GetRule(name, "")
+		rule := rules[name]
 		if rule == nil {
 			continue
 		}
