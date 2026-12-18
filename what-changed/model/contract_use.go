@@ -414,53 +414,81 @@ func (m *retargetMatch) unrelated(owner string, path []useEdge) bool {
 
 // Keep sibling fields distinct when a union can mask or invert one
 // route. A direct or disjoint sibling still needs its own proof.
-func competingFields(root *useVertex) map[*useVertex]bool {
-	type field struct {
-		vertex  *useVertex
-		guarded bool
-	}
-	var owners map[*useVertex][]field
-	var competing, visited map[*useVertex]bool
-	var follow func(*useVertex, bool)
-	follow = func(v *useVertex, guarded bool) {
-		if prev, ok := visited[v]; ok && (prev || !guarded) {
+func competingFields(root *useVertex, nested bool) map[*useVertex]bool {
+	// Distinguish an overlap from a oneOf that can invert a witness.
+	type guard uint8
+	const (
+		direct guard = iota
+		overlap
+		mayInvert
+	)
+	var owners map[*useVertex][]*useVertex
+	var visited map[*useVertex]guard
+	var competing map[*useVertex]bool
+	var follow func(*useVertex, guard)
+	follow = func(v *useVertex, kind guard) {
+		prev, seen := visited[v]
+		if seen && prev >= kind {
 			return
 		}
 		if visited == nil {
-			visited = make(map[*useVertex]bool)
+			visited = make(map[*useVertex]guard)
 		}
-		visited[v] = guarded
-		for _, edge := range v.edges {
-			if edge.object != schemaObject {
+		visited[v] = kind
+		for _, e := range v.edges {
+			if e.object != schemaObject {
 				continue
 			}
-			switch edge.key {
+			switch e.key {
 			case v3.RefLabel, v3.AllOfLabel:
-				follow(edge.parent, guarded)
-			case v3.AnyOfLabel, v3.OneOfLabel:
-				follow(edge.parent, guarded || edge.guard != unmasked)
-			case v3.PropertiesLabel:
-				if owners == nil {
-					owners = make(map[*useVertex][]field)
+				follow(e.parent, kind)
+			case v3.OneOfLabel, v3.AnyOfLabel:
+				next := kind
+				if e.guard != unmasked {
+					next = max(next, overlap)
+					if e.key == v3.OneOfLabel && e.guard != complement {
+						next = mayInvert
+					}
 				}
-				owners[edge.parent] = append(owners[edge.parent], field{v, guarded})
+				follow(e.parent, next)
+			case v3.PropertiesLabel:
+				if !seen {
+					if owners == nil {
+						owners = make(map[*useVertex][]*useVertex)
+					}
+					owners[e.parent] = append(owners[e.parent], v)
+				}
 			}
 		}
 	}
 	for _, e := range root.edges {
 		if e.key == v3.RefLabel && e.object == schemaObject && len(e.parent.edges) > 0 && e.parent.edges[0].object == schemaObject {
-			follow(e.parent, false)
+			follow(e.parent, direct)
 		}
 	}
 	for _, group := range owners {
-		if len(group) < 2 || !slices.ContainsFunc(group, func(f field) bool { return f.guarded }) {
+		if len(group) < 2 {
+			continue
+		}
+		// At an enclosing object a direct field proves a stronger result
+		// than one possibly masked anyOf. A proven complement has a
+		// separate polarity already. Unresolved oneOf proofs must survive.
+		guarded := 0
+		mayReverse := false
+		for _, v := range group {
+			if visited[v] != direct {
+				guarded++
+			}
+			mayReverse = mayReverse || visited[v] == mayInvert
+		}
+		if guarded == 0 || nested && guarded == 1 && !mayReverse {
 			continue
 		}
 		if competing == nil {
 			competing = make(map[*useVertex]bool)
 		}
-		for _, f := range group {
-			competing[f.vertex] = true
+		for _, v := range group {
+			competing[v] = true
 		}
 	}
 	return competing
@@ -470,7 +498,7 @@ func competingFields(root *useVertex) map[*useVertex]bool {
 // identical constraints, its ancestors need to be expanded only once.
 func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch) []useSite {
 	node := root.node
-	competing := competingFields(root)
+	competing := competingFields(root, nested)
 	t := g.takeScratch()
 	path, refs, sites := t.path[:0], t.refs[:0], t.sites[:0]
 	var visit func(*useVertex, contractRoute)
