@@ -241,3 +241,20 @@ func FuzzParse(f *testing.F) {
 		checkParse(t, data)
 	})
 }
+
+func TestParseDocumentConstructibleNumericTokens(t *testing.T) {
+	input := `[-0,18446744073709551615,1e20,1e400,"1e400"]`
+	root, ok := ParseDocument([]byte(input))
+	require.True(t, ok)
+	nodes := root.Content[0].Content
+	require.Len(t, nodes, 5)
+	for i, expected := range []string{"!!float", "!!int", "!!float", "!!str", "!!str"} {
+		n := nodes[i]
+		require.Equal(t, expected, n.Tag)
+		var value any
+		require.NoError(t, n.Decode(&value))
+		require.Equal(t, []string{"-0", "18446744073709551615", "1e20", "1e400", "1e400"}[i], n.Value)
+	}
+	require.Zero(t, nodes[3].Style)
+	require.Equal(t, yaml.DoubleQuotedStyle, nodes[4].Style)
+}
