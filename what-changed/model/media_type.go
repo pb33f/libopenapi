@@ -171,5 +171,8 @@ func (d documentComparison) compareMediaTypes(l, r *v3.MediaType) *MediaTypeChan
 
 	mc.ExtensionChanges = CompareExtensions(l.Extensions, r.Extensions)
 	mc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(mc) {
+		return nil
+	}
 	return mc
 }

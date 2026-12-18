@@ -415,6 +415,9 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 	}
 	CheckProperties(props)
 	oc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(oc) {
+		return nil
+	}
 	return oc
 }
 

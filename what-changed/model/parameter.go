@@ -363,6 +363,9 @@ func (d documentComparison) compareParameters(l, r any) *ParameterChanges {
 
 	pc.PropertyChanges = NewPropertyChanges(changes)
 	pc.ExtensionChanges = CompareExtensions(lext, rext)
+	if d.emptyDelegated(pc) {
+		return nil
+	}
 	return pc
 }
 

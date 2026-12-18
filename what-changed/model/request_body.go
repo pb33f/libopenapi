@@ -85,5 +85,8 @@ func (d documentComparison) compareRequestBodies(l, r *v3.RequestBody) *RequestB
 		&changes, v3.ContentLabel, d.compareMediaTypes)
 	rbc.ExtensionChanges = CompareExtensions(l.Extensions, r.Extensions)
 	rbc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(rbc) {
+		return nil
+	}
 	return rbc
 }
