@@ -720,3 +720,67 @@ func TestEnumMemberLocalConjunctionAndOuterGuard(t *testing.T) {
 	require.Zero(t, c.TotalBreakingChanges())
 	require.Equal(t, equivalent, c.GetAllChanges()[0].GetUses()[0].Effect)
 }
+
+func TestMemberOnReferencedObjectUsesPropertyWitness(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	for _, union := range []string{"anyOf", "oneOf"} {
+		for _, tc := range []struct {
+			rival  string
+			covers bool
+		}{
+			{"{type: object, properties: {kind: {enum: [gold,bronze]}}}", false},
+			{"{type: object, properties: {kind: {enum: [silver,bronze]}}}", true},
+			{"{type: object}", true},
+		} {
+			schema := "{" + union + ": [" + ref + ", " + tc.rival + "]}"
+			op := strings.ReplaceAll(usageShared, ref, schema)
+			left := usageSpec(op, "    Widget: {type: object, properties: {kind: {type: string, enum: [gold, silver]}}}")
+			right := strings.Replace(left, "gold, silver", "gold", 1)
+			for _, add := range []bool{false, true} {
+				a, b := left, right
+				if add {
+					a, b = b, a
+				}
+				change := compareUsageDocuments(t, a, b).GetAllChanges()[0]
+				require.Len(t, change.GetUses(), 2)
+				want := constraintEffect(!add)
+				if tc.covers {
+					want = equivalent
+					if union == "oneOf" {
+						want = constraintEffect(add)
+					}
+				}
+				for _, u := range change.GetUses() {
+					require.Equal(t, want, u.Effect, schema)
+					require.Equal(t, want == narrower && u.Flow == FlowInput || want == wider && u.Flow == FlowOutput, u.Breaking)
+				}
+				require.Equal(t, want != equivalent, change.Breaking)
+			}
+		}
+	}
+}
+
+func TestMemberUnionRoutesKeepIndependentProofs(t *testing.T) {
+	for _, union := range []string{"anyOf", "oneOf"} {
+		field := func(key, cover string) string {
+			return key + ": {" + union + ": [{$ref: '#/components/schemas/Widget'}, {type: string, enum: [" + cover + "]}]}"
+		}
+		a, b := field("a", "silver"), field("b", "bronze")
+		for _, props := range []string{a + ", " + b, b + ", " + a} {
+			left := usageSpec(strings.ReplaceAll(usageRequestOnly, "Widget", "Outer"), "    Outer: {type: object, properties: {"+props+"}}\n    Widget: {type: string, enum: [gold, silver]}")
+			change := compareUsageDocuments(t, left, strings.Replace(left, "gold, silver", "gold", 1)).GetAllChanges()[0]
+			require.True(t, change.Breaking, props)
+			uses := change.GetUses()
+			require.Len(t, uses, 2)
+			require.Contains(t, uses[0].Identity, "/properties/a/")
+			require.Contains(t, uses[1].Identity, "/properties/b/")
+			require.Equal(t, uses[0].At, uses[1].At)
+			if union == "oneOf" {
+				require.Equal(t, wider, uses[0].Effect)
+			} else {
+				require.Equal(t, equivalent, uses[0].Effect)
+			}
+			require.Equal(t, narrower, uses[1].Effect)
+		}
+	}
+}
