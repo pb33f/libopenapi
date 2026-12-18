@@ -62,12 +62,29 @@ func changedMember(ch *Change, before, after *yaml.Node, left, right enumMasks) 
 }
 
 func (m enumMember) effect(a, b useSite) (string, bool) {
-	left := memberCheck{enumMember: m, graph: a.graph}
+	// A cached owner walk starts one instance above the property.
+	// Project the witness through that field in *every* branch, including
+	// the rival. A scalar alone would fail both object type checks.
+	var field string
+	if a.scope == nil || b.scope == nil {
+		if a.scope != b.scope {
+			return unknownEffect, false
+		}
+		v := a.graph.vertices[m.declaration]
+		if v == nil {
+			v = b.graph.vertices[m.declaration]
+		}
+		if v == nil || len(v.edges) != 1 || v.edges[0].key != v3.PropertiesLabel || v.edges[0].name == "" {
+			return unknownEffect, false
+		}
+		field = v.edges[0].name
+	}
+	left := memberCheck{enumMember: m, graph: a.graph, field: field}
 	was, ok := left.accepts(a.union)
 	if !ok {
 		return unknownEffect, false
 	}
-	right := memberCheck{enumMember: m, graph: b.graph}
+	right := memberCheck{enumMember: m, graph: b.graph, field: field}
 	now, ok := right.accepts(b.union)
 	if !ok {
 		return unknownEffect, false
@@ -79,6 +96,7 @@ type membership struct{ accepts, known bool }
 
 type memberCheck struct {
 	enumMember
+	field string
 	graph *contractIndex
 	seen  map[*yaml.Node]membership
 }
@@ -145,12 +163,40 @@ func (c *memberCheck) accepts(n *yaml.Node) (bool, bool) {
 			if strings.HasPrefix(key, "x-") {
 				continue
 			}
+			if c.field != "" {
+				if accepted, ok := c.objectField(n, key, v); !accepted || !ok {
+					return accepted, ok
+				}
+				continue
+			}
 			if accepted, ok := c.matches(c.graph, n, key, v); !accepted || !ok {
 				return accepted, ok
 			}
 		}
 	}
 	return true, true
+}
+
+// objectField proves the effect for an object whose only constrained
+// key is the changed field. Other assertions can distinguish objects
+// containing the same member, so they require the ordinary overlap proof.
+func (c *memberCheck) objectField(n *yaml.Node, key string, v *yaml.Node) (bool, bool) {
+	switch key {
+	case v3.TypeLabel:
+		types, ok := c.graph.types(n)
+		return types&objectType != 0, ok
+	case v3.PropertiesLabel:
+		if v.Kind != yaml.MappingNode || len(v.Content) != 2 || v.Content[0].Value != c.field {
+			return false, false
+		}
+		child := memberCheck{enumMember: c.enumMember, graph: c.graph}
+		return child.accepts(v.Content[1])
+	case v3.RequiredLabel:
+		if v.Kind == yaml.SequenceNode && len(v.Content) == 1 && v.Content[0].Value == c.field {
+			return true, true
+		}
+	}
+	return false, false
 }
 
 // matches tests one assertion. An unknown assertion cannot establish

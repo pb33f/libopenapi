@@ -202,6 +202,7 @@ type useSite struct {
 // contractRoute tracks constraints that can affect the same value. A property
 // or item starts a new instance, but polarity still follows every ancestor.
 type contractRoute struct {
+	branch                               *useVertex
 	scope                                *yaml.Node
 	nested, negated, uncertain, exactOne bool
 	mask                                 unionGuard
@@ -222,6 +223,11 @@ func (r contractRoute) ascend(e useEdge, throughRef bool) contractRoute {
 		r.negated = !r.negated
 		r.nested = true
 	case v3.OneOfLabel, v3.AnyOfLabel:
+		// two properties of the same owner may cover different values
+		// through the same reference. Keep the union as part of the route.
+		if throughRef && !r.nested {
+			r.branch = e.parent
+		}
 		if e.key == v3.OneOfLabel && (e.guard == complement || e.guard == fullyMasked) {
 			r.exactOne = true
 		}
@@ -336,7 +342,7 @@ type traceMark struct {
 // Below a property, the scope stays fixed. Remember each form of overlap
 // by vertex and use the full key for other scopes and negated branches.
 func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute) bool {
-	if r.nested && !r.exactOne && !r.negated && r.scope == start {
+	if r.branch == nil && r.nested && !r.exactOne && !r.negated && r.scope == start {
 		m := &t.marks[parent.id]
 		bit := uint8(1) << r.mask
 		if r.uncertain {
@@ -444,7 +450,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 			}
 			path = append(path, e)
 			if e.parent == nil {
-				site := g.site(t, node, path, len(refs) > 0, next, match != nil)
+				site := g.site(t, node, path, len(refs) > 0, next, match != nil || next.branch != nil && next.nested && len(refs) > 1)
 				// Only the new reference chain is part of a retained use.
 				if !g.original && len(refs) > 0 {
 					site.refs = t.chain(refs, len(sites))
