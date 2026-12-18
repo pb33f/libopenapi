@@ -1204,6 +1204,53 @@ info:
 	assert.Nil(t, result)
 }
 
+func TestSmallLocalBatchChecksResolvedAndAuthoredPaths(t *testing.T) {
+	idx := &SpecIndex{specAbsolutePath: "/spec/api.yaml"}
+	for _, tc := range []struct {
+		ref   Reference
+		local bool
+	}{
+		{Reference{FullDefinition: "#/components/schemas/A"}, true},
+		{Reference{FullDefinition: "/spec/api.yaml#/components/schemas/A"}, true},
+		{Reference{FullDefinition: "https://example.org/items.yaml"}, false},
+		{Reference{FullDefinition: "/spec/api.yaml#anchor"}, false},
+		{Reference{FullDefinition: "#/a#/b"}, false},
+		{Reference{FullDefinition: "/spec/other.yaml#/item", RawRef: "#/item"}, false},
+		{Reference{FullDefinition: "#/item", RawRef: "other.yaml#/item"}, false},
+	} {
+		assert.Equal(t, tc.local && !preserveLegacyRefOrder, idx.smallLocalBatch([]*Reference{&tc.ref, &tc.ref}))
+	}
+}
+
+func TestSmallLocalReferenceBatchKeepsPositions(t *testing.T) {
+	var root yaml.Node
+	assert.NoError(t, yaml.Unmarshal([]byte(`openapi: 3.1.0
+info: {title: test, version: v1}
+paths: {}
+components:
+  schemas:
+    A: {type: string}
+    B: {type: integer}`), &root))
+	idx := NewSpecIndex(&root)
+	var refs []*Reference
+	for _, name := range []string{"B", "unknown", "A", "B"} {
+		path := "#/components/schemas/" + name
+		refs = append(refs, &Reference{FullDefinition: path, Definition: path, RawRef: path})
+	}
+	results := idx.resolveComponentRefs(context.Background(), refs)
+	assert.Len(t, results, len(refs))
+	for i, r := range results {
+		if !preserveLegacyRefOrder {
+			assert.Equal(t, i, r.pos)
+		}
+		if r.pos == 1 {
+			assert.Nil(t, r.ref)
+		} else if assert.NotNil(t, r.ref) {
+			assert.Equal(t, refs[r.pos].Definition, r.ref.Definition)
+		}
+	}
+}
+
 func TestSpecIndex_ExtractComponentsFromRefs_NotFoundAsync(t *testing.T) {
 	yml := `openapi: 3.0.0
 info:

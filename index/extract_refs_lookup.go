@@ -154,10 +154,31 @@ func (index *SpecIndex) lookupComponentRef(ctx context.Context, ref *Reference) 
 	return index.locateRef(ctx, ref)
 }
 
+func (index *SpecIndex) smallLocalBatch(refs []*Reference) bool {
+	if len(refs) > 4 || preserveLegacyRefOrder {
+		return false
+	}
+	for _, ref := range refs {
+		// FullDefinition is the lookup key. Callers can supply it without
+		// RawRef, and a local fragment can resolve under a different base.
+		base, pointer, ok := strings.Cut(ref.FullDefinition, "#/")
+		if !ok || strings.Contains(pointer, "#/") || base != "" && base != index.specAbsolutePath || isExternalReference(ref) {
+			return false
+		}
+	}
+	return true
+}
+
 func (index *SpecIndex) resolveComponentRefs(ctx context.Context, refsToCheck []*Reference) []indexedRef {
-	// A single reference needs neither duplicate suppression nor a worker.
-	if len(refsToCheck) == 1 {
-		return []indexedRef{{ref: index.lookupComponentRef(ctx, refsToCheck[0])}}
+	// Resolving a handful of in-document references costs less than
+	// scheduling workers and sorting their results. Keep external lookups
+	// concurrent and honor callers that opted into legacy completion order.
+	if len(refsToCheck) == 1 || index.smallLocalBatch(refsToCheck) {
+		results := make([]indexedRef, len(refsToCheck))
+		for i, ref := range refsToCheck {
+			results[i] = indexedRef{ref: index.lookupComponentRef(ctx, ref), pos: i}
+		}
+		return results
 	}
 	var wg sync.WaitGroup
 	var sfGroup singleflight.Group
