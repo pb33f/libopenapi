@@ -568,6 +568,7 @@ func checkSecurity(lSecurity, rSecurity low.NodeReference[[]low.ValueReference[*
 		}
 		var edits []*Change
 		CreateChange(&edits, ObjectRemoved, strings.Join(entry.Value.GetKeys(), ", "), entry.ValueNode, nil, removedBreaking, entry.Value, nil)
+		edits[0].SecurityRequirementIndex = &i
 		secChanges = append(secChanges, &SecurityRequirementChanges{PropertyChanges: NewPropertyChanges(edits)})
 	}
 	for j, entry := range rSecurity.Value {
