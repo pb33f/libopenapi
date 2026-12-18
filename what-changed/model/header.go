@@ -305,5 +305,8 @@ func (d documentComparison) compareHeaders(l, r any) *HeaderChanges {
 	}
 	CheckProperties(props)
 	hc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(hc) {
+		return nil
+	}
 	return hc
 }

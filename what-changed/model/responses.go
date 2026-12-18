@@ -149,5 +149,8 @@ func (d documentComparison) compareResponses(l, r any) *ResponsesChanges {
 	}
 
 	rc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(rc) {
+		return nil
+	}
 	return rc
 }

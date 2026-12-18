@@ -232,6 +232,9 @@ func (d documentComparison) comparePathItems(l, r any) *PathItemChanges {
 
 	CheckProperties(props)
 	pc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(pc) {
+		return nil
+	}
 	return pc
 }
 
