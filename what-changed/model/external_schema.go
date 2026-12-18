@@ -201,6 +201,7 @@ func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
 			if changes == nil {
 				changes = make(map[string]*SchemaChanges)
 			}
+			ch.externalTarget = b.Node
 			changes[name] = ch
 			for _, edit := range ch.GetAllChanges() {
 				edit.SchemaResource = name

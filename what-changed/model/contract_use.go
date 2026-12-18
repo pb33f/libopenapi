@@ -1,4 +1,4 @@
-// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package model
@@ -51,7 +51,7 @@ type ChangeUse struct {
 	References []string       `json:"references,omitempty" yaml:"references,omitempty"`
 }
 
-// Each edge is a field and optional map key or array index. Backlinks let a
+// each edge is a field and optional map key or array index. Backlinks let a
 // comparison materialize only the paths leading to an actual edit.
 type useEdge struct {
 	parent    *useVertex
@@ -61,7 +61,7 @@ type useEdge struct {
 	key, name string
 }
 
-// Incoming edges point directly at their parent. The dense id lets each
+// incoming edges point directly at their parent. The dense id lets each
 // worker track cycles without a node lookup at every step.
 type useVertex struct {
 	node             *yaml.Node
@@ -92,7 +92,7 @@ type contractIndex struct {
 	scratch     []*traceScratch
 }
 
-// Only recycle storage for small graphs. Large documents own their blocks
+// only recycle storage for small graphs. Large documents own their blocks
 // until the comparison finishes, without increasing the pool's working set.
 const vertexBlock = 32
 
@@ -115,7 +115,7 @@ func indexContract(idx *index.SpecIndex) *contractIndex {
 	return g
 }
 
-// All workers have finished. No returned change refers to the graph. Drop
+// all workers have finished. No returned change refers to the graph. Drop
 // every source pointer and any unused portion of a published reference chain.
 func (g *contractIndex) release() {
 	if g != nil && g.reset() {
@@ -225,7 +225,7 @@ func (r contractRoute) ascend(e useEdge, throughRef bool) contractRoute {
 	case v3.OneOfLabel, v3.AnyOfLabel:
 		// two properties of the same owner may cover different values
 		// through the same reference. Keep the union as part of the route.
-		if throughRef && !r.nested {
+		if throughRef && !r.nested && e.guard != unmasked {
 			r.branch = e.parent
 		}
 		if e.key == v3.OneOfLabel && (e.guard == complement || e.guard == fullyMasked) {
@@ -256,7 +256,7 @@ func (r contractRoute) ascend(e useEdge, throughRef bool) contractRoute {
 	return r
 }
 
-// Collect the uses once for all direct fields of a referenced object. Their
+// collect the uses once for all direct fields of a referenced object. Their
 // value constraints are independent, but their outer route and location are
 // identical. Inline fields retain their own pointer, so never share these.
 func (g *contractIndex) sites(node *yaml.Node) []useSite {
@@ -283,7 +283,7 @@ func (g *contractIndex) sites(node *yaml.Node) []useSite {
 	return g.trace(v, false, nil)
 }
 
-// Each concurrent traversal owns its scratch space. The index and its
+// each concurrent traversal owns its scratch space. The index and its
 // buffers live only for the duration of a single document comparison.
 type traceScratch struct {
 	marks   []traceMark
@@ -297,7 +297,7 @@ type traceScratch struct {
 	used    int
 }
 
-// Buffers contain pointers into the document. Keep them on the index so
+// buffers contain pointers into the document. Keep them on the index so
 // the garbage collector can release both immediately after comparison.
 func (g *contractIndex) takeScratch() *traceScratch {
 	g.scratchMu.Lock()
@@ -305,7 +305,7 @@ func (g *contractIndex) takeScratch() *traceScratch {
 	if n := len(g.scratch); n != 0 {
 		t := g.scratch[n-1]
 		g.scratch = g.scratch[:n-1]
-		// The previous document may have had fewer vertices.
+		// the previous document may have had fewer vertices.
 		if len(t.marks) < len(g.vertices) {
 			t.marks = make([]traceMark, len(g.vertices))
 		}
@@ -314,7 +314,7 @@ func (g *contractIndex) takeScratch() *traceScratch {
 	return &traceScratch{marks: make([]traceMark, max(vertexBlock, len(g.vertices)))}
 }
 
-// Give each reference chain a disjoint, capacity-limited slice. On large
+// give each reference chain a disjoint, capacity-limited slice. On large
 // walks, back many short chains with one allocation. Published slots are
 // never overwritten, including when the worker starts another traversal.
 func (t *traceScratch) chain(refs []string, count int) []string {
@@ -339,7 +339,7 @@ type traceMark struct {
 	routes uint8
 }
 
-// Below a property, the scope stays fixed. Remember each form of overlap
+// below a property, the scope stays fixed. Remember each form of overlap
 // by vertex and use the full key for other scopes and negated branches.
 func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute) bool {
 	if r.branch == nil && r.nested && !r.exactOne && !r.negated && r.scope == start {
@@ -417,7 +417,7 @@ func (m *retargetMatch) unrelated(owner string, path []useEdge) bool {
 	return to != nil && to != m.target
 }
 
-// Walk back to each operation. Once paths meet at a shared reference with
+// walk back to each operation. Once paths meet at a shared reference with
 // identical constraints, its ancestors need to be expanded only once.
 func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch) []useSite {
 	node := root.node
@@ -435,7 +435,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 			}
 			next := r.ascend(e, len(refs) != 0)
 			if e.object == pathItemObject && e.key == v3.ParametersLabel && g.fullyOverridden(e.parent.node, n.node) {
-				// Retain the path declaration and its location. No operation
+				// retain the path declaration and its location. No operation
 				// uses its constraints in this revision.
 				next.mask, next.uncertain = fullyMasked, false
 			}
@@ -451,7 +451,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 			path = append(path, e)
 			if e.parent == nil {
 				site := g.site(t, node, path, len(refs) > 0, next, match != nil || next.branch != nil && next.nested && len(refs) > 1)
-				// Only the new reference chain is part of a retained use.
+				// only the new reference chain is part of a retained use.
 				if !g.original && len(refs) > 0 {
 					site.refs = t.chain(refs, len(sites))
 				}
@@ -463,7 +463,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 			if e.key == v3.RefLabel {
 				refs = refs[:len(refs)-1]
 				if match != nil && n == root && len(root.edges) > 1 {
-					// Each incoming reference can be a different field that
+					// each incoming reference can be a different field that
 					// switched targets. Merge equivalent routes only within it.
 					t.resetRoutes()
 				}
@@ -473,7 +473,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 	}
 	visit(root, contractRoute{scope: node, nested: nested, uncertain: root.unsafeScope})
 	if nested {
-		// Bind the actual property node when the edit is evaluated.
+		// bind the actual property node when the edit is evaluated.
 		for i := range sites {
 			sites[i].scope = nil
 		}
@@ -511,7 +511,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 	return result
 }
 
-// Use only references resolved by the walk. A cycle or missing target
+// use only references resolved by the walk. A cycle or missing target
 // cannot prove that an operation overrides the path parameter.
 func (g *contractIndex) parameterIdentity(node *yaml.Node) (string, string) {
 	for remaining := len(g.targets); node != nil; remaining-- {
@@ -674,12 +674,12 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 		key.WriteString(site.at[paramEnd:])
 		site.identity = key.String()
 	}
-	// An outer reference can lead to different constraints on two
+	// an outer reference can lead to different constraints on two
 	// properties. Keep the real source pointer and qualify the identity.
 	if nested.Len() > 0 {
 		site.identity += "#" + nested.String()
 	} else if qualify {
-		// One operation can reach the same declaration through many
+		// one operation can reach the same declaration through many
 		// reference chains. Qualify only the field in its nearest owner.
 		for i := 1; i < len(path); i++ {
 			if path[i].key != v3.RefLabel {

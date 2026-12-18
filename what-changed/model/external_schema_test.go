@@ -208,6 +208,8 @@ func TestExternalAliasesAndRenamedTargets(t *testing.T) {
 	changes := d.compareExternalSchemas()
 	require.Len(t, changes, 1)
 	require.Contains(t, changes, "stock.yaml")
+	require.Equal(t, "integer", usageField(changes["stock.yaml"].ExternalTarget(), "type").Value)
+	require.Nil(t, (*SchemaChanges)(nil).ExternalTarget())
 	require.Empty(t, d.compareExternalSchemas(), "a registered target must not be compared twice")
 	edit := changes["stock.yaml"].GetAllChanges()[0]
 	require.Equal(t, "type", edit.Property)
