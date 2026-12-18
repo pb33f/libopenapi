@@ -123,6 +123,7 @@ type Change struct {
 
 	// SecurityRequirementIndex identifies the paired revised requirement
 	// for scope changes, including removals with no new source position.
+	// A removed whole requirement uses its original index.
 	SecurityRequirementIndex *int `json:"-" yaml:"-"`
 	// ParameterIn distinguishes additions and removals of same-name
 	// parameters at different locations on one operation or path.

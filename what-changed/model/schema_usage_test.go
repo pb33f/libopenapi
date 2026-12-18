@@ -451,3 +451,11 @@ func TestScopeRemovalKeepsRevisedRequirementIndex(t *testing.T) {
 		require.Equal(t, new(1), changes[0].SecurityRequirementIndex)
 	}
 }
+
+func TestRepeatedSecurityAlternativesKeepRemovalSlots(t *testing.T) {
+	const doc = "openapi: 3.1.0\ninfo: {title: api, version: '1'}\npaths: {}\nsecurity: "
+	changes := compareUsageDocuments(t, doc+"[{oauth: [read]}, {key: []}, {oauth: [write]}]", doc+"[{key: []}]").GetAllChanges()
+	require.Len(t, changes, 2)
+	require.Equal(t, new(0), changes[0].SecurityRequirementIndex)
+	require.Equal(t, new(2), changes[1].SecurityRequirementIndex)
+}
