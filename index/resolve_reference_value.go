@@ -59,7 +59,7 @@ func resolveLocalJSONPointer(docData map[string]interface{}, ref string) interfa
 	var current interface{} = docData
 
 	for _, rawSegment := range segments {
-		segment := decodeJSONPointerToken(rawSegment)
+		segment := DecodeJSONPointerToken(rawSegment)
 		switch node := current.(type) {
 		case map[string]interface{}:
 			next, ok := node[segment]
@@ -81,7 +81,9 @@ func resolveLocalJSONPointer(docData map[string]interface{}, ref string) interfa
 	return current
 }
 
-func decodeJSONPointerToken(token string) string {
+// DecodeJSONPointerToken decodes one URI fragment token. It expands percent
+// escapes before ~1 and ~0, and preserves invalid percent escapes as written.
+func DecodeJSONPointerToken(token string) string {
 	if strings.Contains(token, "%") {
 		decoded, err := url.PathUnescape(token)
 		if err == nil {

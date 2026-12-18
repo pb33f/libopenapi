@@ -809,3 +809,125 @@ func TestMergeSelectedDefaultRules(t *testing.T) {
 	require.Nil(t, selected.Schema)
 	require.NotNil(t, selected.Encoding)
 }
+
+func TestUnknownEnumMemberCannotProveEquivalence(t *testing.T) {
+	for _, tc := range []struct{ before, after string }{
+		{"type: number, enum: [1e10000, 1]", "type: number, enum: [1e10000, 1], maximum: 10"},
+		{"type: number, enum: [.inf]", "type: string, enum: [.inf]"},
+	} {
+		build := func(body string) string { return usageSpec(usageRequestOnly, "    Widget: {"+body+"}") }
+		ch := compareUsageDocuments(t, build(tc.before), build(tc.after)).GetAllChanges()[0]
+		require.NotEqual(t, equivalent, ch.GetUses()[0].Effect)
+		require.True(t, ch.Breaking)
+	}
+}
+
+func TestMergedMediaReferencesKeepBothFlows(t *testing.T) {
+	const media = `      requestBody:
+        <<: &media
+          content: {application/json: {schema: {$ref: '#/components/schemas/Widget'}}}
+      responses: {'204': {description: ok}}
+  /lookup:
+    get:
+      responses:
+        '200':
+          description: ok
+          <<: *media`
+	before := usageSpec(media, "    Widget: {type: string, enum: [gold]}")
+	changes := compareUsageDocuments(t, before, strings.Replace(before, "[gold]", "[gold, silver]", 1))
+	require.Equal(t, 1, changes.TotalBreakingChanges())
+	uses := changes.GetAllChanges()[0].GetUses()
+	require.Len(t, uses, 2)
+	require.Contains(t, uses[0].At, "/~1lookup/get/responses/200/")
+	require.Equal(t, FlowOutput, uses[0].Flow)
+	require.True(t, uses[0].Breaking)
+	require.Contains(t, uses[1].At, "/~1widgets/post/requestBody/")
+	require.Equal(t, FlowInput, uses[1].Flow)
+	require.False(t, uses[1].Breaking)
+}
+
+func TestMergedSchemaRetainsUnsafeScope(t *testing.T) {
+	for _, assertion := range []string{"discriminator: {propertyName: kind}", "unevaluatedProperties: false", "$dynamicRef: '#fallback'"} {
+		before := usageSpec(usageResponseOnly, "    Derived: &base {"+assertion+"}\n    Widget:\n      <<: *base\n      minProperties: 1")
+		ch := compareUsageDocuments(t, before, strings.Replace(before, "minProperties: 1", "minProperties: 2", 1)).GetAllChanges()[0]
+		require.Equal(t, unknownEffect, ch.GetUses()[0].Effect, assertion)
+	}
+}
+
+func TestUnchangedSiblingPreservesFiniteDomain(t *testing.T) {
+	for _, sibling := range []string{"format: int32", "readOnly: false", "multipleOf: 1", "pattern: p"} {
+		before := usageSpec(usageRequestOnly, "    Widget: {type: number, enum: [1,2], "+sibling+"}")
+		ch := compareUsageDocuments(t, before, strings.Replace(before, "type: number", "type: integer", 1)).GetAllChanges()[0]
+		require.Equal(t, equivalent, ch.GetUses()[0].Effect, sibling)
+		require.False(t, ch.Breaking)
+	}
+}
+
+func TestRequiredSharedHiddenFields(t *testing.T) {
+	for _, tc := range []struct{ flag, input, output string }{
+		{"readOnly", equivalent, narrower}, {"writeOnly", wider, equivalent},
+	} {
+		left := usageSpec(usageShared, "    Widget: {type: object, properties: {id: {type: integer, "+tc.flag+": true}}}")
+		right := strings.Replace(left, "properties:", "required: [id], properties:", 1)
+		if tc.flag == "writeOnly" {
+			left, right = right, left
+		}
+		for _, omit := range []bool{true, false} {
+			doc := CompareDocumentsWithOptions(buildUsageDocument(t, left), buildUsageDocument(t, right), ComparisonOptions{OmitUses: omit})
+			require.Zero(t, doc.TotalBreakingChanges(), tc.flag)
+			ch := doc.GetAllChanges()[0]
+			require.False(t, ch.Breaking)
+			if !omit {
+				uses := ch.GetUses()
+				require.Len(t, uses, 2)
+				require.Equal(t, tc.input, uses[0].Effect)
+				require.Equal(t, tc.output, uses[1].Effect)
+				require.False(t, uses[0].Breaking || uses[1].Breaking)
+			}
+			require.Equal(t, 1, compareUsageDocuments(t, right, left).TotalBreakingChanges())
+		}
+	}
+}
+
+func TestWholeEnumAgainstFiniteUse(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	for _, tc := range []struct {
+		typ, values, sibling string
+		unchanged            bool
+	}{
+		{"string", "a,b,c", "enum: [a,b]", true},
+		{"string", "a,b,c", "enum: [a,d]", false},
+		{"string", "a,b", "enum: [a,b,3]", true},
+		{"string", "a,b", "const: a", true},
+		{"boolean", "true,false", "", true},
+		{"boolean", "true", "", false},
+		{"boolean", "'true',false", "", false},
+		{"[boolean, 'null']", "true,false", "", false},
+		{"[boolean, 'null']", "true,false,null", "", true},
+		{"'null'", "null", "", true},
+		{"string", "a,b", "", false},
+	} {
+		op := usageShared
+		if tc.sibling != "" {
+			op = strings.ReplaceAll(op, ref, "{allOf: ["+ref+", {"+tc.sibling+"}]}")
+		}
+		left := usageSpec(op, "    Widget: {type: "+tc.typ+"}")
+		right := usageSpec(op, "    Widget: {type: "+tc.typ+", enum: ["+tc.values+"]}")
+		for _, effect := range []string{narrower, wider} {
+			changes := compareUsageDocuments(t, left, right).GetAllChanges()
+			require.Len(t, changes, strings.Count(tc.values, ",")+1)
+			for _, ch := range changes {
+				require.Equal(t, !tc.unchanged, ch.Breaking, tc)
+				require.Len(t, ch.GetUses(), 2)
+				for _, use := range ch.GetUses() {
+					want := effect
+					if tc.unchanged {
+						want = equivalent
+					}
+					require.Equal(t, want, use.Effect, tc)
+				}
+			}
+			left, right = right, left
+		}
+	}
+}

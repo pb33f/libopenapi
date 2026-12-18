@@ -356,7 +356,7 @@ func hashSchemaNumber(h *maphash.Hash, label string, value float64, node *yaml.N
 	raw := utils.NodeAlias(node).Value
 	// remove only fractional padding. Leading zeros can carry YAML
 	// octal semantics. Exponents and rounded decimals need the exact path.
-	if raw != string(short) && len(raw) <= 32 && strings.IndexByte(raw, '.') >= 0 && !strings.ContainsAny(raw, "eE") {
+	if raw != string(short) && len(raw) <= 32 && strings.IndexByte(raw, '.') >= 0 && !strings.ContainsAny(raw, "eE_") {
 		raw = strings.TrimSuffix(strings.TrimRight(raw, "0"), ".")
 	}
 	if raw != string(short) {

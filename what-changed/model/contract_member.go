@@ -15,7 +15,7 @@ import (
 	"github.com/pb33f/libopenapi/utils"
 )
 
-// A changed enum member is a concrete witness. Follow only applicators on
+// a changed enum member is a concrete witness. Follow only applicators on
 // that same value. An enclosing union on a different object needs its own proof.
 func (g *contractIndex) memberUnion(path []useEdge) (*yaml.Node, bool) {
 	var scope *yaml.Node
@@ -36,7 +36,7 @@ func (g *contractIndex) memberUnion(path []useEdge) (*yaml.Node, bool) {
 		case v3.RefLabel, v3.AllOfLabel:
 			if scope != nil && (e.key != v3.RefLabel || len(e.parent.node.Content) > 2) {
 				if nested {
-					// An annotated reference or singleton allOf adds no assertion.
+					// an annotated reference or singleton allOf adds no assertion.
 					if !simpleShape(e.parent.node, e.key, "examples", "default", "$comment") ||
 						e.key == v3.AllOfLabel && len(usageField(e.parent.node, e.key).Content) != 1 {
 						enclosing = true
@@ -45,8 +45,8 @@ func (g *contractIndex) memberUnion(path []useEdge) (*yaml.Node, bool) {
 					scope = e.parent.node
 				}
 			}
-		case v3.PropertiesLabel, v3.ItemsLabel, v3.AdditionalPropertiesLabel, v3.PrefixItemsLabel:
-			// A scalar witness cannot establish that its enclosing object
+		case v3.PropertiesLabel, v3.PatternPropertiesLabel, v3.ItemsLabel, v3.AdditionalPropertiesLabel, v3.PrefixItemsLabel:
+			// a scalar witness cannot establish that its enclosing object
 			// or array also passes another constraint on that field.
 			if scope == nil {
 				return nil, false
@@ -63,7 +63,9 @@ func (g *contractIndex) memberUnion(path []useEdge) (*yaml.Node, bool) {
 				case v3.RefLabel, v3.DynamicRefLabel, v3.AllOfLabel, v3.AnyOfLabel, v3.OneOfLabel,
 					v3.NotLabel, v3.IfLabel, v3.PatternPropertiesLabel, v3.DependentSchemasLabel,
 					v3.ContainsLabel, v3.ConstLabel, v3.EnumLabel:
-					enclosing = true
+					if key != v3.PatternPropertiesLabel || e.key != key || len(usageField(e.parent.node, key).Content) != 2 {
+						enclosing = true
+					}
 				}
 			}
 			nested = true
@@ -91,13 +93,18 @@ func changedMember(ch *Change, before, after *yaml.Node, left, right enumMasks) 
 }
 
 func (m enumMember) effect(a, b useSite) (string, bool) {
-	// A cached owner walk starts one instance above the property.
-	// Project the witness through that field in *every* branch, including
-	// the rival. A scalar alone would fail both object type checks.
+	// project the field into every branch when starting at its cached
+	// owner. A scalar alone would fail both object type checks.
 	var field string
 	var owner *yaml.Node
 	if a.scope == nil || b.scope == nil {
 		if a.scope != b.scope {
+			return unknownEffect, false
+		}
+		// projecting a field onto the rivals requires the same enclosing
+		// applicator in both documents.
+		if (usageField(a.union, v3.AnyOfLabel) != nil) != (usageField(b.union, v3.AnyOfLabel) != nil) ||
+			(usageField(a.union, v3.OneOfLabel) != nil) != (usageField(b.union, v3.OneOfLabel) != nil) {
 			return unknownEffect, false
 		}
 		v := a.graph.vertices[m.declaration]
@@ -123,10 +130,15 @@ func (m enumMember) effect(a, b useSite) (string, bool) {
 	if left.partial || right.partial {
 		// an optional sibling permits both a match and a non-match on
 		// the rival. Under oneOf these flip in opposite directions.
-		if branches := usageField(a.union, v3.OneOfLabel); branches != nil && len(branches.Content) == 2 && was != now {
-			return replaced, true
+		if branches := usageField(a.union, v3.OneOfLabel); branches != nil {
+			if was != now {
+				return booleanEffect(!was, !now), true
+			}
+			if left.partial && right.partial {
+				return replaced, true
+			}
 		}
-		if branches := usageField(a.union, v3.AnyOfLabel); branches != nil && len(branches.Content) == 2 && was && now {
+		if usageField(a.union, v3.AnyOfLabel) != nil && was && now && left.partial != right.partial {
 			return constraintEffect(a.graph.vertices[m.declaration] != nil), true
 		}
 		return unknownEffect, false
@@ -134,7 +146,7 @@ func (m enumMember) effect(a, b useSite) (string, bool) {
 	return booleanEffect(!was, !now), true
 }
 
-// Replacing a type can exclude a literal even when removing the last
+// replacing a type can exclude a literal even when removing the last
 // enum restriction would normally widen the domain (and vice versa).
 func (m enumMember) typeExcludes(old, next *base.Schema, a, b useSite) bool {
 	if m.value == nil {
@@ -148,8 +160,8 @@ func (m enumMember) typeExcludes(old, next *base.Schema, a, b useSite) bool {
 	return ok && valid && (x&^y)&literalType(m.value) != 0
 }
 
-// unionEffect checks a changed literal or a pair of opposing type witnesses.
-// Unknown lets the caller fall back to its ordinary branch guard.
+// unionEffect checks a changed literal or a pair of opposing type witnesses,
+// leaving the ordinary branch guard in place when the result is unknown.
 func (checks *schemaChecks) unionEffect(property string, old, next *base.Schema, a, b useSite) (string, bool) {
 	switch property {
 	case v3.EnumLabel:
@@ -158,7 +170,7 @@ func (checks *schemaChecks) unionEffect(property string, old, next *base.Schema,
 			return m.effect(a, b)
 		}
 	case v3.TypeLabel:
-		// A cached object scope would need a complete object witness.
+		// a cached object scope would need a complete object witness.
 		if a.scope == nil || b.scope == nil {
 			return unknownEffect, false
 		}
@@ -173,12 +185,12 @@ func (checks *schemaChecks) unionEffect(property string, old, next *base.Schema,
 	return unknownEffect, false
 }
 
-// A type replacement needs evidence in both directions. Check a value
+// a type replacement needs evidence in both directions. Check a value
 // of the changed branch that the opposite type excludes, then require
 // the whole union to lose it. A rival may still accept the same value.
 func losesTypeValue(a, b useSite, before *yaml.Node, removed typeSet, masks enumMasks) bool {
 	if candidates := usageField(before, v3.EnumLabel); candidates != nil {
-		// Reuse the declaration's indexed intersections. A rival can
+		// reuse the declaration's indexed intersections. A rival can
 		// cover every literal except the last, in any order.
 		for _, value := range candidates.Content {
 			member := enumMember{value: utils.NodeAlias(value), declaration: before, masks: masks}
@@ -228,8 +240,8 @@ type memberCheck struct {
 	seen    map[*yaml.Node]membership
 }
 
-// memoize shared targets only for this literal and this document.
-// The initial unknown entry stops a cycle before a result is available.
+// memoize shared targets for this literal and document, using an initial
+// unknown entry to stop cycles.
 func (c *memberCheck) target(n *yaml.Node) (bool, bool) {
 	if result, ok := c.seen[n]; ok {
 		c.partial = c.partial || result.partial
@@ -249,7 +261,7 @@ func (c *memberCheck) target(n *yaml.Node) (bool, bool) {
 
 // count matches instead of inferring the effect from a single branch.
 func (c *memberCheck) accepts(n *yaml.Node) (bool, bool) {
-	// A rejected rival contributes no partial coverage, regardless of
+	// a rejected rival contributes no partial coverage, regardless of
 	// the order in which its keywords appear.
 	prior := c.partial
 	accepted, known := c.check(n)
@@ -283,19 +295,31 @@ func (c *memberCheck) check(n *yaml.Node) (bool, bool) {
 			if v.Kind != yaml.SequenceNode || len(v.Content) == 0 {
 				return false, false
 			}
-			count := 0
+			prior := c.partial
+			count, partial := 0, 0
 			for _, branch := range v.Content {
+				c.partial = false
 				accepted, ok := c.accepts(branch)
 				if !ok {
 					return false, false
 				}
 				if accepted {
 					count++
+					if c.partial {
+						partial++
+					}
 				}
 			}
-			if count == 0 || key == v3.OneOfLabel && count != 1 || key == v3.AllOfLabel && count != len(v.Content) {
+			// only unconditional matches prove rejection by oneOf. A single
+			// optional match can disappear when a sibling changes value.
+			definite := count - partial
+			if count == 0 || key == v3.OneOfLabel && definite > 1 || key == v3.AllOfLabel && count != len(v.Content) {
 				return false, true
 			}
+			if key == v3.OneOfLabel && partial > 1 {
+				return false, false
+			}
+			c.partial = prior || partial > 0 && (key != v3.AnyOfLabel || definite == 0)
 		case "description", "title", "example", "examples", "deprecated", "default", "nullable":
 		case v3.ReadOnlyLabel, v3.WriteOnlyLabel:
 			if !strings.EqualFold(v.Value, "false") {
@@ -410,6 +434,12 @@ func closedObject(n *yaml.Node) bool {
 // matches tests one assertion. An unknown assertion cannot establish
 // membership, but an independent conjunct may still prove exclusion.
 func (m enumMember) matches(g *contractIndex, n *yaml.Node, key string, v *yaml.Node) (bool, bool) {
+	return m.conjunct(g, n, key, v, false)
+}
+
+// unchanged sibling keywords cannot expose a difference between two equal
+// finite domains. A rival branch instead needs proof of every assertion.
+func (m enumMember) conjunct(g *contractIndex, n *yaml.Node, key string, v *yaml.Node, ignoreOther bool) (bool, bool) {
 	switch key {
 	case v3.TypeLabel:
 		types, ok := g.types(n)
@@ -443,6 +473,6 @@ func (m enumMember) matches(g *contractIndex, n *yaml.Node, key string, v *yaml.
 		lower := key == v3.MinimumLabel || key == v3.ExclusiveMinimumLabel
 		return (order > 0) == lower, ok
 	default:
-		return false, false
+		return ignoreOther, ignoreOther
 	}
 }

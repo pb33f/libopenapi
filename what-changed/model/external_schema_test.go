@@ -6,11 +6,15 @@ package model
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel"
@@ -95,6 +99,9 @@ func TestExternalComponentReportedAtOneOwner(t *testing.T) {
 		require.Equal(t, 1, changes.TotalChanges())
 		require.Equal(t, 1, changes.TotalBreakingChanges())
 		require.Len(t, changes.GetAllChanges()[0].GetUses(), len(refs))
+		if changes.PathsChanges != nil {
+			require.Nil(t, changes.ExternalSchemaChanges)
+		}
 	}
 }
 
@@ -249,7 +256,7 @@ func TestExternalSchemaOwnershipCollisions(t *testing.T) {
 	refs[0].Node = nil
 	// A direct external file is not a component of the entry document.
 	result := externalComparison{after: map[*yaml.Node]*yaml.Node{refs[1].Node: second.Node}}
-	result.recordDirectComponents(idx, map[string]*SchemaChanges{"stock.yaml": {}})
+	result.recordDirectComponents(&lazyContract{idx: idx}, map[string]*SchemaChanges{"stock.yaml": {}})
 	require.Empty(t, result.direct)
 }
 
@@ -629,5 +636,286 @@ func TestExternalRequiredWithoutCompatibleDialectStaysConservative(t *testing.T)
 		require.Len(t, changes, 1)
 		require.True(t, changes[0].Breaking)
 		require.Equal(t, unknownEffect, changes[0].GetUses()[0].Effect)
+	}
+}
+
+func TestNamedComponentPointerKeepsOneEdit(t *testing.T) {
+	for _, tc := range []struct{ token, name string }{
+		{"User~1Admin", "User/Admin"}, {"User~0Admin", "User~Admin"}, {"User%20Admin", "User Admin"},
+		{"User~01Admin", "User~1Admin"},
+	} {
+		t.Run(tc.token, func(t *testing.T) {
+			for _, alias := range []bool{false, true} {
+				build := func(limit string) *v3.Document {
+					op := strings.ReplaceAll(usageShared, "Widget", tc.token)
+					schemas := "    '" + tc.name + "': {type: string, minLength: " + limit + "}"
+					if alias {
+						op = usageShared
+						schemas += "\n    Widget: {$ref: '#/components/schemas/" + tc.token + "'}"
+					}
+					cfg := datamodel.NewDocumentConfiguration()
+					cfg.UseSchemaQuickHash = true
+					return namedContractDocumentWithConfig(t, usageSpec(op, schemas), nil, cfg)
+				}
+				doc := CompareDocuments(build("1"), build("5"))
+				require.Equal(t, 1, doc.TotalChanges(), "alias %t", alias)
+				require.Nil(t, doc.PathsChanges)
+				ch := doc.ComponentsChanges.SchemaChanges[tc.name].GetAllChanges()[0]
+				require.Len(t, ch.GetUses(), 2)
+				require.True(t, ch.Breaking)
+			}
+		})
+	}
+}
+
+func TestExternalComponentSharedAcrossFilesKeepsResource(t *testing.T) {
+	const stock = "./inventory.yaml#/components/schemas/Stock"
+	const order = "./orders.yaml#/components/schemas/Order"
+	op := strings.Replace(usageResponseOnly, "#/components/schemas/Widget", stock, 1) +
+		"\n  /orders:\n    post:\n" + strings.Replace(usageRequestOnly, "#/components/schemas/Widget", order, 1)
+	for _, quick := range []bool{false, true} {
+		load := func(values string) *v3.Document {
+			cfg := datamodel.NewDocumentConfiguration()
+			cfg.UseSchemaQuickHash = quick
+			return namedContractDocumentWithConfig(t, usageSpec(op, "    Widget: {}"), map[string]string{
+				"inventory.yaml": usageSpec(usageUnused, "    Stock: {type: string, enum: ["+values+"]}"),
+				"orders.yaml":    usageSpec(usageUnused, "    Order: {type: object, properties: {stock: {$ref: '"+stock+"'}}}"),
+			}, cfg)
+		}
+		doc := CompareDocuments(load("ready"), load("ready, late"))
+		require.Equal(t, 1, doc.TotalChanges())
+		require.Nil(t, doc.PathsChanges)
+		require.Len(t, doc.ExternalSchemaChanges, 1)
+		ch := doc.GetAllChanges()[0]
+		require.Equal(t, stock, ch.SchemaResource)
+		require.Contains(t, ch.Path, "Stock")
+		uses := ch.GetUses()
+		require.Len(t, uses, 2)
+		require.Equal(t, []string{order, stock}, uses[0].References)
+		require.Equal(t, []string{stock}, uses[1].References)
+	}
+}
+
+func TestSwitchToExternalReferenceKeepsEntryLocation(t *testing.T) {
+	const ref = "{$ref: './ext.yaml#/components/schemas/Remote'}"
+	load := func(schema string) *v3.Document {
+		cfg := datamodel.NewDocumentConfiguration()
+		cfg.UseSchemaQuickHash = true
+		op := strings.Replace(usageRequestOnly, "{$ref: '#/components/schemas/Widget'}", schema, 1)
+		return namedContractDocumentWithConfig(t, usageSpec(op, "    Widget: {type: integer}\n    Other: "+ref),
+			map[string]string{"ext.yaml": usageSpec(usageUnused, "    Remote: {type: string}")}, cfg)
+	}
+	for _, before := range []string{"{type: integer}", "{$ref: '#/components/schemas/Widget'}"} {
+		doc := CompareDocuments(load(before), load(ref))
+		require.NotEmpty(t, doc.GetAllChanges())
+		for _, ch := range doc.GetAllChanges() {
+			require.Empty(t, ch.SchemaResource)
+			require.NotContains(t, ch.Path, "Remote", ch.Property)
+		}
+	}
+}
+
+func TestQuickHashPrunesDelegatedLocalPaths(t *testing.T) {
+	load := func(description string) *v3.Document {
+		cfg := datamodel.NewDocumentConfiguration()
+		cfg.UseSchemaQuickHash = true
+		return namedContractDocumentWithConfig(t, usageSpec(usageResponseOnly, "    Widget: {type: string, description: "+description+"}"), nil, cfg)
+	}
+	doc := CompareDocuments(load("old"), load("new"))
+	require.Equal(t, 1, doc.TotalChanges())
+	require.Nil(t, doc.PathsChanges)
+}
+
+func TestMergedExternalMediaKeepsOneOwner(t *testing.T) {
+	const ref = "./shared.yaml#/components/schemas/Widget"
+	const paths = `      requestBody:
+        <<: &media
+          content: {application/json: {schema: {$ref: './shared.yaml#/components/schemas/Widget'}}}
+      responses:
+        '200':
+          <<: *media
+          description: OK`
+	load := func(values string) *v3.Document {
+		cfg := datamodel.NewDocumentConfiguration()
+		cfg.UseSchemaQuickHash = true
+		return namedContractDocumentWithConfig(t, usageSpec(paths, "    Local: {}"), map[string]string{
+			"shared.yaml": usageSpec(usageUnused, "    Widget: {type: string, enum: ["+values+"]}"),
+		}, cfg)
+	}
+	for _, omit := range []bool{true, false} {
+		report := CompareDocumentsWithOptions(load("one"), load("one,two"), ComparisonOptions{OmitUses: omit})
+		require.Equal(t, 1, report.TotalChanges())
+		require.Contains(t, report.ExternalSchemaChanges, ref)
+		require.Nil(t, report.PathsChanges)
+		ch := report.GetAllChanges()[0]
+		require.True(t, ch.Breaking)
+		require.Equal(t, ref, ch.SchemaResource)
+		if !omit {
+			require.Len(t, ch.GetUses(), 2)
+		}
+	}
+}
+
+func TestDynamicInputSharesLoadedExternalOutput(t *testing.T) {
+	const name = "types.yaml#/components/schemas/Widget"
+	for _, pair := range [][2]string{{name, name}, {"./" + name, name}, {name, "./" + name}} {
+		ref, dynamic := pair[0], pair[1]
+		for _, quick := range []bool{true, false} {
+			op := strings.ReplaceAll(usageShared, "#/components/schemas/Widget", ref)
+			op = strings.Replace(op, "$ref: '"+ref+"'", "$dynamicRef: '"+dynamic+"'", 1)
+			doc := func(fields string) *v3.Document {
+				cfg := datamodel.NewDocumentConfiguration()
+				cfg.UseSchemaQuickHash = quick
+				external := usageSpec(usageResponseOnly, usageWidget(fields))
+				return namedContractDocumentWithConfig(t, usageSpec(op, "    Local: {}"), map[string]string{"types.yaml": external}, cfg)
+			}
+			before, after := doc("name"), doc("name, id")
+			for _, omit := range []bool{false, true} {
+				report := CompareDocumentsWithOptions(before, after, ComparisonOptions{OmitUses: omit})
+				require.Equal(t, 1, report.TotalChanges())
+				require.Equal(t, 1, report.TotalBreakingChanges(), dynamic)
+				require.Contains(t, report.ExternalSchemaChanges, ref)
+				require.Nil(t, report.PathsChanges)
+				if !omit {
+					uses := report.GetAllChanges()[0].GetUses()
+					require.Len(t, uses, 2)
+					require.Equal(t, FlowInput, uses[0].Flow)
+					require.Equal(t, unknownEffect, uses[0].Effect)
+					require.Equal(t, []string{dynamic}, uses[0].References)
+					require.Equal(t, FlowOutput, uses[1].Flow)
+				}
+			}
+		}
+	}
+}
+
+func TestDynamicReferenceUsesEnclosingResource(t *testing.T) {
+	const ref = "./types.yaml#/components/schemas/Widget"
+	for _, tc := range []struct {
+		base, dynamic string
+		shared        bool
+	}{
+		{"root.json", ref, true},
+		{"alt/root.json", ref, false},
+		{"alt/root.json", "../types.yaml#/components/schemas/Widget", true},
+		{"root.json", "alt/../types.yaml#/components/schemas/Widget", true},
+		{"root.json", "././types.yaml#/components/schemas/Widget", true},
+		{"root.json", "./types.yaml#/components/schemas/%57idget", true},
+		{"root.json", "./types.yaml#%2Fcomponents%2Fschemas%2FWidget", true},
+		{"root.json", "./types.yaml#Widget", true},
+		{"alt/root.json", "./types.yaml#Widget", false},
+		{"alt/base/root.json", ref, false},
+	} {
+		op := strings.ReplaceAll(usageShared, "#/components/schemas/Widget", ref)
+		op = strings.Replace(op, "$ref: '"+ref+"'", "$id: '"+tc.base+"', $dynamicRef: '"+tc.dynamic+"'", 1)
+		doc := func(fields string) *v3.Document {
+			resource := func(req string) string {
+				return usageSpec(usageResponseOnly, usageWidget(req)+"\n      $anchor: Widget")
+			}
+			return namedContractDocument(t, usageSpec(op, "    Other: {$ref: './alt/types.yaml#/components/schemas/Widget'}"), map[string]string{
+				"types.yaml": resource(fields), "alt/types.yaml": resource("name"),
+			})
+		}
+		edits := CompareDocuments(doc("name"), doc("name, id")).GetAllChanges()
+		require.Len(t, edits, 1)
+		require.Equal(t, tc.shared, edits[0].Breaking, tc)
+		uses := edits[0].GetUses()
+		if tc.shared {
+			require.Len(t, uses, 2, tc)
+			require.Equal(t, FlowInput, uses[0].Flow)
+			require.Equal(t, []string{tc.dynamic}, uses[0].References)
+		} else {
+			require.Len(t, uses, 1, tc)
+			require.Equal(t, FlowOutput, uses[0].Flow)
+		}
+	}
+}
+
+func TestDynamicReferenceToExternalSchemaRoot(t *testing.T) {
+	op := strings.ReplaceAll(usageShared, "#/components/schemas/Widget", "./types.yaml")
+	op = strings.Replace(op, "$ref:", "$dynamicRef:", 1)
+	doc := func(fields string) *v3.Document {
+		spec := "type: object\nproperties: {name: {type: string}, id: {type: integer}}\nrequired: [" + fields + "]\n"
+		return namedContractDocument(t, usageSpec(op, "    Local: {}"), map[string]string{"types.yaml": spec})
+	}
+	changes := CompareDocuments(doc("name"), doc("name, id")).GetAllChanges()
+	require.Len(t, changes, 1)
+	require.True(t, changes[0].Breaking)
+	require.Len(t, changes[0].GetUses(), 2)
+}
+
+func inMemoryUsageDocument(t *testing.T, remote bool, body, types string) *v3.Document {
+	t.Helper()
+	info, err := datamodel.ExtractSpecInfo([]byte(body))
+	require.NoError(t, err)
+	cfg := datamodel.NewDocumentConfiguration()
+	if remote {
+		cfg.BaseURL = &url.URL{Scheme: "https", Host: "example.test", Path: "/schemas/"}
+		cfg.AllowRemoteReferences = true
+		cfg.RemoteURLHandler = func(location string) (*http.Response, error) {
+			if types == "" || location != "https://example.test/schemas/types.yaml" {
+				return nil, fmt.Errorf("unexpected URL %s", location)
+			}
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(types))}, nil
+		}
+	} else {
+		cfg.AllowFileReferences = true
+		cfg.LocalFS = fstest.MapFS{"types.yaml": &fstest.MapFile{Data: []byte(types)}}
+	}
+	result, err := v3.CreateDocumentFromConfig(info, cfg)
+	require.NoError(t, err)
+	return result
+}
+
+func TestDynamicFallbackWithoutEntryFile(t *testing.T) {
+	const ref = "./types.yaml#/components/schemas/Widget"
+	for _, remote := range []bool{true, false} {
+		for _, dynamic := range []string{ref, "types.yaml#/components/schemas/Widget"} {
+			doc := func(fields string) *v3.Document {
+				op := strings.ReplaceAll(usageShared, "#/components/schemas/Widget", ref)
+				op = strings.Replace(op, "$ref: '"+ref+"'", "$dynamicRef: '"+dynamic+"'", 1)
+				return inMemoryUsageDocument(t, remote, usageSpec(op, "    Local: {}"), usageSpec(usageResponseOnly, usageWidget(fields)))
+			}
+			edits := CompareDocuments(doc("name"), doc("name, id")).GetAllChanges()
+			require.Len(t, edits, 1)
+			require.True(t, edits[0].Breaking, "remote %t, %s", remote, dynamic)
+			require.Len(t, edits[0].GetUses(), 2)
+		}
+	}
+}
+
+func TestDynamicAnchorInMemoryResource(t *testing.T) {
+	for _, id := range []string{"root.json", "https://example.test/root.json"} {
+		op := strings.Replace(usageShared, "Widget", "Group/properties/fallback", 1)
+		op = strings.Replace(op, "Widget", "Group/properties/widget", 1)
+		before := usageSpec(op, `    Group:
+      $id: '`+id+`'
+      properties:
+        fallback: {$dynamicRef: '#Widget'}
+        widget: {type: object, $anchor: Widget, properties: {name: {type: string}, id: {type: string}}, required: [name]}`)
+		edits := compareUsageDocuments(t, before, strings.Replace(before, "[name]", "[name,id]", 1)).GetAllChanges()
+		require.Len(t, edits, 1)
+		require.True(t, edits[0].Breaking, id)
+		require.Len(t, edits[0].GetUses(), 2)
+	}
+}
+
+func TestRegisteredRelativeResourcePrecedesRetrievalBase(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		for _, target := range []string{"root.json#Widget", "root.json#/properties/widget"} {
+			operation := strings.Replace(usageShared, "$ref: '#/components/schemas/Widget'", "$dynamicRef: '"+target+"'", 1)
+			operation = strings.Replace(operation, "#/components/schemas/Widget", "#/components/schemas/Group/properties/widget", 1)
+			before := usageSpec(operation, `    Group:
+      $id: root.json
+      properties:
+        widget: {type: object, $anchor: Widget, properties: {name: {type: string}, id: {type: string}}, required: [name]}`)
+			doc := func(body string) *v3.Document {
+				return inMemoryUsageDocument(t, remote, body, "")
+			}
+			edits := CompareDocuments(doc(before), doc(strings.Replace(before, "[name]", "[name,id]", 1))).GetAllChanges()
+			require.Len(t, edits, 1)
+			require.True(t, edits[0].Breaking, "remote %t, %s", remote, target)
+			require.Len(t, edits[0].GetUses(), 2)
+		}
 	}
 }

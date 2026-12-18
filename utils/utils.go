@@ -785,7 +785,7 @@ func IsNodeStringValue(node *yaml.Node) bool {
 		return false
 	}
 	n := NodeAlias(node)
-	return n.Tag == "!!str"
+	return n != nil && n.Tag == "!!str" && !overflowNumber(n)
 }
 
 // IsNodeIntValue will check if a node is an int value

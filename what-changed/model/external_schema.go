@@ -29,7 +29,7 @@ type externalSchema struct {
 	target *index.Reference
 }
 
-// Look up only loaded schema references. Examples, extensions and references
+// look up only loaded schema references. Examples, extensions and references
 // to other OpenAPI objects must never be compared as schemas.
 func (l *lazyContract) externalSchemas() (map[string]externalSchema, map[*yaml.Node]*yaml.Node) {
 	idx := l.idx
@@ -90,7 +90,7 @@ func (l *lazyContract) externalSchemas() (map[string]externalSchema, map[*yaml.N
 	if l.schemas != nil {
 		for _, p := range l.schemas() {
 			if p != nil {
-				// Normalized allOf proxies retain the authored reference here.
+				// normalized allOf proxies retain the authored reference here.
 				if p.IsTransformedRefWithSiblings() {
 					add(idx, "", p.TransformedRef)
 				} else {
@@ -105,7 +105,7 @@ func (l *lazyContract) externalSchemas() (map[string]externalSchema, map[*yaml.N
 	return result, links
 }
 
-// Index the reference locations once per file. A local definition
+// index the reference locations once per file. A local definition
 // affects an enclosing schema only when reached by a reference.
 func schemaReferencesByFragment(idx *index.SpecIndex) map[string][]*yaml.Node {
 	byFragment := make(map[string][]*yaml.Node)
@@ -125,7 +125,7 @@ func schemaReferencesByFragment(idx *index.SpecIndex) map[string][]*yaml.Node {
 	return byFragment
 }
 
-// Keep the logical resource relative to the entry document, independent
+// keep the logical resource relative to the entry document, independent
 // of the local directory in which each revision was opened.
 func externalSchemaName(parent, ref string) string {
 	if parent == "" {
@@ -152,7 +152,7 @@ func externalSchemaName(parent, ref string) string {
 	return name
 }
 
-// A stable reference can conceal an edit even when both entry documents
+// a stable reference can conceal an edit even when both entry documents
 // hash identically. Register every retained target before comparing any of
 // them. An enclosing object can also contain a separately reached fragment.
 func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
@@ -215,19 +215,25 @@ func (d documentComparison) compareExternalSchemas() map[string]*SchemaChanges {
 			}
 		}
 	}
+	// entry edits belong to their authored locations, even when the new
+	// proxy resolves to a node in a file we just compared.
+	if d.indexes.external != nil {
+		d.indexes.external.paths = nil
+	}
 	if len(changes) != 0 {
-		d.indexes.external.recordDirectComponents(d.indexes.right.idx, changes)
+		d.indexes.external.recordDirectComponents(&d.indexes.right, changes)
 	}
 	return changes
 }
 
-// An OpenAPI component referenced directly by one operation traditionally
+// an OpenAPI component referenced directly by one operation traditionally
 // appears in that operation's change tree. Keep the external result as a
 // fallback when the entry document's hashes skip the operation entirely.
-func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, changes map[string]*SchemaChanges) {
+func (e *externalComparison) recordDirectComponents(owner *lazyContract, changes map[string]*SchemaChanges) {
+	idx := owner.idx
+	// the same YAML node can occur at several entry paths.
 	unique := make(map[*yaml.Node]*index.Reference)
 	for _, ref := range idx.GetAllReferenceSchemas() {
-		// Different relative spellings of one target still make it shared.
 		target := e.after[ref.Node]
 		if target == nil {
 			continue
@@ -238,7 +244,13 @@ func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, change
 			unique[target] = ref
 		}
 	}
-	// A single authored schema reference can be visited more than once
+	// a second owner in another loaded file also makes a target shared.
+	for node, target := range e.after {
+		if ref := unique[target]; ref != nil && ref.Node != node {
+			delete(unique, target)
+		}
+	}
+	// a single authored schema reference can be visited more than once
 	// through a reference to its path, operation or response.
 	var shared map[string]bool
 	for _, ref := range idx.GetRawReferencesSequenced() {
@@ -250,8 +262,14 @@ func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, change
 		}
 	}
 nextRef:
-	for _, ref := range unique {
+	for target, ref := range unique {
 		if ref != nil && len(ref.Node.Content) == 2 && strings.HasPrefix(ref.Definition, "#/paths/") {
+			// dynamic fallbacks can share the target without another static reference.
+			if owner.graph != nil {
+				if vertex := owner.graph.vertices[target]; vertex != nil && len(vertex.edges) > 1 {
+					continue
+				}
+			}
 			for parent := ref.Definition; shared != nil && len(parent) > len("#/paths"); {
 				if shared[parent] {
 					continue nextRef
@@ -290,6 +308,9 @@ func (e *externalComparison) placeDirect(dc *DocumentChanges) {
 			delete(dc.ExternalSchemaChanges, name)
 			edit.SchemaResource = ""
 		}
+	}
+	if len(dc.ExternalSchemaChanges) == 0 {
+		dc.ExternalSchemaChanges = nil
 	}
 }
 

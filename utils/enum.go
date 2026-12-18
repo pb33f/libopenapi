@@ -142,7 +142,7 @@ func (index *enumValueIndex) valueKey(node *yaml.Node) (string, bool) {
 		parts := make([]string, 0, len(node.Content)/2)
 		keys := make(map[string]bool)
 		for i := 0; i < len(node.Content); i += 2 {
-			name := node.Content[i]
+			name := NodeAlias(node.Content[i])
 			if name == nil || name.Kind != yaml.ScalarNode || name.ShortTag() != "!!str" || keys[name.Value] {
 				return "", false
 			}

@@ -460,3 +460,100 @@ func TestRepeatedSecurityAlternativesKeepRemovalSlots(t *testing.T) {
 	require.Equal(t, new(0), changes[0].SecurityRequirementIndex)
 	require.Equal(t, new(2), changes[1].SecurityRequirementIndex)
 }
+
+func TestUnrelatedResourceCannotChangeRequiredDirection(t *testing.T) {
+	for _, schema := range []string{
+		"{$id: 'https://example.com/other'}", "{$dynamicRef: '#other'}", "{$recursiveRef: '#'}",
+		"{$dynamicRef: '#missing%'}", "{$dynamicRef: 'bad%'}", "{$dynamicRef: '#/components/schemas/Missing'}",
+		"{$id: 'urn:catalog', $dynamicRef: '#/components/schemas/Widget'}",
+		"{<<: &other {type: object}}", "{$ref: './other.yaml'}",
+	} {
+		other := strings.Replace(usageResponseOnly, "{$ref: '#/components/schemas/Widget'}", schema, 1)
+		for _, first := range []bool{false, true} {
+			a, b := usageResponseOnly, other
+			if first {
+				a, b = b, a
+			}
+			doc := func(required string) *v3.Document {
+				api := usageSpec(a+"\n  /other:\n    post:\n"+b, usageWidget(required))
+				return namedContractDocument(t, api, map[string]string{"other.yaml": "type: object"})
+			}
+			ch := CompareDocuments(doc("name"), doc("name, id")).GetAllChanges()[0]
+			require.False(t, ch.Breaking, schema)
+			require.Equal(t, narrower, ch.GetUses()[0].Effect)
+		}
+	}
+}
+
+func TestDroppedUnionReplayIgnoresUnrelatedDiscriminator(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	sibling := strings.Replace(usageResponseOnly, ref, "{$ref: '#/components/schemas/Dummy', properties: {x: {oneOf: ["+ref+", {type: integer}]}}}", 1)
+	other := strings.Replace(usageResponseOnly, ref, "{<<: &base {type: object}, discriminator: {propertyName: kind}}", 1)
+	for _, first := range []bool{false, true} {
+		if first {
+			sibling, other = other, sibling
+		}
+		cfg := datamodel.NewDocumentConfiguration()
+		cfg.TransformSiblingRefs = false
+		doc := namedContractDocumentWithConfig(t, usageSpec(sibling+"\n  /other:\n    post:\n"+other, usageWidget("name")+"\n    Dummy: {type: object}"), nil, cfg)
+		g := indexContract(doc.Index)
+		require.Equal(t, sharedSchema, g.direction(doc.Components.Value.FindSchema("Widget").Value))
+		g.release()
+	}
+}
+
+func TestRequiredDynamicFallbackCannotProveResponseOnly(t *testing.T) {
+	for _, tc := range []struct{ keyword, target, anchor string }{
+		{"$dynamicRef", "#/components/schemas/Widget", ""},
+		{"$recursiveRef", "#/components/schemas/Widget", ""},
+		{"$dynamicRef", "#Widget", "\n      $dynamicAnchor: Widget"},
+		{"$dynamicRef", "#%57idget", "\n      $anchor: Widget"},
+		{"$dynamicRef", "https://example.test/Widget", "\n      $id: https://example.test/Widget"},
+		{"$dynamicRef", "#Widget", "\n      $anchor: Widget"},
+	} {
+		op := strings.Replace(usageShared, "$ref: '#/components/schemas/Widget'", tc.keyword+": '"+tc.target+"'", 1)
+		before := usageSpec(op, usageWidget("name")+tc.anchor)
+		ch := compareUsageDocuments(t, before, strings.Replace(before, "required: [name]", "required: [name, id]", 1)).GetAllChanges()[0]
+		require.True(t, ch.Breaking, tc.target)
+		uses := ch.GetUses()
+		require.Len(t, uses, 2)
+		require.Equal(t, FlowInput, uses[0].Flow)
+		require.Equal(t, unknownEffect, uses[0].Effect)
+		require.Equal(t, FlowOutput, uses[1].Flow)
+	}
+}
+
+func TestDynamicFallbackRespectsResourceBoundaries(t *testing.T) {
+	const other = "    Other: {$id: 'https://example.test/other', $dynamicAnchor: Widget}"
+	widget := usageWidget("name") + "\n      $dynamicAnchor: Widget"
+	op := strings.Replace(usageShared, "$ref: '#/components/schemas/Widget'", "$dynamicRef: '#Widget'", 1)
+	for _, schemas := range []string{widget + "\n" + other, other + "\n" + widget} {
+		before := usageSpec(op, schemas)
+		ch := compareUsageDocuments(t, before, strings.Replace(before, "required: [name]", "required: [name, id]", 1)).GetAllChanges()[0]
+		require.True(t, ch.Breaking)
+		require.Len(t, ch.GetUses(), 2)
+	}
+}
+
+func TestDuplicateSecurityAlternativesAreIdempotent(t *testing.T) {
+	for _, prefix := range []string{
+		"openapi: 3.1.0\ninfo: {title: api, version: '1'}\npaths: {}\nsecurity: ",
+		"openapi: 3.1.0\ninfo: {title: api, version: '1'}\npaths:\n  /pets:\n    get:\n      responses: {}\n      security: ",
+	} {
+		single := prefix + "[{oauth: [read, write]}]"
+		repeat := prefix + "[{oauth: [read, write]}, {oauth: [write, read]}]"
+		require.Nil(t, compareUsageDocuments(t, single, repeat))
+		require.Nil(t, compareUsageDocuments(t, repeat, single))
+		joined := prefix + "[{oauth: [read, write]}, {oauth: ['read|write']}]"
+		removed := compareUsageDocuments(t, joined, single)
+		require.NotNil(t, removed)
+		require.Equal(t, 1, removed.TotalBreakingChanges())
+		require.Equal(t, new(1), removed.GetAllChanges()[0].SecurityRequirementIndex)
+		require.Equal(t, 1, compareUsageDocuments(t, single, joined).TotalChanges())
+		mixed := repeat[:len(repeat)-1] + ", {oauth: [admin]}, {oauth: [admin]}]"
+		for _, changes := range []*DocumentChanges{compareUsageDocuments(t, single, mixed), compareUsageDocuments(t, mixed, single)} {
+			require.Equal(t, 1, changes.TotalChanges())
+			require.Equal(t, new(2), changes.GetAllChanges()[0].SecurityRequirementIndex)
+		}
+	}
+}

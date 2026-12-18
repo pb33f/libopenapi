@@ -166,15 +166,14 @@ func (g *contractIndex) link(node *yaml.Node, edge useEdge) *useVertex {
 		v.edges = v.first[:0]
 		g.vertices[node] = v
 	}
-	// A target may be expanded once in each direction.
+	// a target may be expanded once in each direction.
 	if len(v.edges) == 0 || v.edges[len(v.edges)-1] != edge {
 		v.edges = append(v.edges, edge)
 	}
 	return v
 }
 
-// A reference occurrence has a single location unless it is aliased.
-// Share this immutable prefix among edits reached through that occurrence.
+// share an immutable prefix among edits at a single reference location.
 type useOrigin struct {
 	at, flow, identity string
 	media              string
@@ -190,7 +189,7 @@ type usePosition struct {
 	oldLine, oldColumn, line, column int
 }
 
-// Keep infrequent union conditions in one byte. These sites are retained
+// keep infrequent union conditions in one byte. These sites are retained
 // for every distinct use of a shared declaration during comparison.
 type unionConditions uint8
 
@@ -223,7 +222,7 @@ func (r contractRoute) ascend(e useEdge, throughRef bool) contractRoute {
 	if e.object != schemaObject {
 		return r
 	}
-	// A nested $id changes the base of references inside it. A literal
+	// a nested $id changes the base of references inside it. A literal
 	// property beside such a reference does not use that base.
 	r.uncertain = r.uncertain || e.parent.unsafeScope ||
 		e.parent.nestedResource && (throughRef || e.key == v3.RefLabel) ||
@@ -344,7 +343,7 @@ type traceMark struct {
 	routes uint8
 }
 
-// Keep direct references separate from routes below a property. These
+// keep direct references separate from routes below a property. These
 // common cases only need a bit per vertex. Use full keys for other routes.
 func (t *traceScratch) seen(parent *useVertex, start *yaml.Node, r contractRoute) bool {
 	const directRoute uint8 = 1 << (deferredGuard + 1)
@@ -394,7 +393,7 @@ func (t *traceScratch) resetRoutes() {
 	clear(t.reached)
 }
 
-// A target may have many references that did not change. Test the
+// a target may have many references that did not change. Test the
 // field in its nearest named owner before expanding all of its uses.
 type retargetMatch struct {
 	other  *contractIndex
@@ -430,11 +429,10 @@ func (m *retargetMatch) unrelated(owner string, path []useEdge) bool {
 	return to != nil && to != m.target
 }
 
-// Keep sibling fields distinct when a union can mask or invert one
+// keep sibling fields distinct when a union can mask or invert one
 // route. A direct or disjoint sibling still needs its own proof.
 func competingFields(root *useVertex, nested bool) map[*useVertex]bool {
-	// The walk stops at properties. When every reference is a direct
-	// field there is no intervening union that can change its proof.
+	// direct sibling references have no intervening union.
 	if !slices.ContainsFunc(root.edges, func(e useEdge) bool {
 		if e.key != v3.RefLabel || e.object != schemaObject {
 			return false
@@ -448,7 +446,7 @@ func competingFields(root *useVertex, nested bool) map[*useVertex]bool {
 	}) {
 		return nil
 	}
-	// Distinguish an overlap from a oneOf that can invert a witness.
+	// distinguish an overlap from a oneOf that can invert a witness.
 	type guard uint8
 	const (
 		direct guard = iota
@@ -456,65 +454,84 @@ func competingFields(root *useVertex, nested bool) map[*useVertex]bool {
 		mayInvert
 	)
 	var owners map[*useVertex][]*useVertex
-	var visited map[*useVertex]guard
+	type fieldGuard struct {
+		kind   guard
+		source *useVertex
+	}
+	var visited map[*useVertex]fieldGuard
 	var competing map[*useVertex]bool
-	var follow func(*useVertex, guard)
-	follow = func(v *useVertex, kind guard) {
+	var follow func(*useVertex, fieldGuard, bool)
+	follow = func(v *useVertex, proof fieldGuard, crossedField bool) {
 		prev, seen := visited[v]
-		if seen && prev >= kind {
+		if seen && prev.kind >= proof.kind {
 			return
 		}
 		if visited == nil {
-			visited = make(map[*useVertex]guard)
+			visited = make(map[*useVertex]fieldGuard)
 		}
-		visited[v] = kind
+		visited[v] = proof
 		for _, e := range v.edges {
 			if e.object != schemaObject {
 				continue
 			}
 			switch e.key {
-			case v3.RefLabel, v3.AllOfLabel:
-				follow(e.parent, kind)
+			case v3.RefLabel:
+				// a guarded item can belong to a separately referenced array.
+				if !crossedField || proof.kind != direct {
+					follow(e.parent, proof, crossedField)
+				}
+			case v3.AllOfLabel:
+				follow(e.parent, proof, crossedField)
 			case v3.OneOfLabel, v3.AnyOfLabel:
-				next := kind
+				// memberUnion stops at a second union around an enclosing
+				// instance. The inner witness cannot qualify its branches.
+				if crossedField {
+					continue
+				}
+				next := proof
 				if e.guard != unmasked {
-					next = max(next, overlap)
+					next.source = e.parent
+					next.kind = max(next.kind, overlap)
 					if e.key == v3.OneOfLabel && e.guard != complement {
-						next = mayInvert
+						next.kind = mayInvert
 					}
 				}
-				follow(e.parent, next)
-			case v3.PropertiesLabel:
+				follow(e.parent, next, crossedField)
+			case v3.PropertiesLabel, v3.PatternPropertiesLabel, v3.PrefixItemsLabel,
+				v3.ItemsLabel, v3.AdditionalPropertiesLabel:
 				if !seen {
 					if owners == nil {
 						owners = make(map[*useVertex][]*useVertex)
 					}
 					owners[e.parent] = append(owners[e.parent], v)
 				}
+				// the siblings can meet several containers above the union.
+				follow(e.parent, proof, true)
 			}
 		}
 	}
 	for _, e := range root.edges {
 		if e.key == v3.RefLabel && e.object == schemaObject && len(e.parent.edges) > 0 && e.parent.edges[0].object == schemaObject {
-			follow(e.parent, direct)
+			follow(e.parent, fieldGuard{}, false)
 		}
 	}
 	for _, group := range owners {
 		if len(group) < 2 {
 			continue
 		}
-		// At an enclosing object a direct field proves a stronger result
+		// at an enclosing object a direct field proves a stronger result
 		// than one possibly masked anyOf. A proven complement has a
 		// separate polarity already. Unresolved oneOf proofs must survive.
 		guarded := 0
-		mayReverse := false
+		mayReverse, distinct := false, false
 		for _, v := range group {
-			if visited[v] != direct {
+			if visited[v].kind != direct {
 				guarded++
 			}
-			mayReverse = mayReverse || visited[v] == mayInvert
+			distinct = distinct || visited[v].source != visited[group[0]].source
+			mayReverse = mayReverse || visited[v].kind == mayInvert
 		}
-		if guarded == 0 || nested && guarded == 1 && !mayReverse {
+		if !distinct || nested && guarded == 1 && !mayReverse {
 			continue
 		}
 		if competing == nil {
@@ -545,7 +562,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 				g.wide[e.overlap].resolve(g, &e)
 			}
 			next := r.ascend(e, len(refs) != 0)
-			if competing != nil && competing[e.parent] {
+			if competing != nil && next.branch == nil && competing[e.parent] {
 				next.branch = e.parent
 			}
 			if e.object == pathItemObject && e.key == v3.ParametersLabel && g.fullyOverridden(e.parent.node, n.node) {
@@ -592,7 +609,7 @@ func (g *contractIndex) trace(root *useVertex, nested bool, match *retargetMatch
 			sites[i].scope = nil
 		}
 	}
-	// A direct route remains effective even if a second path to the
+	// a direct route remains effective even if a second path to the
 	// same value goes through a union. Preserve unsafe scopes and
 	// prefer the strongest positive proof independent of field order.
 	slices.SortFunc(sites, func(a, b useSite) int {
@@ -645,8 +662,8 @@ func (g *contractIndex) parameterIdentity(node *yaml.Node) (string, string) {
 	return "", ""
 }
 
-// A single inheriting operation makes the path-level constraint effective.
-// Check only path parameters reached by an actual change.
+// check only changed path parameters. One inheriting operation is enough
+// to make the path-level constraint effective.
 func (g *contractIndex) fullyOverridden(item, parameter *yaml.Node) bool {
 	in, name := g.parameterIdentity(parameter)
 	if in == "" || name == "" {
@@ -689,7 +706,7 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 	if r.exactOne {
 		site.conditions |= oneOfCover
 	}
-	// A type edit can make overlapping alternatives disjoint. Retain the
+	// a type edit can make overlapping alternatives disjoint. Retain the
 	// same-instance union on both sides so a witness can test that change.
 	if !r.negated && r.mask != fullyMasked {
 		scope, enclosing := g.memberUnion(path)
@@ -698,8 +715,8 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 			site.conditions |= enclosingAssertion
 		}
 	}
-	// Find the property containing a union even across reference aliases.
-	// Branch indexes are not stable when a union is reordered.
+	// find the property containing a union even across reference aliases
+	// because branch indexes can change when a union is reordered.
 	branch, owner := -1, -1
 	if r.branch != nil && r.nested && referenced {
 		for i, e := range path {
@@ -717,6 +734,11 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 	var outer *useVertex
 	if referenced && owner < 0 && !qualify && !g.aliases && r.scope == node {
 		for i := len(path) - 1; i >= 0; i-- {
+			// a YAML merge can share a reference or its ancestors across
+			// operations without an alias at the reference itself.
+			if v := path[i].parent; v != nil && len(v.edges) > 1 {
+				break
+			}
 			if path[i].key == v3.RefLabel {
 				if path[i].object == schemaObject {
 					outer = path[i].parent

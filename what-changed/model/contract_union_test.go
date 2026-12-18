@@ -294,7 +294,7 @@ func checkUnionEffects(t *testing.T, before, after, forward, reverse string) {
 		for _, u := range uses {
 			require.Equal(t, want, u.Effect)
 			if want != unknownEffect {
-				require.Equal(t, want == narrower && u.Flow == "input" || want == wider && u.Flow == "output", u.Breaking)
+				require.Equal(t, want == replaced || want == narrower && u.Flow == "input" || want == wider && u.Flow == "output", u.Breaking)
 			}
 		}
 		before, after = after, before
@@ -342,6 +342,8 @@ func TestNestedObjectWitness(t *testing.T) {
                 mode: {type: string, enum: [a]}
                 code: {type: string}`)
 			checkUnionEffects(t, left, strings.Replace(left, "minimum: 0", "minimum: 1", 1), tc.forward, tc.reverse)
+			withMerge := strings.Replace(left, "components:", "  /other: {get: {responses: {'200': {description: ok, content: {application/json: {schema: {<<: &base {type: object}}}}}}}}\ncomponents:", 1)
+			checkUnionEffects(t, withMerge, strings.Replace(withMerge, "minimum: 0", "minimum: 1", 1), tc.forward, tc.reverse)
 		})
 	}
 }
@@ -891,6 +893,7 @@ func TestObjectMemberCoverageBoundaries(t *testing.T) {
 		accepts, known, partial bool
 	}{
 		{"closed ignores extra rival field", closed, open, true, true, false},
+		{"overlapping optional rivals", open, "{oneOf: [{properties: {id: {type: string}}}, {properties: {id: {type: boolean}}}]}", false, false, false},
 		{"disjoint required sibling", required, "{properties: {id: {type: string}}}", false, true, false},
 		{"unproven sibling", open, "{properties: {id: {minimum: 1}}}", false, false, false},
 		{"unknown sibling type", open, "{properties: {id: {type: custom}}}", false, false, false},
@@ -925,6 +928,7 @@ func TestMemberWitnessNeedsMatchingScopesAndKnownRivals(t *testing.T) {
 	before := useSite{useOrigin: &useOrigin{graph: graph}, union: owner}
 	for _, rival := range []string{
 		"{required: [unknown]}",
+		"{properties: {id: {type: string}}}",
 		"{anyOf: [{properties: {id: {type: string}}}, true, false]}",
 	} {
 		after := useSite{useOrigin: &useOrigin{graph: new(contractIndex)}, union: contractNode(t, rival)}
@@ -1139,4 +1143,103 @@ func TestUnionProofRequiresSameInstance(t *testing.T) {
 		require.NotEqual(t, replaced, use.Effect)
 	}
 	require.False(t, enumMember{}.typeExcludes(nil, nil, useSite{}, useSite{}))
+}
+
+func TestIndependentUnionRoutesThroughContainers(t *testing.T) {
+	for _, wrap := range []string{
+		"{type: array, items: %s}",
+		"{type: array, prefixItems: [%s]}",
+		"{type: object, additionalProperties: %s}",
+		"{type: object, patternProperties: {'^key$': %s}}",
+		"{type: object, properties: {inner: %s}}",
+	} {
+		field := func(name, value string) string {
+			return name + ": " + strings.Replace(wrap, "%s", "{anyOf: [{$ref: '#/components/schemas/Widget'}, {type: string, enum: ["+value+"]}]}", 1)
+		}
+		a, b := field("a", "silver"), field("b", "bronze")
+		for _, fields := range []string{a + ", " + b, b + ", " + a} {
+			before := usageSpec(strings.Replace(usageRequestOnly, "Widget", "Outer", 1),
+				"    Outer: {type: object, properties: {"+fields+"}}\n    Widget: {type: string, enum: [gold, silver]}")
+			ch := compareUsageDocuments(t, before, strings.Replace(before, "gold, silver", "gold", 1)).GetAllChanges()[0]
+			uses := ch.GetUses()
+			require.Len(t, uses, 2, fields)
+			require.Contains(t, uses[0].Identity, "/properties/a")
+			require.Contains(t, uses[1].Identity, "/properties/b")
+			require.Equal(t, equivalent, uses[0].Effect, fields)
+			require.True(t, uses[1].Breaking, fields)
+			require.True(t, ch.Breaking)
+		}
+	}
+}
+
+func TestPartialOneOfRivalCannotProveAnUnchangedResponse(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	const full = "{type: object, properties: {kind: {enum: [silver]}}}"
+	const partial = "{type: object, properties: {kind: {enum: [silver]}, note: {type: integer}}}"
+	for _, rivals := range []string{full + ", " + partial, partial + ", " + full} {
+		op := strings.ReplaceAll(usageShared, ref, "{oneOf: ["+ref+", "+rivals+"]}")
+		before := usageSpec(op, "    Widget: {type: object, properties: {kind: {enum: [gold, silver]}, note: {type: string}}}")
+		after := strings.Replace(before, "gold, silver", "gold", 1)
+		// {kind: silver, note: hi} matches two branches before, one after.
+		for _, tc := range []struct{ a, b, effect string }{{before, after, wider}, {after, before, narrower}} {
+			ch := compareUsageDocuments(t, tc.a, tc.b).GetAllChanges()[0]
+			require.Len(t, ch.GetUses(), 2)
+			require.True(t, ch.Breaking)
+			for _, u := range ch.GetUses() {
+				require.Equal(t, tc.effect, u.Effect)
+				require.Equal(t, (u.Flow == FlowOutput) == (tc.effect == wider), u.Breaking)
+			}
+		}
+		// two unconditional rivals reject the witness in both versions.
+		add := func(s string) string { return strings.ReplaceAll(s, rivals, rivals+", "+full) }
+		ch := compareUsageDocuments(t, add(before), add(after)).GetAllChanges()[0]
+		require.Equal(t, equivalent, ch.GetUses()[0].Effect)
+		require.False(t, ch.Breaking)
+	}
+}
+
+func TestDisjointAlternativeDoesNotChangeSiblingCoverage(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	const rival = "{type: object, properties: {kind: {enum: [silver]}, id: {type: string}}}"
+	for _, union := range []string{"anyOf", "oneOf"} {
+		op := strings.ReplaceAll(usageShared, ref, "{"+union+": ["+ref+", "+rival+", {type: integer}]}")
+		a := usageSpec(op, "    Widget: {type: object, properties: {kind: {enum: [gold]}, id: {type: integer}}}")
+		b := strings.Replace(a, "[gold]", "[gold, silver]", 1)
+		if union == "oneOf" {
+			checkUnionEffects(t, a, b, replaced, replaced)
+		} else {
+			checkUnionEffects(t, a, b, wider, narrower)
+		}
+	}
+}
+
+func TestOverflowNumberIsNotAStringDiscriminator(t *testing.T) {
+	before := usageSpec(usageRequestOnly, `    Widget:
+      anyOf:
+        - type: object
+          required: [kind]
+          properties: {kind: {enum: [1e400]}, x: {type: string, minLength: 1}}
+        - type: object
+          required: [kind]
+          properties: {kind: {type: string, enum: ["1e400"]}}`)
+	ch := compareUsageDocuments(t, before, strings.Replace(before, "minLength: 1", "minLength: 5", 1)).GetAllChanges()[0]
+	require.True(t, ch.Breaking)
+	require.NotEqual(t, equivalent, ch.GetUses()[0].Effect)
+}
+
+func TestIndependentUnionRoutesInReferencedContainers(t *testing.T) {
+	const a = "a: {$ref: '#/components/schemas/A'}"
+	const b = "b: {$ref: '#/components/schemas/B'}"
+	for _, fields := range []string{a + ", " + b, b + ", " + a} {
+		before := usageSpec(strings.Replace(usageRequestOnly, "Widget", "Outer", 1), "    Outer: {type: object, properties: {"+fields+"}}"+`
+    A: {type: array, items: {anyOf: [{$ref: '#/components/schemas/Widget'}, {enum: [silver]}]}}
+    B: {type: array, items: {anyOf: [{$ref: '#/components/schemas/Widget'}, {enum: [bronze]}]}}
+    Widget: {type: string, enum: [gold, silver]}`)
+		ch := compareUsageDocuments(t, before, strings.Replace(before, "gold, silver", "gold", 1)).GetAllChanges()[0]
+		uses := ch.GetUses()
+		require.Len(t, uses, 2, fields)
+		require.Equal(t, equivalent, uses[0].Effect)
+		require.Equal(t, narrower, uses[1].Effect)
+		require.True(t, ch.Breaking)
+	}
 }
