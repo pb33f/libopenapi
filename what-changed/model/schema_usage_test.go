@@ -425,3 +425,16 @@ paths:
 		require.Equal(t, 1, compareUsageDocuments(t, doc(query), left).TotalChanges())
 	}
 }
+
+// buildSchemaUsage isolates the legacy direction walk from graph construction.
+func buildSchemaUsage(idx *index.SpecIndex) schemaUsage { return walkSchemaUsage(idx, nil) }
+
+func TestRequiredDiscriminatorScope(t *testing.T) {
+	pet := "\n    Pet: {type: object, discriminator: {propertyName: kind}, properties: {kind: {type: string}}}"
+	paths := usageResponseOnly + "\n  /pets:\n    post:\n" + strings.ReplaceAll(usageResponseOnly, "Widget", "Pet")
+	a := usageSpec(paths, usageWidget("name")+pet)
+	b := usageSpec(paths, usageWidget("name, id")+pet)
+	change := compareUsageDocuments(t, a, b).GetAllChanges()[0]
+	require.False(t, change.Breaking)
+	require.Equal(t, EffectNarrowed, change.GetUses()[0].Effect)
+}

@@ -151,7 +151,7 @@ func TestContractIndexForNextComparison(t *testing.T) {
 	g.nullable, g.unsupported, g.aliases, g.original = true, true, true, true
 	g.schemaUsage = g.visited[schemaObject]
 	g.schemaUsage[field] = requestSchema
-	g.propertySites.Store(field, func() []useSite { return []useSite{{scope: field}} })
+	g.siteCache.Store(field, func() []useSite { return []useSite{{scope: field}} })
 	g.overlaps = append(g.overlaps, unionOverlap{field, sibling})
 	previous := g.overlaps
 	require.True(t, g.reset())
@@ -159,7 +159,7 @@ func TestContractIndexForNextComparison(t *testing.T) {
 	require.Zero(t, previous[0])
 	require.Nil(t, g.schemaUsage)
 	require.Empty(t, g.visited[schemaObject])
-	_, cached := g.propertySites.Load(field)
+	_, cached := g.siteCache.Load(field)
 	require.False(t, cached)
 	require.False(t, g.nullable || g.unsupported || g.aliases || g.original)
 
@@ -299,4 +299,22 @@ func TestPathParameterWithoutResolvedIdentity(t *testing.T) {
 	for _, p := range []*yaml.Node{cycle, contractNode(t, "{$ref: '#/components/parameters/Missing'}"), contractNode(t, "{name: account}")} {
 		require.False(t, g.fullyOverridden(item, p))
 	}
+}
+
+func TestSharedUseLocationFollowsOriginalPosition(t *testing.T) {
+	d := documentComparison{}
+	newSite := useSite{useOrigin: &useOrigin{node: &yaml.Node{Line: 5, Column: 2}, flow: FlowInput}}
+	observe := func(line int) *ChangeContext {
+		old := useSite{useOrigin: &useOrigin{node: &yaml.Node{Line: line, Column: 1}, flow: FlowInput}}
+		change := new(Change)
+		d.classify(change, CompSchema, []useSite{old}, []useSite{newSite}, nil, func(a, b useSite) string { return narrower })
+		return change.GetUses()[0].Context
+	}
+	first := observe(3)
+	require.Same(t, first, observe(3))
+	other := observe(4)
+	require.NotSame(t, first, other)
+	require.Equal(t, 3, *first.OriginalLine)
+	require.Equal(t, 4, *other.OriginalLine)
+	require.Equal(t, 5, *other.NewLine)
 }

@@ -138,3 +138,26 @@ func TestMergedRulesKeepActionProvenanceAcrossResets(t *testing.T) {
 	require.False(t, change.Breaking)
 	require.True(t, change.GetUses()[0].Breaking)
 }
+
+func TestComparisonOptionsPreserveGateAndOverrideExtension(t *testing.T) {
+	a := usageSpec(usageShared, "    Widget: {type: object, x-kubernetes-list-type: atomic, properties: {name: {type: string, maxLength: 8}}}")
+	b := usageSpec(usageShared, "    Widget: {type: object, properties: {name: {type: string, maxLength: 3}}}")
+	l, r := buildUsageDocument(t, a), buildUsageDocument(t, b)
+	full := CompareDocuments(l, r)
+	require.Equal(t, 2, full.TotalChanges())
+	require.Equal(t, 1, full.TotalBreakingChanges())
+	var count int
+	for _, ch := range full.GetAllChanges() {
+		count += len(ch.GetUses())
+	}
+	require.Equal(t, 2, count)
+	opts := ComparisonOptions{OmitUses: true}
+	short := CompareDocumentsWithOptions(l, r, opts)
+	require.Equal(t, full.TotalBreakingChanges(), short.TotalBreakingChanges())
+	require.Equal(t, full.TotalChanges(), short.TotalChanges())
+	for _, ch := range short.GetAllChanges() {
+		require.Nil(t, ch.Uses)
+	}
+	opts.SchemaExtensionBreaking = func(_, _ *base.Schema, ch *Change) bool { return ch.ChangeType == ObjectRemoved }
+	require.Equal(t, 2, CompareDocumentsWithOptions(l, r, opts).TotalBreakingChanges())
+}

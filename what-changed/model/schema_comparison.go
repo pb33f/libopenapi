@@ -176,6 +176,7 @@ func (c *schemaComparison) score(left, right *base.SchemaProxy) schemaScore {
 	// Each candidate must see a complete comparison, independent of earlier
 	// candidates and report placement. Keep only its counts, not its report nodes.
 	candidate := schemaComparison{documentComparison: c.documentComparison, authored: c.authored, scores: c.scores, scoring: c.scoring, serial: true}
+	candidate.options.OmitUses = true
 	var score schemaScore
 	if changes := candidate.compareSchemas(left, right); changes != nil {
 		score = schemaScore{changes.TotalChanges(), changes.TotalBreakingChanges()}

@@ -16,16 +16,30 @@ import (
 	"github.com/pb33f/libopenapi/utils"
 )
 
+// Provider flows and compatibility effects reported by ChangeUse.
+const (
+	FlowInput       = "input"
+	FlowOutput      = "output"
+	EffectWidened   = "widened"
+	EffectNarrowed  = "narrowed"
+	EffectUnchanged = "unchanged"
+	EffectReplaced  = "replaced"
+	EffectUnknown   = "unknown"
+)
+
 // ChangeUse describes one use of a changed constraint. At is a JSON Pointer
 // in the API document. Identity replaces positional parameter indexes with
 // their location and name when available. A suffix after # identifies
 // a constraint or retargeted field inside the referenced schema.
 // Flow is input or output from the provider's perspective.
-// Effect describes the accepted set at this use. Breaking also accounts
+// Effect describes the contract at this use. Constraint edits describe
+// the accepted set. For named fields it describes the API guarantee.
+// Adding an optional field can constrain an undocumented key even on an
+// open object. Removing a response field removes a guarantee. Breaking also accounts
 // for a named field or presence guarantee removed from a response when
 // oneOf branches prevent that removal from widening the accepted set.
-// References is the outermost-first chain of references. Treat it as
-// read-only, since edits in one declaration can share a chain.
+// References is the outermost-first chain of references. Treat Context
+// and References as read-only. Multiple edits can share a use location.
 type ChangeUse struct {
 	Identity   string         `json:"identity,omitempty" yaml:"identity,omitempty"`
 	OriginalAt string         `json:"originalAt,omitempty" yaml:"originalAt,omitempty"`
@@ -62,20 +76,20 @@ type useVertex struct {
 
 type contractIndex struct {
 	schemaUsage
-	nullable      bool
-	unsupported   bool
-	aliases       bool
-	scratchMu     sync.Mutex
-	original      bool
-	overlaps      []unionOverlap
-	wide          []*wideUnion
-	propertySites sync.Map // referenced schema -> func() []useSite
-	vertices      map[*yaml.Node]*useVertex
-	targets       map[*yaml.Node]*yaml.Node
-	visited       [schemaObject + 1]schemaUsage
-	local         map[string]*yaml.Node
-	block         []useVertex
-	scratch       []*traceScratch
+	nullable    bool
+	unsupported bool
+	aliases     bool
+	scratchMu   sync.Mutex
+	original    bool
+	overlaps    []unionOverlap
+	wide        []*wideUnion
+	siteCache   sync.Map // property owner or scoring node -> func() []useSite
+	vertices    map[*yaml.Node]*useVertex
+	targets     map[*yaml.Node]*yaml.Node
+	visited     [schemaObject + 1]schemaUsage
+	local       map[string]*yaml.Node
+	block       []useVertex
+	scratch     []*traceScratch
 }
 
 // Only recycle storage for small graphs. Large documents own their blocks
@@ -126,7 +140,7 @@ func (g *contractIndex) reset() bool {
 	}
 	g.schemaUsage = nil
 	g.nullable, g.unsupported, g.aliases, g.original = false, false, false, false
-	g.propertySites = sync.Map{}
+	g.siteCache = sync.Map{}
 	g.wide = nil
 	clear(g.overlaps)
 	g.overlaps = g.overlaps[:0]
@@ -167,6 +181,13 @@ type useOrigin struct {
 	part               useEdge
 	node               *yaml.Node
 	graph              *contractIndex
+	position           atomic.Pointer[usePosition]
+}
+
+// copy positions so a retained report cannot pin the parser slab.
+type usePosition struct {
+	context                          ChangeContext
+	oldLine, oldColumn, line, column int
 }
 
 type useSite struct {
@@ -242,12 +263,12 @@ func (g *contractIndex) sites(node *yaml.Node) []useSite {
 	}
 	if edges := v.edges; len(edges) == 1 && edges[0].object == schemaObject && edges[0].key == v3.PropertiesLabel && !v.unsafeScope {
 		owner := edges[0].parent
-		if cached, ok := g.propertySites.Load(owner); ok {
+		if cached, ok := g.siteCache.Load(owner); ok {
 			return cached.(func() []useSite)()
 		}
 		refs := owner.edges
 		if len(refs) > 0 && !slices.ContainsFunc(refs, func(e useEdge) bool { return e.key != v3.RefLabel }) {
-			load, _ := g.propertySites.LoadOrStore(owner, sync.OnceValue(func() []useSite {
+			load, _ := g.siteCache.LoadOrStore(owner, sync.OnceValue(func() []useSite {
 				return g.trace(owner, true, nil)
 			}))
 			return load.(func() []useSite)()
@@ -571,7 +592,7 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 	} else {
 		site.useOrigin = new(useOrigin)
 	}
-	site.node, site.graph, site.flow = node, g, "input"
+	site.node, site.graph, site.flow = node, g, FlowInput
 	var paramStart, paramEnd int
 	var paramName string
 	var b, nested strings.Builder
@@ -600,10 +621,10 @@ func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, r
 		switch e.key {
 		case v3.WebhooksLabel, v3.CallbacksLabel, v3.ResponsesLabel:
 			if e.object == operationObject || e.parent == nil {
-				if site.flow == "input" {
-					site.flow = "output"
+				if site.flow == FlowInput {
+					site.flow = FlowOutput
 				} else {
-					site.flow = "input"
+					site.flow = FlowInput
 				}
 			}
 		case v3.ContentLabel:

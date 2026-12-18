@@ -424,6 +424,12 @@ func (d *document) BuildV3Model() (*DocumentModel[v3high.Document], error) {
 // model.DocumentChanges. If there are any changes found however between either Document, then a pointer to
 // model.DocumentChanges is returned containing every single change, broken down, model by model.
 func CompareDocuments(original, updated Document) (*model.DocumentChanges, error) {
+	return CompareDocumentsWithOptions(original, updated, model.ComparisonOptions{})
+}
+
+// CompareDocumentsWithOptions applies comparison settings to one pair of
+// documents. Zero options return the same result as CompareDocuments.
+func CompareDocumentsWithOptions(original, updated Document, options model.ComparisonOptions) (*model.DocumentChanges, error) {
 	var errs []error
 	if original.GetSpecInfo().SpecType == utils.OpenApi3 && updated.GetSpecInfo().SpecType == utils.OpenApi3 {
 		v3ModelLeft, oErrs := original.BuildV3Model()
@@ -435,7 +441,7 @@ func CompareDocuments(original, updated Document) (*model.DocumentChanges, error
 			errs = append(errs, uErrs)
 		}
 		if v3ModelLeft != nil && v3ModelRight != nil {
-			return what_changed.CompareOpenAPIDocuments(v3ModelLeft.Model.GoLow(), v3ModelRight.Model.GoLow()),
+			return model.CompareDocumentsWithOptions(v3ModelLeft.Model.GoLow(), v3ModelRight.Model.GoLow(), options),
 				errors.Join(errs...)
 		} else {
 			return nil, errors.Join(errs...)

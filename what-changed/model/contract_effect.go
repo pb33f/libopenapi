@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/pb33f/go-yaml"
@@ -19,11 +20,11 @@ import (
 )
 
 const (
-	wider         = "widened"
-	narrower      = "narrowed"
-	equivalent    = "unchanged"
-	replaced      = "replaced"
-	unknownEffect = "unknown"
+	wider         = EffectWidened
+	narrower      = EffectNarrowed
+	equivalent    = EffectUnchanged
+	replaced      = EffectReplaced
+	unknownEffect = EffectUnknown
 )
 
 func constraintEffect(added bool) string {
@@ -31,6 +32,16 @@ func constraintEffect(added bool) string {
 		return narrower
 	}
 	return wider
+}
+
+// every candidate in a pairing row or column reaches the same sites.
+// cache those walks only while pairing, with separate keys for each side.
+func (g *contractIndex) candidateSites(node *yaml.Node) []useSite {
+	if cached, ok := g.siteCache.Load(node); ok {
+		return cached.(func() []useSite)()
+	}
+	load, _ := g.siteCache.LoadOrStore(node, sync.OnceValue(func() []useSite { return g.sites(node) }))
+	return load.(func() []useSite)()
 }
 
 // A YAML merge gives the built schema a new mapping. The graph links the
@@ -68,6 +79,11 @@ func (d *schemaComparison) classifySchema(old, next *base.Schema, changes []*Cha
 			left, right := d.indexes.left.load(), d.indexes.right.load()
 			if d.authored[old.RootNode] != nil && d.authored[next.RootNode] != nil {
 				l, r = left.sites(d.authored[old.RootNode]), right.sites(d.authored[next.RootNode])
+			} else if !retarget && d.scoring != nil && d.options.OmitUses && left.vertices[old.RootNode] != nil && right.vertices[next.RootNode] != nil {
+				l, r = left.candidateSites(old.RootNode), right.candidateSites(next.RootNode)
+				if len(l) == 0 || len(r) == 0 {
+					l, r = left.schemaSites(old, nil), right.schemaSites(next, nil)
+				}
 			} else if retarget {
 				l = left.schemaSites(old, &retargetMatch{right, next.RootNode})
 				r = right.schemaSites(next, &retargetMatch{left, old.RootNode})
@@ -90,10 +106,13 @@ func (d *schemaComparison) classifySchema(old, next *base.Schema, changes []*Cha
 		if checks.old == nil && checks.next == nil && (ch.Property == v3.RequiredLabel || ch.Property == v3.PropertiesLabel) {
 			checks.old, checks.next = exactFields(old), exactFields(next)
 		}
-		// A run of references to the same value can share the constraint
-		// evaluation. A local restriction or a different flow starts a new run.
-		var lastOld, lastNew *yaml.Node
-		var lastFlow, result string
+		// Interleaved requests and responses share scope checks within each
+		// direction. The old and new constraint scopes are both part of the key.
+		type cachedEffect struct {
+			before, after *yaml.Node
+			result        string
+		}
+		var input, output cachedEffect
 		if ch.Property == v3.EnumLabel && len(old.Enum.Value) != 0 && len(next.Enum.Value) != 0 {
 			checks.member = changedMember(ch, old.RootNode, next.RootNode, checks.oldMasks, checks.nextMasks)
 		} else {
@@ -106,11 +125,15 @@ func (d *schemaComparison) classifySchema(old, next *base.Schema, changes []*Cha
 			if b.scope == nil {
 				b.scope = next.RootNode
 			}
-			if a.scope != lastOld || b.scope != lastNew || a.flow != lastFlow {
-				lastOld, lastNew, lastFlow = a.scope, b.scope, a.flow
-				result = schemaEffect(ch, old, next, &checks, a, b)
+			cached := &input
+			if a.flow == FlowOutput {
+				cached = &output
 			}
-			return result
+			if cached.before != a.scope || cached.after != b.scope {
+				cached.before, cached.after = a.scope, b.scope
+				cached.result = schemaEffect(ch, old, next, &checks, a, b)
+			}
+			return cached.result
 		})
 	}
 }
@@ -119,13 +142,12 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	if len(left) == 0 || len(right) == 0 {
 		return
 	}
-	uses := make([]ChangeUse, 0, len(left))
-	// Keep each change self-contained and allocate its locations together.
-	type location struct {
-		context                          ChangeContext
-		oldLine, oldColumn, line, column int
+	var uses []ChangeUse
+	var positions []usePosition
+	if !d.options.OmitUses {
+		uses = make([]ChangeUse, 0, len(left))
 	}
-	positions := make([]location, len(left))
+	matched, changed := false, false
 	breaking := false
 	var proof overlapProof
 	var prior schemaComparisonPair
@@ -162,7 +184,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			// Exactly-one validation can mask or reverse a set change.
 			// A client still loses a named response member. Check its
 			// visibility before the union changes the set direction.
-			removedOutput = a.exactOne && b.exactOne && a.flow == "output" && change == wider &&
+			removedOutput = a.exactOne && b.exactOne && a.flow == FlowOutput && change == wider &&
 				(ch.Property == v3.PropertiesLabel && ch.ChangeType == ObjectRemoved ||
 					ch.Property == v3.RequiredLabel && ch.ChangeType == PropertyRemoved)
 			if a.negated {
@@ -180,7 +202,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		if a.mask == fullyMasked && b.mask == fullyMasked && !a.uncertain && !b.uncertain {
 			change = equivalent
 		}
-		breaks := change == replaced || change == narrower && a.flow == "input" || change == wider && a.flow == "output"
+		breaks := change == replaced || change == narrower && a.flow == FlowInput || change == wider && a.flow == FlowOutput
 		if change == unknownEffect {
 			breaks = ch.Breaking
 		} else if !exact && change != equivalent && (a.mask == possibleMask || b.mask == possibleMask) {
@@ -201,11 +223,25 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			}
 		}
 		breaks = breaks || removedOutput
+		matched = true
+		changed = changed || change != equivalent
+		breaking = breaking || breaks
+		if d.options.OmitUses {
+			continue
+		}
 		u := ChangeUse{At: b.at, Flow: a.flow, Effect: change, Breaking: breaks, References: b.refs}
-		// Copy positions so a retained report cannot pin an entire parser slab.
-		pos := &positions[len(uses)]
-		pos.oldLine, pos.oldColumn, pos.line, pos.column = a.node.Line, a.node.Column, b.node.Line, b.node.Column
-		pos.context = ChangeContext{OriginalLine: &pos.oldLine, OriginalColumn: &pos.oldColumn, NewLine: &pos.line, NewColumn: &pos.column}
+		// Share a copied location across constraints at the same use.
+		// The original position can differ after a parameter reorder.
+		pos := b.position.Load()
+		if pos == nil || pos.oldLine != a.node.Line || pos.oldColumn != a.node.Column {
+			if positions == nil {
+				positions = make([]usePosition, len(left)-len(uses))
+			}
+			pos, positions = &positions[0], positions[1:]
+			pos.oldLine, pos.oldColumn, pos.line, pos.column = a.node.Line, a.node.Column, b.node.Line, b.node.Column
+			pos.context = ChangeContext{OriginalLine: &pos.oldLine, OriginalColumn: &pos.oldColumn, NewLine: &pos.line, NewColumn: &pos.column}
+			b.position.Store(pos)
+		}
 		u.Context = &pos.context
 		if b.at != b.identity {
 			u.Identity = b.identity
@@ -214,20 +250,21 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			u.OriginalAt = a.at
 		}
 		uses = append(uses, u)
-		breaking = breaking || breaks
 	}
-	if len(uses) == 0 {
+	if !matched {
 		return
 	}
-	ch.Uses = &uses
+	if !d.options.OmitUses {
+		ch.Uses = &uses
+	}
 	// Required already checks both directions and closed objects. Keep its
 	// conservative verdict when a parent applicator can change that proof.
-	if ch.Property == v3.RequiredLabel && ch.Breaking && !breaking {
+	if ch.Property == v3.RequiredLabel && ch.Breaking && !breaking && changed {
+		breaking = true
 		for i := range uses {
 			if uses[i].Effect != equivalent {
 				uses[i].Effect = unknownEffect
 				uses[i].Breaking = true
-				breaking = true
 			}
 		}
 	}
@@ -280,7 +317,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 		if hiddenProperty(checks.old[name], a.flow) && hiddenProperty(checks.next[name], b.flow) {
 			return equivalent
 		}
-		if added && a.flow == "output" && checks.old[name] == nil && (restrictsProperties(old.AdditionalProperties.Value) || restrictsProperties(old.UnevaluatedProperties.Value)) {
+		if added && a.flow == FlowOutput && checks.old[name] == nil && (restrictsProperties(old.AdditionalProperties.Value) || restrictsProperties(old.UnevaluatedProperties.Value)) {
 			if ch.Breaking {
 				return replaced
 			}
@@ -305,7 +342,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 		// membership has its own edit and compatibility check.
 		if !added || (!restrictsProperties(old.AdditionalProperties.Value) &&
 			old.PatternProperties.Value == nil && old.UnevaluatedProperties.IsEmpty()) {
-			if a.flow == "input" {
+			if a.flow == FlowInput {
 				return constraintEffect(!added)
 			}
 			return constraintEffect(added)
@@ -515,7 +552,7 @@ func exactFields(s *base.Schema) map[string]*base.SchemaProxy {
 func hiddenProperty(p *base.SchemaProxy, flow string) bool {
 	if p != nil {
 		if field := p.Schema(); field != nil {
-			return flow == "input" && field.ReadOnly.Value || flow == "output" && field.WriteOnly.Value
+			return flow == FlowInput && field.ReadOnly.Value || flow == FlowOutput && field.WriteOnly.Value
 		}
 	}
 	return false
