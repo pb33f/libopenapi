@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/libopenapi/datamodel/low/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/libopenapi/internal/schemavalue"
 	"github.com/pb33f/libopenapi/utils"
@@ -16,33 +17,61 @@ import (
 
 // A changed enum member is a concrete witness. Follow only applicators on
 // that same value. An enclosing union on a different object needs its own proof.
-func memberUnion(path []useEdge) *yaml.Node {
+func (g *contractIndex) memberUnion(path []useEdge) (*yaml.Node, bool) {
 	var scope *yaml.Node
-	nested := false
+	nested, enclosing := false, false
 	for _, e := range path {
 		if e.object != schemaObject {
 			break
 		}
 		if e.parent.unsafeScope || e.parent.nestedResource || e.parent.checksEvaluation {
-			return nil
+			return nil, false
 		}
 		switch e.key {
 		case v3.AnyOfLabel, v3.OneOfLabel:
 			if nested {
-				return nil
+				return nil, false
 			}
 			scope = e.parent.node
 		case v3.RefLabel, v3.AllOfLabel:
-			if scope != nil && !nested && (e.key != v3.RefLabel || len(e.parent.node.Content) > 2) {
-				scope = e.parent.node
+			if scope != nil && (e.key != v3.RefLabel || len(e.parent.node.Content) > 2) {
+				if nested {
+					// An annotated reference or singleton allOf adds no assertion.
+					if !simpleShape(e.parent.node, e.key, "examples", "default", "$comment") ||
+						e.key == v3.AllOfLabel && len(usageField(e.parent.node, e.key).Content) != 1 {
+						enclosing = true
+					}
+				} else {
+					scope = e.parent.node
+				}
 			}
 		case v3.PropertiesLabel, v3.ItemsLabel, v3.AdditionalPropertiesLabel, v3.PrefixItemsLabel:
+			// A scalar witness cannot establish that its enclosing object
+			// or array also passes another constraint on that field.
+			if scope == nil {
+				return nil, false
+			}
+			for key := range keywordFields(e.parent.node) {
+				switch key {
+				case v3.TypeLabel:
+					want := objectType
+					if e.key == v3.PrefixItemsLabel || e.key == v3.ItemsLabel {
+						want = arrayType
+					}
+					types, ok := g.types(e.parent.node)
+					enclosing = enclosing || !ok || types&want == 0
+				case v3.RefLabel, v3.DynamicRefLabel, v3.AllOfLabel, v3.AnyOfLabel, v3.OneOfLabel,
+					v3.NotLabel, v3.IfLabel, v3.PatternPropertiesLabel, v3.DependentSchemasLabel,
+					v3.ContainsLabel, v3.ConstLabel, v3.EnumLabel:
+					enclosing = true
+				}
+			}
 			nested = true
 		default:
-			return nil
+			return nil, false
 		}
 	}
-	return scope
+	return scope, enclosing
 }
 
 type enumMember struct {
@@ -103,6 +132,89 @@ func (m enumMember) effect(a, b useSite) (string, bool) {
 		return unknownEffect, false
 	}
 	return booleanEffect(!was, !now), true
+}
+
+// Replacing a type can exclude a literal even when removing the last
+// enum restriction would normally widen the domain (and vice versa).
+func (m enumMember) typeExcludes(old, next *base.Schema, a, b useSite) bool {
+	if m.value == nil {
+		return false
+	}
+	x, ok := a.graph.types(old.RootNode)
+	y, valid := b.graph.types(next.RootNode)
+	if m.declaration == next.RootNode {
+		x, y = y, x
+	}
+	return ok && valid && (x&^y)&literalType(m.value) != 0
+}
+
+// unionEffect checks a changed literal or a pair of opposing type witnesses.
+// Unknown lets the caller fall back to its ordinary branch guard.
+func (checks *schemaChecks) unionEffect(property string, old, next *base.Schema, a, b useSite) (string, bool) {
+	switch property {
+	case v3.EnumLabel:
+		m := checks.member
+		if m.value != nil && (len(old.Enum.Value) != 0 && len(next.Enum.Value) != 0 || m.typeExcludes(old, next, a, b)) {
+			return m.effect(a, b)
+		}
+	case v3.TypeLabel:
+		// A cached object scope would need a complete object witness.
+		if a.scope == nil || b.scope == nil {
+			return unknownEffect, false
+		}
+		x, ok := a.graph.types(old.RootNode)
+		y, valid := b.graph.types(next.RootNode)
+		if ok && valid && x&^y != 0 && y&^x != 0 &&
+			losesTypeValue(a, b, old.RootNode, x&^y, checks.oldMasks) &&
+			losesTypeValue(b, a, next.RootNode, y&^x, checks.nextMasks) {
+			return replaced, true
+		}
+	}
+	return unknownEffect, false
+}
+
+// A type replacement needs evidence in both directions. Check a value
+// of the changed branch that the opposite type excludes, then require
+// the whole union to lose it. A rival may still accept the same value.
+func losesTypeValue(a, b useSite, before *yaml.Node, removed typeSet, masks enumMasks) bool {
+	if candidates := usageField(before, v3.EnumLabel); candidates != nil {
+		// Reuse the declaration's indexed intersections. A rival can
+		// cover every literal except the last, in any order.
+		for _, value := range candidates.Content {
+			member := enumMember{value: utils.NodeAlias(value), declaration: before, masks: masks}
+			if literalType(member.value)&removed != 0 && member.lost(a, b, before) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, sample := range []struct {
+		kind       typeSet
+		tag, value string
+	}{
+		{integerType, "!!int", "0"},
+		{numberType &^ integerType, "!!float", "0.5"},
+		{stringType, "!!str", ""},
+		{booleanType, "!!bool", "false"},
+		{nullType, "!!null", "null"},
+	} {
+		if removed&sample.kind != 0 {
+			member := enumMember{value: &yaml.Node{Kind: yaml.ScalarNode, Tag: sample.tag, Value: sample.value}}
+			if member.lost(a, b, before) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (member enumMember) lost(a, b useSite, before *yaml.Node) bool {
+	check := memberCheck{enumMember: member, graph: a.graph}
+	if valid, known := check.accepts(before); !valid || !known {
+		return false
+	}
+	effect, ok := member.effect(a, b)
+	return ok && effect == narrower
 }
 
 type membership struct{ accepts, known, partial bool }
@@ -301,7 +413,8 @@ func (m enumMember) matches(g *contractIndex, n *yaml.Node, key string, v *yaml.
 	switch key {
 	case v3.TypeLabel:
 		types, ok := g.types(n)
-		return types&literalType(m.value) != 0, ok
+		kind := literalType(m.value)
+		return types&kind != 0, ok && kind != 0
 	case v3.EnumLabel:
 		if v.Kind != yaml.SequenceNode {
 			return false, false

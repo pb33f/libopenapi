@@ -4,11 +4,29 @@
 package schemavalue
 
 import (
+	"math"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/testify/require"
 )
+
+func TestParseDecimalInt64(t *testing.T) {
+	for _, tc := range []struct {
+		input    string
+		value    int64
+		integral bool
+	}{
+		{"0.0e-100000", 0, true}, {"1e-100000", 0, false}, {"1e100000", math.MaxInt64, true},
+		{"-1e100000", math.MinInt64, true}, {"1.005", 0, false}, {"-001.500e1", -15, true},
+		{"1_000.20e+2", 100020, true}, {"9223372036854775808", math.MaxInt64, true},
+		{"-9223372036854775809", math.MinInt64, true}, {"1e19", math.MaxInt64, true}, {"1.25e3", 1250, true},
+	} {
+		n, ok := ParseDecimalInt64(tc.input)
+		require.Equal(t, tc.integral, ok, tc.input)
+		require.Equal(t, tc.value, n, tc.input)
+	}
+}
 
 func TestEncodeYAMLLiterals(t *testing.T) {
 	var doc yaml.Node

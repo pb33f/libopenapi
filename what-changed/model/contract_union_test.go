@@ -938,3 +938,205 @@ func TestMemberWitnessNeedsMatchingScopesAndKnownRivals(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, unknownEffect, effect)
 }
+
+func TestUnionBranchTypeAndEnumChange(t *testing.T) {
+	for _, union := range []string{"anyOf", "oneOf"} {
+		for _, operation := range []string{usageRequestOnly, usageResponseOnly, usageShared} {
+			flows := 1
+			if operation == usageShared {
+				flows++
+			}
+			const ref = "{$ref: '#/components/schemas/Widget'}"
+			spec := func(enum, other string) string {
+				return usageSpec(strings.ReplaceAll(operation, "Widget", "Outer"), fmt.Sprintf(`    Outer:
+      type: object
+      properties:
+        a: {%s: [%s, {type: string, enum: [silver]}]}
+        b: {%s: [%s, %s]}
+    Widget: {type: string, enum: [%s]}`, union, ref, union, ref, other, enum))
+			}
+			left, right := spec("gold, silver", "{type: string, enum: [bronze]}"), spec("gold", "{type: integer}")
+			for _, reverse := range []bool{false, true} {
+				lost, gained := narrower, wider
+				if reverse {
+					left, right, lost, gained = right, left, gained, lost
+				}
+				changes := compareUsageDocuments(t, left, right)
+				require.Equal(t, 3, changes.TotalChanges())
+				for _, ch := range changes.GetAllChanges() {
+					shared := ch.Original == "silver" || ch.New == "silver"
+					count := flows
+					if shared {
+						count *= 2
+					}
+					require.Len(t, ch.GetUses(), count)
+					breaking := false
+					for _, u := range ch.GetUses() {
+						want := lost
+						switch {
+						case ch.Property == "type":
+							want = replaced
+						case shared && strings.HasSuffix(u.Identity, "/properties/a"):
+							want = equivalent
+							if union == "oneOf" {
+								want = gained
+							}
+						case shared:
+							require.True(t, strings.HasSuffix(u.Identity, "/properties/b"))
+						}
+						require.Equal(t, want, u.Effect, "%s %s -> %s at %s", union, ch.Original, ch.New, u.Identity)
+						fail := want == replaced || u.Flow == FlowInput && want == narrower || u.Flow == FlowOutput && want == wider
+						require.Equal(t, fail, u.Breaking)
+						breaking = breaking || fail
+					}
+					require.Equal(t, breaking, ch.Breaking)
+				}
+				brief := CompareDocumentsWithOptions(buildUsageDocument(t, left), buildUsageDocument(t, right), ComparisonOptions{OmitUses: true})
+				require.Equal(t, changes.TotalBreakingChanges(), brief.TotalBreakingChanges())
+			}
+		}
+	}
+}
+
+func TestUnionTypeReplacementRequiresBothWitnesses(t *testing.T) {
+	for _, tc := range []struct{ before, after, other, want string }{
+		{"type: string", "type: boolean", "type: string, enum: [ok]", replaced},
+		{"type: integer, enum: [1e-100000]", "type: string", "type: integer, enum: [2]", unknownEffect},
+		{"type: string, enum: [a,b,c,d,e,f,g,h,i]", "type: integer", "type: string, enum: [a,b,c,d,e,f,g,h]", replaced},
+		{"type: string, enum: [i,a,b,c,d,e,f,g,h]", "type: integer", "type: string, enum: [a,b,c,d,e,f,g,h]", replaced},
+		{"type: string, enum: [no, ok]", "type: integer", "type: string, enum: [no]", replaced},
+		{"type: string, enum: [ok]", "type: integer", "type: string, enum: [ok]", unknownEffect},
+		{"type: string, enum: [ok]", "type: integer, maximum: -1", "type: string, enum: [no]", unknownEffect},
+		{"type: integer", "type: string, enum: [ok]", "type: string, enum: [ok]", unknownEffect},
+		{"type: string", "type: boolean", "type: string, pattern: '.*'", unknownEffect},
+		{"type: string, enum: [1]", "type: integer", "type: string, enum: [ok]", unknownEffect},
+	} {
+		makeDoc := func(branch string) string {
+			return usageSpec(usageShared, "    Widget: {anyOf: [{"+branch+"}, {"+tc.other+"}]}")
+		}
+		found := false
+		for _, change := range compareUsageDocuments(t, makeDoc(tc.before), makeDoc(tc.after)).GetAllChanges() {
+			if change.Property != "type" {
+				continue
+			}
+			found = true
+			require.Len(t, change.GetUses(), 2)
+			for _, u := range change.GetUses() {
+				require.Equal(t, tc.want, u.Effect, "%+v", tc)
+			}
+		}
+		require.True(t, found)
+	}
+}
+
+func TestEnumMemberLostDuringTypeReplacement(t *testing.T) {
+	for _, shape := range []string{"%s", "{anyOf: [%s, {type: boolean}]}", "{oneOf: [%s, {type: string, enum: [gold]}]}"} {
+		doc := func(branch string) string {
+			return usageSpec(usageShared, "    Widget: "+fmt.Sprintf(shape, branch))
+		}
+		left, right := doc("{type: string, enum: [bronze]}"), doc("{type: integer}")
+		for _, want := range []string{narrower, wider} {
+			report := compareUsageDocuments(t, left, right)
+			require.Equal(t, 2, report.TotalChanges())
+			for _, edit := range report.GetAllChanges() {
+				require.Len(t, edit.GetUses(), 2)
+				for _, use := range edit.GetUses() {
+					if edit.Property == "enum" {
+						require.Equal(t, want, use.Effect, shape)
+					} else {
+						require.Equal(t, replaced, use.Effect, shape)
+					}
+				}
+			}
+			left, right = right, left
+		}
+	}
+}
+
+func TestExtremeNumericWitness(t *testing.T) {
+	n := contractNode(t, "1e-100000")
+	require.Equal(t, numberType&^integerType, literalType(n))
+	require.Equal(t, integerType, literalType(contractNode(t, "1e100000")))
+	for _, typ := range []string{"integer", "string"} {
+		src := usageSpec(usageRequestOnly, "    Widget: {type: number, enum: [1e-100000]}")
+		ch := compareUsageDocuments(t, src, strings.Replace(src, "type: number", "type: "+typ, 1)).GetAllChanges()[0]
+		require.True(t, ch.Breaking)
+	}
+	n = contractNode(t, ".nan")
+	require.Zero(t, literalType(n))
+	for _, domain := range []typeSet{stringType, arrayType, objectType, numberType} {
+		b := useBound{domain: domain, token: "2", upper: true}
+		require.Equal(t, domain != numberType, b.accepts(n))
+	}
+	m := enumMember{value: n}
+	_, known := m.matches(new(contractIndex), contractNode(t, "{type: integer}"), "type", nil)
+	require.False(t, known)
+}
+
+func TestUnionWitnessAllowsEnclosingAnnotations(t *testing.T) {
+	left := usageSpec(usageRequestOnly, `    Widget:
+      type: object
+      minProperties: 1
+      examples: [{b: gold}]
+      default: {b: silver}
+      $comment: describes the wrapper
+      properties:
+        b: {anyOf: [{type: string, enum: [gold, silver]}, {type: string, enum: [silver]}]}`)
+	edit := compareUsageDocuments(t, left, strings.Replace(left, "gold, silver", "gold", 1)).GetAllChanges()[0]
+	require.False(t, edit.Breaking)
+	require.Equal(t, equivalent, edit.GetUses()[0].Effect)
+
+	const inner = "{type: object, properties: {b: {anyOf: [{type: string, enum: [gold, silver]}, {type: string, enum: [silver]}]}}}"
+	for _, extra := range []string{"", ", {properties: {c: {type: integer}}}"} {
+		left = usageSpec(usageRequestOnly, "    Widget: {allOf: ["+inner+extra+"]}")
+		edit = compareUsageDocuments(t, left, strings.Replace(left, "gold, silver", "gold", 1)).GetAllChanges()[0]
+		require.False(t, edit.Breaking)
+		require.Equal(t, equivalent, edit.GetUses()[0].Effect)
+		left = strings.Replace(left, "anyOf", "oneOf", 1)
+		left = strings.Replace(left, "schema: {$ref:", "schema: {description: wrapped, $ref:", 1)
+		edit = compareUsageDocuments(t, left, strings.Replace(left, "gold, silver", "gold", 1)).GetAllChanges()[0]
+		require.False(t, edit.Breaking)
+		if extra == "" {
+			require.Equal(t, wider, edit.GetUses()[0].Effect)
+		}
+	}
+}
+
+func TestUnionWitnessCannotIgnoreEnclosingAssertions(t *testing.T) {
+	for _, extra := range []string{
+		"allOf: [{properties: {b: {const: gold}}}]",
+		"patternProperties: {^b$: {const: gold}}",
+		"type: string",
+	} {
+		doc := func(branch string) string {
+			return usageSpec(usageRequestOnly, "    Widget: {"+extra+", properties: {b: {oneOf: [{type: string, enum: [gold]}, "+branch+"]}}}")
+		}
+		report := compareUsageDocuments(t, doc("{type: string, enum: [bronze]}"), doc("{type: integer}"))
+		require.Equal(t, 2, report.TotalChanges())
+		for _, edit := range report.GetAllChanges() {
+			require.Len(t, edit.GetUses(), 1)
+			require.Equal(t, unknownEffect, edit.GetUses()[0].Effect)
+		}
+	}
+}
+
+func TestUnionProofRequiresSameInstance(t *testing.T) {
+	const branch = "{oneOf: [{type: string, enum: [gold]}, {type: string, enum: [silver, bronze]}]}"
+	for _, tc := range []struct{ shape, want string }{
+		{"{type: array, items: %s}", narrower},
+		{"{oneOf: [{type: array, items: %s}, {type: string}]}", unknownEffect},
+	} {
+		left := usageSpec(usageRequestOnly, "    Widget: "+fmt.Sprintf(tc.shape, branch))
+		edit := compareUsageDocuments(t, left, strings.Replace(left, "silver, bronze", "silver", 1)).GetAllChanges()[0]
+		require.Equal(t, tc.want, edit.GetUses()[0].Effect)
+	}
+	// A cached owner starts a level above the changed type. A scalar
+	// cannot prove a replacement of that whole object.
+	op := strings.ReplaceAll(usageShared, "schema: {$ref: '#/components/schemas/Widget'}", "schema: {oneOf: [{$ref: '#/components/schemas/Widget'}, {type: object, properties: {b: {type: string}}}]}")
+	left := usageSpec(op, "    Widget: {type: object, properties: {b: {type: string}}}")
+	edit := compareUsageDocuments(t, left, strings.Replace(left, "Widget: {type: object, properties: {b: {type: string", "Widget: {type: object, properties: {b: {type: integer", 1)).GetAllChanges()[0]
+	for _, use := range edit.GetUses() {
+		require.NotEqual(t, replaced, use.Effect)
+	}
+	require.False(t, enumMember{}.typeExcludes(nil, nil, useSite{}, useSite{}))
+}
