@@ -1,4 +1,4 @@
-// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package model
@@ -83,7 +83,7 @@ func (r mediaRange) contains(item mediaRange) bool {
 	return true
 }
 
-// Split only unquoted commas. Let mime handle quoted parameters and escapes.
+// split only unquoted commas. Let mime handle quoted parameters and escapes.
 func parseMediaRanges(value string) mediaRanges {
 	var out mediaRanges
 	start := 0
@@ -113,7 +113,7 @@ func parseMediaRanges(value string) mediaRanges {
 	return out
 }
 
-// Resolve pure local references. Each hop must consume a distinct target,
+// resolve pure local references. Each hop must consume a distinct target,
 // so the number of indexed targets also bounds cyclic inputs.
 func (s useSite) partSchema(n *yaml.Node) *yaml.Node {
 	for i := 0; i <= len(s.graph.targets); i++ {
