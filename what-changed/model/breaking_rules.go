@@ -315,6 +315,7 @@ func buildDefaultRules() *BreakingRulesConfig {
 		Servers: rule(false, false, true),
 
 		Schema: &SchemaRules{
+			Extensions:            rule(false, false, true),
 			Ref:                   rule(false, false, false),
 			Type:                  rule(false, true, false),
 			Title:                 rule(false, false, false),

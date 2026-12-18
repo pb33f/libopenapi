@@ -80,7 +80,7 @@ func (d *schemaComparison) classifySchema(old, next *base.Schema, changes []*Cha
 			left, right := d.indexes.left.load(), d.indexes.right.load()
 			if d.authored[old.RootNode] != nil && d.authored[next.RootNode] != nil {
 				l, r = left.sites(d.authored[old.RootNode]), right.sites(d.authored[next.RootNode])
-			} else if !retarget && d.scoring != nil && d.options.OmitUses && left.vertices[old.RootNode] != nil && right.vertices[next.RootNode] != nil {
+			} else if !retarget && d.scoring != nil && d.omitUses && left.vertices[old.RootNode] != nil && right.vertices[next.RootNode] != nil {
 				l, r = left.candidateSites(old.RootNode), right.candidateSites(next.RootNode)
 				if len(l) == 0 || len(r) == 0 {
 					l, r = left.schemaSites(old, nil), right.schemaSites(next, nil)
@@ -147,7 +147,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	}
 	var uses []ChangeUse
 	var positions []usePosition
-	if !d.options.OmitUses {
+	if !d.omitUses {
 		uses = make([]ChangeUse, 0, min(len(left), len(right)))
 	}
 	matched, changed, hidden := false, false, false
@@ -235,7 +235,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		matched = true
 		changed = changed || change != equivalent
 		breaking = breaking || breaks
-		if d.options.OmitUses {
+		if d.omitUses {
 			continue
 		}
 		u := ChangeUse{At: b.at, Flow: a.flow, Effect: change, Breaking: breaks, References: b.refs}
@@ -262,8 +262,11 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	if !matched {
 		return
 	}
-	if !d.options.OmitUses {
+	if !d.omitUses {
 		ch.Uses = &uses
+		if d.indexes != nil {
+			ch.UseDetail = d.indexes.useDetail
+		}
 	}
 	// required already checks both directions and closed objects. Keep its
 	// conservative verdict when a parent applicator can change that proof.

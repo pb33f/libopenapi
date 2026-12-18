@@ -13,12 +13,18 @@ import (
 // if both schemas rule arrays out. Other annotations keep their own rules.
 func (d documentComparison) classifySchemaExtensions(before, after *base.Schema, changes *ExtensionChanges) {
 	for _, edit := range changes.GetAllChanges() {
-		if edit.ChangeType == ObjectRemoved && edit.Property == "x-kubernetes-list-type" &&
+		rules := d.rules
+		if rules == nil {
+			rules = GetActiveBreakingRulesConfig()
+		}
+		if action := rules.explicitAction(CompSchema, PropExtensions, edit.ChangeType); action != nil {
+			edit.Breaking = *action
+		} else if edit.ChangeType == ObjectRemoved && edit.Property == "x-kubernetes-list-type" &&
 			usageField(before.RootNode, edit.Property) != nil &&
 			excludesArrays(before, make(map[*yaml.Node]bool)) && excludesArrays(after, make(map[*yaml.Node]bool)) {
 			edit.Breaking = false
 		}
-		if override := d.options.SchemaExtensionBreaking; override != nil {
+		if override := d.schemaExtensionBreaking; override != nil {
 			edit.Breaking = override(before, after, edit)
 		}
 	}

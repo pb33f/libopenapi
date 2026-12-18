@@ -155,8 +155,9 @@ type Change struct {
 	New string `json:"new,omitempty" yaml:"new,omitempty"`
 
 	// OriginalEncoded holds the original typed schema literal in JSON,
-	// including quotes for strings. Object keys are sorted. Extension
-	// values can use YAML. Empty means no encoding is available.
+	// including quotes for strings. Object keys are sorted. Extension values,
+	// example.value and singular example fields on schemas, media types and
+	// parameters can use YAML. Empty means no encoding is available.
 	OriginalEncoded string `json:"originalEncoded,omitempty" yaml:"originalEncoded,omitempty"`
 
 	// NewEncoded follows OriginalEncoded for the updated value.
@@ -181,8 +182,11 @@ type Change struct {
 	Reference string `json:"reference,omitempty"`
 }
 
-// GetUses returns the provider uses of this edit in stable order. A standalone
-// comparison or a declaration with no known use returns nil.
+// GetUses returns the retained provider uses of this edit in stable order.
+// A nil result does not prove the declaration is unused. It can also mean
+// a standalone comparison, OmitUses, no matching use across revisions, or a
+// keyword without per-use classification, such as pattern or multipleOf.
+// Use Breaking for the final decision, including configured overrides.
 func (c *Change) GetUses() []ChangeUse {
 	if c == nil || c.Uses == nil {
 		return nil

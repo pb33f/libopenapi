@@ -8249,7 +8249,7 @@ func TestPairingWithUnknownDialectKeepsStandaloneVerdict(t *testing.T) {
 	right := buildUsageDocument(t, strings.Replace(before, "minimum: 1", "minimum: 4", 1))
 	d := newDocumentComparison(left, right)
 	defer d.release()
-	d.options.OmitUses = true
+	d.omitUses = true
 	c := schemaComparison{documentComparison: d}
 	a, b := d.indexes.left.schemas()["Widget"], d.indexes.right.schemas()["Widget"]
 	require.NotNil(t, a)
