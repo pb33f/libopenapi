@@ -7,6 +7,7 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,24 @@ func TestSpecIndex_SearchIndexForReference(t *testing.T) {
 
 	ref, _ := idx.SearchIndexForReference("#/components/schemas/Pet")
 	assert.NotNil(t, ref)
+}
+
+func TestRelativeRemoteLookupReusesExtractedComponent(t *testing.T) {
+	const remote = "https://example.org/specs/"
+	config := CreateClosedAPIIndexConfig()
+	base, err := url.Parse(remote)
+	assert.NoError(t, err)
+	config.BaseURL = base
+	config.SpecAbsolutePath = remote + "api.yaml"
+	var doc yaml.Node
+	assert.NoError(t, yaml.Unmarshal([]byte("openapi: 3.1.0\ninfo: {title: Catalog, version: v1}\npaths: {}"), &doc))
+	idx := NewSpecIndexWithConfig(&doc, config)
+	const target = "schemas/items.yaml#/Item"
+	want := &Reference{FullDefinition: remote + target, Definition: "#/Item", Index: idx, RemoteLocation: remote + "schemas/items.yaml"}
+	idx.allMappedRefs[want.FullDefinition] = want
+	got, owner := idx.SearchIndexForReference(target)
+	assert.Same(t, want, got)
+	assert.Same(t, idx, owner)
 }
 
 func TestSpecIndex_SearchIndexForReferenceWithContext(t *testing.T) {

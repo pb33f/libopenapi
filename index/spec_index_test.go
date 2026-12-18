@@ -1237,16 +1237,23 @@ components:
 		path := "#/components/schemas/" + name
 		refs = append(refs, &Reference{FullDefinition: path, Definition: path, RawRef: path})
 	}
-	results := idx.resolveComponentRefs(context.Background(), refs)
-	assert.Len(t, results, len(refs))
-	for i, r := range results {
-		if !preserveLegacyRefOrder {
-			assert.Equal(t, i, r.pos)
-		}
-		if r.pos == 1 {
-			assert.Nil(t, r.ref)
-		} else if assert.NotNil(t, r.ref) {
-			assert.Equal(t, refs[r.pos].Definition, r.ref.Definition)
+	// Cross the inline threshold on a small machine and verify that
+	// workers preserve the missing slot and duplicate positions too.
+	previous := runtime.GOMAXPROCS(2)
+	defer runtime.GOMAXPROCS(previous)
+	for _, batch := range [][]*Reference{refs, append(refs, refs[2])} {
+		assert.Equal(t, len(batch) == 4 && !preserveLegacyRefOrder, idx.smallLocalBatch(batch))
+		results := idx.resolveComponentRefs(context.Background(), batch)
+		assert.Len(t, results, len(batch))
+		for i, r := range results {
+			if !preserveLegacyRefOrder {
+				assert.Equal(t, i, r.pos)
+			}
+			if r.pos == 1 {
+				assert.Nil(t, r.ref)
+			} else if assert.NotNil(t, r.ref) {
+				assert.Equal(t, batch[r.pos].Definition, r.ref.Definition)
+			}
 		}
 	}
 }

@@ -8136,6 +8136,26 @@ func TestComparePropertySets_RetainedInlineSchema(t *testing.T) {
 	}
 }
 
+func TestComparePropertySetsKeepsRecordedChange(t *testing.T) {
+	proxy := func(kind string) *base.SchemaProxy {
+		t.Helper()
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte("type: "+kind), &doc))
+		p := new(base.SchemaProxy)
+		require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+		return p
+	}
+	keys := []string{"id"}
+	left := map[string]*base.SchemaProxy{"id": proxy("integer")}
+	right := map[string]*base.SchemaProxy{"id": proxy("string")}
+	recorded := new(SchemaChanges)
+	changes := map[string]*SchemaChanges{"id": recorded}
+	var edits []*Change
+	new(schemaComparison).buildProperty(keys, keys, left, right, changes, &edits, nil, nil)
+	require.Same(t, recorded, changes["id"])
+	require.Empty(t, edits)
+}
+
 func TestComparePropertySets_NilProxy(t *testing.T) {
 	// Programmatically constructed maps can keep a key with a nil value.
 	// The authored field change and the proxy change must both survive.
