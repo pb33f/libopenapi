@@ -72,6 +72,42 @@ func (c *ChangeContext) HasChanged() bool {
 	return false
 }
 
+// UseDetail controls JSON output. It never changes classification or GetUses.
+type UseDetail string
+
+const (
+	// UsesAll includes every known use. This is also the zero-value behavior.
+	UsesAll UseDetail = "all"
+	// UsesSummary reports counts by provider direction and effect.
+	UsesSummary UseDetail = "summary"
+	// UsesNone omits use evidence from JSON.
+	UsesNone UseDetail = "none"
+)
+
+type directionSummary struct {
+	Total    int            `json:"total"`
+	Breaking int            `json:"breaking"`
+	Effects  map[string]int `json:"effects"`
+}
+
+func summarizeUses(uses []ChangeUse) map[string]*directionSummary {
+	summary := make(map[string]*directionSummary, 2)
+	for i := range uses {
+		u := &uses[i]
+		s := summary[u.Flow]
+		if s == nil {
+			s = &directionSummary{Effects: make(map[string]int)}
+			summary[u.Flow] = s
+		}
+		s.Total++
+		if u.Breaking {
+			s.Breaking++
+		}
+		s.Effects[u.Effect]++
+	}
+	return summary
+}
+
 // Change represents a change between two different elements inside an OpenAPI specification.
 type Change struct {
 	// Occurrences counts identical located observations when a report coalesces
@@ -81,6 +117,9 @@ type Change struct {
 	// The pointer keeps Change comparable. Prefer GetUses for nil-safe reads.
 	// Explicit rule overrides affect Breaking on the change, independent of this evidence.
 	Uses *[]ChangeUse `json:"uses,omitempty" yaml:"uses,omitempty"`
+
+	// UseDetail sets the JSON representation of the collected uses.
+	UseDetail UseDetail `json:"-" yaml:"-"`
 
 	// ParameterIn distinguishes additions and removals of same-name
 	// parameters at different locations on one operation or path.
@@ -175,8 +214,12 @@ func (c *Change) MarshalJSON() ([]byte, error) {
 	if c.Occurrences > 1 {
 		data["occurrences"] = c.Occurrences
 	}
-	if c.Uses != nil {
-		data["uses"] = c.Uses
+	if c.Uses != nil && c.UseDetail != UsesNone {
+		if c.UseDetail == UsesSummary {
+			data["useSummary"] = summarizeUses(c.GetUses())
+		} else {
+			data["uses"] = c.Uses
+		}
 	}
 	if c.Original != "" {
 		data["original"] = c.Original

@@ -137,3 +137,22 @@ func TestChange_MarshalJSON(t *testing.T) {
 	prop := &PropertyChanges{Changes: []*Change{&change}}
 	assert.Len(t, prop.GetPropertyChanges(), 1)
 }
+
+func TestUseDetailPreservesEvidence(t *testing.T) {
+	uses := []ChangeUse{{Flow: FlowInput, Effect: EffectNarrowed, Breaking: true}, {Flow: FlowInput, Effect: EffectUnchanged}, {Flow: FlowOutput, Effect: EffectNarrowed}}
+	ch := Change{Uses: &uses, Breaking: true}
+	for _, mode := range []UseDetail{"", UsesAll, UsesNone, UsesSummary} {
+		ch.UseDetail = mode
+		data, err := json.Marshal(&ch)
+		assert.NoError(t, err)
+		var fields map[string]json.RawMessage
+		assert.NoError(t, json.Unmarshal(data, &fields))
+		assert.Equal(t, mode == "" || mode == UsesAll, fields["uses"] != nil)
+		assert.Equal(t, mode == UsesSummary, fields["useSummary"] != nil)
+		if mode == UsesSummary {
+			assert.JSONEq(t, `{"input":{"total":2,"breaking":1,"effects":{"narrowed":1,"unchanged":1}},"output":{"total":1,"breaking":0,"effects":{"narrowed":1}}}`, string(fields["useSummary"]))
+		}
+		assert.Equal(t, uses, ch.GetUses())
+		assert.True(t, ch.Breaking)
+	}
+}
