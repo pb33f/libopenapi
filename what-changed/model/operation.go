@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
 	v2 "github.com/pb33f/libopenapi/datamodel/low/v2"
@@ -509,25 +508,35 @@ func checkServers(lServers, rServers low.NodeReference[[]low.ValueReference[*v3.
 func checkSecurity(lSecurity, rSecurity low.NodeReference[[]low.ValueReference[*base.SecurityRequirement]],
 	changes *[]*Change, oc any,
 ) {
-	lv := make(map[string]*base.SecurityRequirement, len(lSecurity.Value))
-	rv := make(map[string]*base.SecurityRequirement, len(rSecurity.Value))
-	lvn := make(map[string]*yaml.Node, len(lSecurity.Value))
-	rvn := make(map[string]*yaml.Node, len(rSecurity.Value))
-
-	for i := range lSecurity.Value {
-		keys := lSecurity.Value[i].Value.GetKeys()
-		sort.Strings(keys)
-		s := strings.Join(keys, "|")
-		lv[s] = lSecurity.Value[i].Value
-		lvn[s] = lSecurity.Value[i].ValueNode
-
+	// Multiple alternatives can require the same schemes with different
+	// scopes. Reserve exact matches before pairing the edited alternatives.
+	key := func(r *base.SecurityRequirement) string {
+		names := r.GetKeys()
+		sort.Strings(names)
+		return strings.Join(names, "|")
 	}
-	for i := range rSecurity.Value {
-		keys := rSecurity.Value[i].Value.GetKeys()
-		sort.Strings(keys)
-		s := strings.Join(keys, "|")
-		rv[s] = rSecurity.Value[i].Value
-		rvn[s] = rSecurity.Value[i].ValueNode
+	indices := make(map[string][]int, len(rSecurity.Value))
+	for i, entry := range rSecurity.Value {
+		name := key(entry.Value)
+		indices[name] = append(indices[name], i)
+	}
+	matched := make([]bool, len(rSecurity.Value))
+	var unmatched []int
+	for i, entry := range lSecurity.Value {
+		name := key(entry.Value)
+		candidates := indices[name]
+		found := false
+		for k, j := range candidates {
+			if low.AreEqual(entry.Value, rSecurity.Value[j].Value) {
+				matched[j] = true
+				indices[name] = append(candidates[:k], candidates[k+1:]...)
+				found = true
+				break
+			}
+		}
+		if !found {
+			unmatched = append(unmatched, i)
+		}
 	}
 
 	// Determine breaking rules based on type (zero allocations using type switch)
@@ -542,40 +551,35 @@ func checkSecurity(lSecurity, rSecurity low.NodeReference[[]low.ValueReference[*
 	}
 
 	var secChanges []*SecurityRequirementChanges
-	for n := range lv {
-		if _, ok := rv[n]; ok {
-			if !low.AreEqual(lv[n], rv[n]) {
-				ch := CompareSecurityRequirement(lv[n], rv[n])
-				if ch != nil {
-					secChanges = append(secChanges, ch)
+	for _, i := range unmatched {
+		entry := lSecurity.Value[i]
+		name := key(entry.Value)
+		if candidates := indices[name]; len(candidates) > 0 {
+			j := candidates[0]
+			indices[name] = candidates[1:]
+			matched[j] = true
+			if ch := CompareSecurityRequirement(entry.Value, rSecurity.Value[j].Value); ch != nil {
+				for _, change := range ch.GetAllChanges() {
+					change.SecurityRequirementIndex = &j
 				}
+				secChanges = append(secChanges, ch)
 			}
 			continue
 		}
-		// Whole security requirement was removed - create SecurityRequirementChanges
-		// so it appears under "Security Requirements" section
-		schemeNames := strings.Join(lv[n].GetKeys(), ", ")
-
-		var reqChanges []*Change
-		CreateChange(&reqChanges, ObjectRemoved, schemeNames,
-			lvn[n], nil, removedBreaking, lv[n], nil)
-		secChanges = append(secChanges, &SecurityRequirementChanges{
-			PropertyChanges: NewPropertyChanges(reqChanges),
-		})
+		var edits []*Change
+		CreateChange(&edits, ObjectRemoved, strings.Join(entry.Value.GetKeys(), ", "), entry.ValueNode, nil, removedBreaking, entry.Value, nil)
+		secChanges = append(secChanges, &SecurityRequirementChanges{PropertyChanges: NewPropertyChanges(edits)})
 	}
-	for n := range rv {
-		if _, ok := lv[n]; !ok {
-			// Whole security requirement was added - create SecurityRequirementChanges
-			// so it appears under "Security Requirements" section
-			schemeNames := strings.Join(rv[n].GetKeys(), ", ")
-
-			var reqChanges []*Change
-			CreateChange(&reqChanges, ObjectAdded, schemeNames,
-				nil, rvn[n], addedBreaking, nil, rv[n])
-			secChanges = append(secChanges, &SecurityRequirementChanges{
-				PropertyChanges: NewPropertyChanges(reqChanges),
-			})
+	for j, entry := range rSecurity.Value {
+		if matched[j] {
+			continue
 		}
+		var edits []*Change
+		CreateChange(&edits, ObjectAdded, strings.Join(entry.Value.GetKeys(), ", "), nil, entry.ValueNode, addedBreaking, nil, entry.Value)
+		for _, change := range edits {
+			change.SecurityRequirementIndex = &j
+		}
+		secChanges = append(secChanges, &SecurityRequirementChanges{PropertyChanges: NewPropertyChanges(edits)})
 	}
 
 	// Assign to correct type using type switch (zero allocations)

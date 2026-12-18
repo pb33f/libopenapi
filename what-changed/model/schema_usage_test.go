@@ -438,3 +438,16 @@ func TestRequiredDiscriminatorScope(t *testing.T) {
 	require.False(t, change.Breaking)
 	require.Equal(t, EffectNarrowed, change.GetUses()[0].Effect)
 }
+
+func TestScopeRemovalKeepsRevisedRequirementIndex(t *testing.T) {
+	const doc = "openapi: 3.1.0\ninfo: {title: api, version: '1'}\npaths: {}\nsecurity: "
+	for _, tail := range []string{"", ", apiKey: []"} {
+		admin := "{oauth: [admin]" + tail + "}"
+		left := doc + "[{oauth: [read, write]}, " + admin + "]"
+		right := doc + "[" + admin + ", {oauth: [read]}]"
+		changes := compareUsageDocuments(t, left, right).GetAllChanges()
+		require.Len(t, changes, 1)
+		require.Equal(t, "write", changes[0].Original)
+		require.Equal(t, new(1), changes[0].SecurityRequirementIndex)
+	}
+}

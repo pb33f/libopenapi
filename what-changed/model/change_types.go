@@ -121,6 +121,9 @@ type Change struct {
 	// UseDetail sets the JSON representation of the collected uses.
 	UseDetail UseDetail `json:"-" yaml:"-"`
 
+	// SecurityRequirementIndex identifies the paired revised requirement
+	// for scope changes, including removals with no new source position.
+	SecurityRequirementIndex *int `json:"-" yaml:"-"`
 	// ParameterIn distinguishes additions and removals of same-name
 	// parameters at different locations on one operation or path.
 	ParameterIn string `json:"parameterIn,omitempty" yaml:"parameterIn,omitempty"`
