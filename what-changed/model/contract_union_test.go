@@ -772,8 +772,8 @@ func TestMemberUnionRoutesKeepIndependentProofs(t *testing.T) {
 			require.True(t, change.Breaking, props)
 			uses := change.GetUses()
 			require.Len(t, uses, 2)
-			require.Contains(t, uses[0].Identity, "/properties/a/")
-			require.Contains(t, uses[1].Identity, "/properties/b/")
+			require.Contains(t, uses[0].Identity, "/properties/a")
+			require.Contains(t, uses[1].Identity, "/properties/b")
 			require.Equal(t, uses[0].At, uses[1].At)
 			if union == "oneOf" {
 				require.Equal(t, wider, uses[0].Effect)
@@ -781,6 +781,100 @@ func TestMemberUnionRoutesKeepIndependentProofs(t *testing.T) {
 				require.Equal(t, equivalent, uses[0].Effect)
 			}
 			require.Equal(t, narrower, uses[1].Effect)
+		}
+	}
+}
+
+func TestMemberWitnessAccountsForSiblingCoverage(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	for _, tc := range []struct{ object, extra, cover, any, one string }{
+		{"", ", id: {type: integer}", "", equivalent, wider},
+		{", required: [id]", ", id: {type: integer}", "", equivalent, wider},
+		{", additionalProperties: false", "", "", equivalent, wider},
+		{"", ", id: {type: integer}", ", id: {type: integer}", equivalent, wider},
+		{"", ", id: {type: integer}", ", id: {type: string}", narrower, replaced},
+		{"", "", ", id: {type: integer}", narrower, replaced},
+	} {
+		for union, want := range map[string]string{"anyOf": tc.any, "oneOf": tc.one} {
+			op := strings.ReplaceAll(usageShared, ref, "{"+union+": ["+ref+", {type: object, properties: {kind: {enum: [silver,bronze]}"+tc.cover+"}}]}")
+			spec := usageSpec(op, "    Widget: {type: object"+tc.object+", properties: {kind: {enum: [gold, silver]}"+tc.extra+"}}")
+			report := compareUsageDocuments(t, spec, strings.Replace(spec, "gold, silver", "gold", 1))
+			uses := report.GetAllChanges()[0].GetUses()
+			require.Len(t, uses, 2)
+			for _, use := range uses {
+				require.Equal(t, want, use.Effect, union)
+				require.Equal(t, want == replaced || want == wider && use.Flow == FlowOutput || want == narrower && use.Flow == FlowInput, use.Breaking)
+			}
+		}
+	}
+}
+
+func TestRetainPropertyUnionAcrossReferenceAliasesAndReorder(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Alias'}"
+	for _, union := range []string{"anyOf", "oneOf"} {
+		for _, object := range []bool{false, true} {
+			wrap := func(field string) string {
+				if object {
+					return "{type: object, properties: {kind: " + field + "}}"
+				}
+				return field
+			}
+			doc := func(swap bool) string {
+				field := func(value string) string {
+					a, b := ref, wrap("{type: string, enum: ["+value+"]}")
+					if swap {
+						a, b = b, a
+					}
+					return "{" + union + ": [" + a + ", " + b + "]}"
+				}
+				values := "gold"
+				if swap {
+					values += ", silver"
+				}
+				return usageSpec(strings.Replace(usageResponseOnly, "Widget", "Outer", 1),
+					"    Outer: {type: object, properties: {a: "+field("silver")+", b: "+field("bronze")+"}}\n    Alias: {$ref: '#/components/schemas/Widget'}\n    Widget: "+wrap("{type: string, enum: ["+values+"]}"))
+			}
+			change := compareUsageDocuments(t, doc(false), doc(true)).GetAllChanges()[0]
+			require.True(t, change.Breaking)
+			require.Len(t, change.GetUses(), 2)
+			require.Equal(t, wider, change.GetUses()[1].Effect)
+		}
+	}
+}
+
+func TestMemberUnionRoutesWithDisjointOrDirectSibling(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	for _, union := range []string{"oneOf", "anyOf"} {
+		a := "a: {" + union + ": [" + ref + ", {enum: [silver]}]}"
+		for _, other := range []string{ref, "{" + union + ": [" + ref + ", {type: integer}]}"} {
+			for _, props := range []string{a + ", b: " + other, "b: " + other + ", " + a} {
+				left := usageSpec(strings.ReplaceAll(usageRequestOnly, "Widget", "Outer"), "    Outer: {type: object, properties: {"+props+"}}\n    Widget: {type: string, enum: [gold, silver]}")
+				change := compareUsageDocuments(t, left, strings.Replace(left, "gold, silver", "gold", 1)).GetAllChanges()[0]
+				require.True(t, change.Breaking, props)
+				uses := change.GetUses()
+				require.Len(t, uses, 2, props)
+				require.Contains(t, uses[1].Identity, "/properties/b")
+				require.Equal(t, narrower, uses[1].Effect)
+				require.False(t, uses[0].Breaking)
+			}
+		}
+	}
+}
+
+func TestRejectedRivalDoesNotLeakPartialCoverage(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	for _, keys := range []string{"additionalProperties: false, properties: {kind: {enum: [bronze]}}", "properties: {kind: {enum: [bronze]}}, additionalProperties: false"} {
+		for _, rival := range []string{"{type: object, " + keys + "}", "{$ref: '#/components/schemas/Rival'}"} {
+			op := strings.ReplaceAll(usageShared, ref, "{oneOf: ["+ref+", "+rival+"]}")
+			left := usageSpec(op, "    Rival: {type: object, "+keys+"}\n    Widget: {type: object, properties: {kind: {enum: [gold, silver]}}}")
+			right := strings.Replace(left, "gold, silver", "gold", 1)
+			for _, p := range []struct{ a, b, effect string }{{left, right, narrower}, {right, left, wider}} {
+				uses := compareUsageDocuments(t, p.a, p.b).GetAllChanges()[0].GetUses()
+				require.Len(t, uses, 2)
+				for _, u := range uses {
+					require.Equal(t, p.effect, u.Effect, keys)
+				}
+			}
 		}
 	}
 }

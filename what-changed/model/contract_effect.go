@@ -145,7 +145,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	var uses []ChangeUse
 	var positions []usePosition
 	if !d.options.OmitUses {
-		uses = make([]ChangeUse, 0, len(left))
+		uses = make([]ChangeUse, 0, min(len(left), len(right)))
 	}
 	matched, changed := false, false
 	breaking := false
@@ -235,7 +235,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		pos := b.position.Load()
 		if pos == nil || pos.oldLine != a.node.Line || pos.oldColumn != a.node.Column {
 			if positions == nil {
-				positions = make([]usePosition, len(left)-len(uses))
+				positions = make([]usePosition, cap(uses)-len(uses))
 			}
 			pos, positions = &positions[0], positions[1:]
 			pos.oldLine, pos.oldColumn, pos.line, pos.column = a.node.Line, a.node.Column, b.node.Line, b.node.Column
