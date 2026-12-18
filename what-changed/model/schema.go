@@ -54,6 +54,17 @@ type SchemaChanges struct {
 	ContentSchemaChanges         *SchemaChanges            `json:"contentSchema,omitempty" yaml:"contentSchema,omitempty"`
 	VocabularyChanges            []*Change                 `json:"$vocabulary,omitempty" yaml:"$vocabulary,omitempty"`
 	compositionSlot              int
+	externalTarget               *yaml.Node
+}
+
+// ExternalTarget returns the revised mapping of an external comparison
+// root. It lets graph consumers place child edits that carry scalar values
+// or no new value. It returns nil for an ordinary schema comparison.
+func (s *SchemaChanges) ExternalTarget() *yaml.Node {
+	if s == nil {
+		return nil
+	}
+	return s.externalTarget
 }
 
 // CompositionIndex returns the zero-based position of this branch in the revised
