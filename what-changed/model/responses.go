@@ -110,7 +110,7 @@ func (d documentComparison) compareResponses(l, r any) *ResponsesChanges {
 		}
 
 		rc.ResponseChanges = CheckMapForChangesWithRules(lResponses.Codes, rResponses.Codes,
-			&changes, v3.CodesLabel, CompareResponseV2, CompResponses, PropCodes)
+			&changes, v3.CodesLabel, d.compareResponseV2, CompResponses, PropCodes)
 
 		rc.ExtensionChanges = CompareExtensions(lResponses.Extensions, rResponses.Extensions)
 	}

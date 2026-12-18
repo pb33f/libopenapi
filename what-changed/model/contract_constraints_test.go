@@ -169,3 +169,18 @@ func TestReplacingRuleAfterMergeBeforeFirstLookup(t *testing.T) {
 	require.Same(t, cfg.Schema.Enum, cfg.GetRule(CompSchema, PropEnum))
 	require.Same(t, cfg.Schema.Enum.Removed, cfg.explicitAction(CompSchema, PropEnum, PropertyRemoved))
 }
+
+func TestSchemaExtensionRulesAndPerCallPrecedence(t *testing.T) {
+	defer ResetActiveBreakingRulesConfig()
+	rules := GenerateDefaultBreakingRules()
+	defer ResetDefaultBreakingRules()
+	rules.Merge(&BreakingRulesConfig{Schema: &SchemaRules{Extensions: rule(true, true, true)}})
+	SetActiveBreakingRulesConfig(rules)
+	left := buildUsageDocument(t, usageSpec(usageShared, "    Widget: {type: object, x-kubernetes-list-type: atomic, x-modified: old}"))
+	right := buildUsageDocument(t, usageSpec(usageShared, "    Widget: {type: object, x-modified: new, x-extra: yes}"))
+	report := CompareDocuments(left, right)
+	require.Equal(t, 3, report.TotalBreakingChanges())
+	opts := ComparisonOptions{SchemaExtensionBreaking: func(_, _ *base.Schema, edit *Change) bool { return !edit.Breaking }}
+	require.Zero(t, CompareDocumentsWithOptions(left, right, opts).TotalBreakingChanges())
+	require.Equal(t, 3, CompareDocuments(left, right).TotalBreakingChanges())
+}

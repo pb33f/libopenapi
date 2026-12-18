@@ -12,8 +12,8 @@ import (
 	"github.com/pb33f/testify/require"
 )
 
-func TestDraft2020SchemaRuleKeysRoundTrip(t *testing.T) {
-	for _, key := range []string{"$anchor", "$defs", "patternProperties", "dependentSchemas", "minContains", "maxContains"} {
+func TestSchemaRuleKeysRoundTrip(t *testing.T) {
+	for _, key := range []string{"$anchor", "$defs", "patternProperties", "dependentSchemas", "minContains", "maxContains", "extensions"} {
 		t.Run(key, func(t *testing.T) {
 			input := []byte(fmt.Sprintf("schema:\n  %s:\n    modified: false\n", key))
 			require.Nil(t, ValidateBreakingRulesConfigYAML(input))

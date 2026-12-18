@@ -30,7 +30,6 @@ import (
 	v2low "github.com/pb33f/libopenapi/datamodel/low/v2"
 	v3low "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/libopenapi/utils"
-	what_changed "github.com/pb33f/libopenapi/what-changed"
 	"github.com/pb33f/libopenapi/what-changed/model"
 )
 
@@ -428,7 +427,8 @@ func CompareDocuments(original, updated Document) (*model.DocumentChanges, error
 }
 
 // CompareDocumentsWithOptions applies comparison settings to one pair of
-// documents. Zero options return the same result as CompareDocuments.
+// documents. Schema extension policy applies to Swagger 2 and OpenAPI 3.
+// Only OpenAPI 3 produces per-use records. Zero options match CompareDocuments.
 func CompareDocumentsWithOptions(original, updated Document, options model.ComparisonOptions) (*model.DocumentChanges, error) {
 	var errs []error
 	if original.GetSpecInfo().SpecType == utils.OpenApi3 && updated.GetSpecInfo().SpecType == utils.OpenApi3 {
@@ -456,7 +456,7 @@ func CompareDocumentsWithOptions(original, updated Document, options model.Compa
 		if uErrs != nil {
 			errs = append(errs, uErrs)
 		}
-		return what_changed.CompareSwaggerDocuments(v2ModelLeft.Model.GoLow(), v2ModelRight.Model.GoLow()),
+		return model.CompareDocumentsWithOptions(v2ModelLeft.Model.GoLow(), v2ModelRight.Model.GoLow(), options),
 			errors.Join(errs...)
 	}
 	return nil, fmt.Errorf("unable to compare documents, one or both documents are not of the same version")
