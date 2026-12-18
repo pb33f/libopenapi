@@ -434,6 +434,7 @@ func TestRequiredDiscriminatorScope(t *testing.T) {
 	paths := usageResponseOnly + "\n  /pets:\n    post:\n" + strings.ReplaceAll(usageResponseOnly, "Widget", "Pet")
 	a := usageSpec(paths, usageWidget("name")+pet)
 	b := usageSpec(paths, usageWidget("name, id")+pet)
+	require.Empty(t, buildSchemaUsage(buildUsageDocument(t, a).Index), "the direction-only walk cannot prove discriminator scope")
 	change := compareUsageDocuments(t, a, b).GetAllChanges()[0]
 	require.False(t, change.Breaking)
 	require.Equal(t, EffectNarrowed, change.GetUses()[0].Effect)

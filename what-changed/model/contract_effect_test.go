@@ -799,3 +799,13 @@ func BenchmarkSingleEnumEditInWideUnion(b *testing.B) {
 		})
 	}
 }
+
+func TestMergeSelectedDefaultRules(t *testing.T) {
+	var defaults BreakingRulesConfig
+	defaults.Merge(GenerateDefaultBreakingRules())
+	defaults.Schema = nil
+	var selected BreakingRulesConfig
+	selected.Merge(&defaults)
+	require.Nil(t, selected.Schema)
+	require.NotNil(t, selected.Encoding)
+}

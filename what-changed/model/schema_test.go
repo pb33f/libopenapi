@@ -8215,3 +8215,27 @@ func TestTupleRetargetUsesAuthoredReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestTupleSourceKeepsUnbuiltSlot(t *testing.T) {
+	value := contractNode(t, "false")
+	require.Same(t, value, tupleSource(low.ValueReference[*base.SchemaProxy]{ValueNode: value}))
+}
+
+func TestPairingWithUnknownDialectKeepsStandaloneVerdict(t *testing.T) {
+	before := usageSpec(usageResponseOnly, "    Widget: {type: integer, minimum: 1}")
+	// The walker may encounter the dialect after it has already indexed paths.
+	before += "\njsonSchemaDialect: https://example.com/custom"
+	left := buildUsageDocument(t, before)
+	right := buildUsageDocument(t, strings.Replace(before, "minimum: 1", "minimum: 4", 1))
+	d := newDocumentComparison(left, right)
+	defer d.release()
+	d.options.OmitUses = true
+	c := schemaComparison{documentComparison: d}
+	a, b := d.indexes.left.schemas()["Widget"], d.indexes.right.schemas()["Widget"]
+	require.NotNil(t, a)
+	require.NotNil(t, b)
+	actual := c.score(a, b)
+	standalone := CompareSchemas(a, b)
+	require.Equal(t, standalone.TotalChanges(), actual.total)
+	require.Equal(t, standalone.TotalBreakingChanges(), actual.breaking)
+}

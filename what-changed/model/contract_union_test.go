@@ -878,3 +878,63 @@ func TestRejectedRivalDoesNotLeakPartialCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestObjectMemberCoverageBoundaries(t *testing.T) {
+	// A rival must cover the full object, including siblings of the
+	// changed field, before it can mask the loss of silver.
+	const open = "{properties: {kind: {enum: [silver]}, id: {type: integer}}}"
+	const closed = "{additionalProperties: false, properties: {kind: {enum: [silver]}}}"
+	const required = "{required: [id], properties: {kind: {enum: [silver]}, id: {type: integer}}}"
+	const kindOnly = "{additionalProperties: false, properties: {kind: {type: string}}}"
+	for _, tc := range []struct {
+		name, owner, rival      string
+		accepts, known, partial bool
+	}{
+		{"closed ignores extra rival field", closed, open, true, true, false},
+		{"disjoint required sibling", required, "{properties: {id: {type: string}}}", false, true, false},
+		{"unproven sibling", open, "{properties: {id: {minimum: 1}}}", false, false, false},
+		{"unknown sibling type", open, "{properties: {id: {type: custom}}}", false, false, false},
+		{"required sibling", required, "{required: [kind, id]}", true, true, false},
+		{"extra requirement", open, "{required: [tag]}", false, false, false},
+		{"open rival", open, "{additionalProperties: true}", true, true, false},
+		{"schema for extra fields", open, "{additionalProperties: {type: integer}}", false, false, false},
+		{"field excluded", open, "{additionalProperties: false}", false, true, false},
+		{"extra keys excluded", open, kindOnly, true, true, true},
+		{"required key excluded", required, kindOnly, false, true, false},
+		{"same closed fields", closed, kindOnly, true, true, false},
+		{"unsupported cardinality", open, "{maxProperties: 1}", false, false, false},
+		{"malformed properties", open, "{properties: []}", false, false, false},
+		{"malformed required", open, "{required: true}", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := memberCheck{field: "kind", owner: contractNode(t, tc.owner), graph: new(contractIndex), enumMember: enumMember{value: contractNode(t, "silver")}}
+			accepted, known := check.accepts(contractNode(t, tc.rival))
+			require.Equal(t, tc.known, known)
+			require.Equal(t, tc.accepts, accepted)
+			require.Equal(t, tc.partial, check.partial)
+		})
+	}
+}
+
+func TestMemberWitnessNeedsMatchingScopesAndKnownRivals(t *testing.T) {
+	owner := contractNode(t, "{properties: {kind: {enum: [gold, silver]}, id: {type: integer}}}")
+	field := usageField(usageField(owner, "properties"), "kind")
+	member := enumMember{value: contractNode(t, "silver"), declaration: field}
+	vertex := &useVertex{node: field, edges: []useEdge{{parent: &useVertex{node: owner}, key: "properties", name: "kind"}}}
+	graph := &contractIndex{vertices: map[*yaml.Node]*useVertex{field: vertex}}
+	before := useSite{useOrigin: &useOrigin{graph: graph}, union: owner}
+	for _, rival := range []string{
+		"{required: [unknown]}",
+		"{anyOf: [{properties: {id: {type: string}}}, true, false]}",
+	} {
+		after := useSite{useOrigin: &useOrigin{graph: new(contractIndex)}, union: contractNode(t, rival)}
+		effect, ok := member.effect(before, after)
+		require.False(t, ok)
+		require.Equal(t, unknownEffect, effect)
+	}
+	after := before
+	after.scope = field
+	effect, ok := member.effect(before, after)
+	require.False(t, ok)
+	require.Equal(t, unknownEffect, effect)
+}

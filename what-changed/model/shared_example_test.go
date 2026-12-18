@@ -111,3 +111,24 @@ components:
 	require.Len(t, callbacks.ExpressionChanges, 1)
 	require.Contains(t, callbacks.ExpressionChanges, "{$request.body#/b}")
 }
+
+func TestDelegatedHeaderAndParameterExamplesLeaveNoPathEdits(t *testing.T) {
+	before := usageSpec(`      parameters:
+        - name: cursor
+          in: query
+          schema: {type: string}
+          examples: {sample: {$ref: '#/components/examples/Cursor'}}
+      responses:
+        '200':
+          description: ok
+          headers:
+            X-Cursor:
+              schema: {type: string}
+              examples: {sample: {$ref: '#/components/examples/Cursor'}}`, `    Widget: {}
+  examples:
+    Cursor: {value: abc}`)
+	report := compareUsageDocuments(t, before, strings.Replace(before, "value: abc", "value: def", 1))
+	require.Nil(t, report.PathsChanges)
+	require.Equal(t, 1, report.TotalChanges())
+	require.Contains(t, report.ComponentsChanges.GetExampleChanges(), "Cursor")
+}
