@@ -252,15 +252,11 @@ func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, change
 nextRef:
 	for _, ref := range unique {
 		if ref != nil && len(ref.Node.Content) == 2 && strings.HasPrefix(ref.Definition, "#/paths/") {
-			for parent := ref.Definition; shared != nil && len(parent) > 1; {
+			for parent := ref.Definition; shared != nil && len(parent) > len("#/paths"); {
 				if shared[parent] {
 					continue nextRef
 				}
-				i := strings.LastIndexByte(parent, '/')
-				if i < 0 {
-					break
-				}
-				parent = parent[:i]
+				parent = parent[:strings.LastIndexByte(parent, '/')]
 			}
 			name := ref.Node.Content[1].Value
 			if changes[name] == nil || !strings.Contains(name, "#/components/schemas/") {
