@@ -252,7 +252,7 @@ func (rules *BreakingRulesConfig) explicitAction(component, property string, kin
 	if rule == nil {
 		return nil
 	}
-	base := GenerateDefaultBreakingRules().inherited[component+"."+property]
+	base := rules.inherited[component+"."+property]
 	var action, original *bool
 	var initial bool
 	switch kind {
