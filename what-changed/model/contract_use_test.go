@@ -36,6 +36,64 @@ func TestTraceSeparatesLocalConstraintsAndPolarity(t *testing.T) {
 	require.False(t, scratch.seen(v, start, contractRoute{scope: other, nested: true}))
 }
 
+func TestDirectReferencesKeepDistinctRouteMarks(t *testing.T) {
+	start := &yaml.Node{}
+	v := &useVertex{}
+	scratch := traceScratch{marks: make([]traceMark, 1)}
+	for range 2 {
+		for _, r := range []contractRoute{
+			{scope: start},
+			{scope: start, nested: true},
+			{scope: start, nested: true, mask: possibleMask},
+			{scope: start, nested: true, uncertain: true},
+		} {
+			require.False(t, scratch.seen(v, start, r))
+			require.True(t, scratch.seen(v, start, r))
+		}
+		require.Equal(t, []int{0}, scratch.touched)
+		require.Empty(t, scratch.reached)
+		for _, r := range []contractRoute{
+			{scope: start, uncertain: true},
+			{scope: start, overlap: 1},
+			{scope: start, branch: v},
+			{scope: start, mask: possibleMask},
+			{scope: start, exactOne: true},
+		} {
+			require.False(t, scratch.seen(v, start, r))
+			require.True(t, scratch.seen(v, start, r))
+		}
+		require.Len(t, scratch.reached, 5)
+		scratch.resetRoutes()
+	}
+}
+
+func TestDirectFieldsOnlyNeedOwnerGroupsWithAnInterveningGuard(t *testing.T) {
+	owner := &useVertex{}
+	property := useEdge{object: schemaObject, key: v3.PropertiesLabel, parent: owner}
+	root := &useVertex{}
+	for range 256 {
+		field := &useVertex{edges: []useEdge{property}}
+		root.edges = append(root.edges, useEdge{object: schemaObject, key: v3.RefLabel, parent: field})
+	}
+	require.Zero(t, testing.AllocsPerRun(10, func() {
+		if competingFields(root, false) != nil {
+			t.Fatal("direct fields cannot mask each other")
+		}
+	}))
+
+	// A single guarded sibling at the end must still retain every direct proof.
+	last := root.edges[len(root.edges)-1].parent
+	union := &useVertex{edges: []useEdge{property}}
+	last.edges[0] = useEdge{object: schemaObject, key: v3.AnyOfLabel, parent: union, guard: possibleMask}
+	fields := competingFields(root, false)
+	require.Len(t, fields, len(root.edges))
+	require.True(t, fields[root.edges[0].parent])
+	require.True(t, fields[union])
+	require.Nil(t, competingFields(root, true))
+	last.edges[0].key = v3.OneOfLabel
+	require.Len(t, competingFields(root, true), len(root.edges))
+}
+
 func TestReferencedPropertiesRetainAllUses(t *testing.T) {
 	doc := func(bound int) string {
 		var b strings.Builder
