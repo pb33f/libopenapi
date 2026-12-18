@@ -264,7 +264,9 @@ func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
 		return w
 	}
 	w := walk(false)
-	if w.unknown {
+	// The direction-only replay below cannot follow external mappings.
+	// Never treat a partial replay as proof for dropped or aliased refs.
+	if w.unknown || w.mapped.byIndex != nil && (w.throughDropped || w.unreadRef) {
 		return nil
 	}
 	usage := w.usage()
@@ -470,12 +472,16 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 				w.walkReached(target, object, sameInstance, true)
 				continue
 			}
-			w.unknown = true
 			if w.graph != nil && utils.IsExternalRef(ref) {
+				// Only a bare schema reference transfers the full direction
+				// proof across documents. Keep walking siblings for placement.
+				w.unknown = w.unknown || object != schemaObject || hasRef
 				w.walkMapped(value, ref, object, sameInstance)
 				if object == schemaObject && w.siblings {
 					continue
 				}
+			} else {
+				w.unknown = true
 			}
 			return
 		}
@@ -762,11 +768,26 @@ func (w *usageWalker) localTarget(ref string) *yaml.Node {
 
 // Follow only references already resolved by the owning index. An authored
 // pointer in an external file is relative to that file, never to the API root.
-// Keep the conservative required-property fallback for multi-file documents.
+// Missing and ambiguous targets cannot establish an exclusive direction.
 func (w *usageWalker) walkMapped(value *yaml.Node, ref string, object usageObject, dir schemaDirection) {
 	target := w.mapped.lookup(w.index)[ref]
-	if target == nil || target.Index == nil || target.Node == nil {
+	if target == nil || target.Index == nil || target.Node == nil || target.Index.GetRootNode() == nil {
+		w.unknown = true
 		return
+	}
+	if !w.unknown && w.mapped.checked != target.Index {
+		// ResolveDocumentVersion may inherit the entry document's version.
+		// Require the external document itself to declare compatible semantics.
+		w.mapped.checked = target.Index
+		root := target.Index.GetRootNode()
+		if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
+			root = root.Content[0]
+		}
+		version := usageField(root, v3.OpenAPILabel)
+		dialect := usageField(root, v3.JSONSchemaDialectLabel)
+		compatible := version != nil && (w.nullable && strings.HasPrefix(version.Value, "3.0.") ||
+			!w.nullable && (strings.HasPrefix(version.Value, "3.1.") || strings.HasPrefix(version.Value, "3.2.")))
+		w.unknown = !compatible || dialect != nil && !knownUsageDialect(dialect) || len(target.Index.GetAllSchemaIds()) != 0
 	}
 	w.graph.targets[value] = target.Node
 	previous, local := w.index, w.targets
@@ -776,6 +797,7 @@ func (w *usageWalker) walkMapped(value *yaml.Node, ref string, object usageObjec
 }
 
 type externalReferences struct {
+	checked *index.SpecIndex
 	byIndex map[*index.SpecIndex]map[string]*index.Reference
 	owners  map[string]*index.SpecIndex
 }
