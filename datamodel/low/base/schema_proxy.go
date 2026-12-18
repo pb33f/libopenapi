@@ -341,9 +341,10 @@ type comparisonHashContext struct{ context.Context }
 
 var hashSchemas = sync.Pool{New: func() any { return new(Schema) }}
 
-// HashForComparison returns the same hash as Hash, without materializing the
-// entire inline schema tree for a one-time equality check. Repeated scans
-// reuse the ordinary model cache. Hash always resolves inline schemas.
+// HashForComparison returns the same hash as Hash. For an eligible, unresolved
+// inline schema the first comparison neither caches the hash nor retains the
+// model. Later comparisons use Hash, which caches both for inline schemas.
+// References and proxies that require normal resolution use Hash immediately.
 func (sp *SchemaProxy) HashForComparison() uint64 {
 	if h, ok := sp.tryInlineHash(); ok {
 		return h

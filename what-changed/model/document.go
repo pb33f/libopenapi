@@ -24,6 +24,9 @@ import (
 // DocumentChanges represents all the changes made to an OpenAPI document.
 type DocumentChanges struct {
 	// ExternalSchemaChanges groups edits to retained external schemas by resource reference, including the fragment.
+	// Shared external edits appear once here. A direct operation reference
+	// can instead appear in PathsChanges when its path is compared. Use
+	// GetAllChanges to enumerate edits independently of hash mode.
 	ExternalSchemaChanges map[string]*SchemaChanges `json:"externalSchemas,omitempty" yaml:"externalSchemas,omitempty"`
 	*PropertyChanges
 	InfoChanges                *InfoChanges                  `json:"info,omitempty" yaml:"info,omitempty"`
@@ -167,11 +170,15 @@ func CompareDocuments(l, r any) *DocumentChanges {
 // ComparisonOptions configures one comparison. The zero value preserves
 // the full report and default schema extension rules.
 type ComparisonOptions struct {
+	// UseDetail controls JSON output for OpenAPI 3. The zero value includes
+	// every use. UsesSummary and UsesNone preserve the full GetUses result.
+	UseDetail UseDetail
 	// OmitUses skips the per-use records. The gate still checks each
-	// provider input and output and applies configured overrides.
+	// provider input and output. This takes precedence over UseDetail.
 	OmitUses bool
-	// SchemaExtensionBreaking can override the default verdict of a schema
-	// extension edit. It may run concurrently and during branch pairing.
+	// SchemaExtensionBreaking has final say on schema extensions in OpenAPI 3
+	// and Swagger 2. It receives the default verdict after schema.extensions
+	// overrides. It may run concurrently and during branch pairing.
 	// Treat both schemas and the edit as read-only.
 	SchemaExtensionBreaking func(before, after *base.Schema, edit *Change) bool
 }
@@ -193,6 +200,7 @@ func CompareDocumentsWithOptions(l, r any, options ComparisonOptions) *DocumentC
 	if reflect.TypeOf(&v2.Swagger{}) == reflect.TypeOf(l) && reflect.TypeOf(&v2.Swagger{}) == reflect.TypeOf(r) {
 		lDoc := l.(*v2.Swagger)
 		rDoc := r.(*v2.Swagger)
+		d := documentComparison{schemaExtensionBreaking: options.SchemaExtensionBreaking, rules: GetActiveBreakingRulesConfig()}
 
 		// version
 		addPropertyCheck(&props, lDoc.Swagger.ValueNode, rDoc.Swagger.ValueNode,
@@ -227,7 +235,7 @@ func CompareDocumentsWithOptions(l, r any, options ComparisonOptions) *DocumentC
 
 		// paths
 		if !lDoc.Paths.IsEmpty() || !rDoc.Paths.IsEmpty() {
-			dc.PathsChanges = ComparePaths(lDoc.Paths.Value, rDoc.Paths.Value)
+			dc.PathsChanges = d.comparePaths(lDoc.Paths.Value, rDoc.Paths.Value)
 		}
 
 		// external docs
@@ -247,16 +255,16 @@ func CompareDocumentsWithOptions(l, r any, options ComparisonOptions) *DocumentC
 		// creating a new set of changes and then morphing them into a single changes object.
 		cc := new(ComponentsChanges)
 		cc.PropertyChanges = new(PropertyChanges)
-		if n := CompareComponents(lDoc.Definitions.Value, rDoc.Definitions.Value); n != nil {
+		if n := d.compareComponents(lDoc.Definitions.Value, rDoc.Definitions.Value); n != nil {
 			cc.SchemaChanges = n.SchemaChanges
 		}
-		if n := CompareComponents(lDoc.SecurityDefinitions.Value, rDoc.SecurityDefinitions.Value); n != nil {
+		if n := d.compareComponents(lDoc.SecurityDefinitions.Value, rDoc.SecurityDefinitions.Value); n != nil {
 			cc.SecuritySchemeChanges = n.SecuritySchemeChanges
 		}
-		if n := CompareComponents(lDoc.Parameters.Value, rDoc.Parameters.Value); n != nil {
+		if n := d.compareComponents(lDoc.Parameters.Value, rDoc.Parameters.Value); n != nil {
 			cc.PropertyChanges.Changes = append(cc.PropertyChanges.Changes, n.Changes...)
 		}
-		if n := CompareComponents(lDoc.Responses.Value, rDoc.Responses.Value); n != nil {
+		if n := d.compareComponents(lDoc.Responses.Value, rDoc.Responses.Value); n != nil {
 			cc.Changes = append(cc.Changes, n.Changes...)
 		}
 		dc.ExtensionChanges = CompareExtensions(lDoc.Extensions, rDoc.Extensions)
@@ -269,7 +277,9 @@ func CompareDocumentsWithOptions(l, r any, options ComparisonOptions) *DocumentC
 		lDoc := l.(*v3.Document)
 		rDoc := r.(*v3.Document)
 		d := newDocumentComparison(lDoc, rDoc)
-		d.options = options
+		d.omitUses = options.OmitUses
+		d.schemaExtensionBreaking = options.SchemaExtensionBreaking
+		d.indexes.useDetail = options.UseDetail
 		dc.ExternalSchemaChanges = d.compareExternalSchemas()
 
 		// version

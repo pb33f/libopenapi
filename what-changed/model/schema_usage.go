@@ -24,15 +24,19 @@ import (
 // Each document comparison shares one lazy usage map per side across its workers.
 // Standalone comparisons have no document context.
 type documentComparison struct {
-	indexes *comparisonIndexes
-	rules   *BreakingRulesConfig
-	options ComparisonOptions
+	indexes                 *comparisonIndexes
+	rules                   *BreakingRulesConfig
+	omitUses                bool
+	schemaExtensionBreaking func(*base.Schema, *base.Schema, *Change) bool
 }
 
 type comparisonIndexes struct {
 	examples    *exampleDeclarations
 	left, right lazyContract
 	external    *externalComparison
+	// share the JSON mode across workers. Pairing can suppress use records
+	// locally without copying the entire options struct into each comparison.
+	useDetail UseDetail
 }
 
 type lazyContract struct {

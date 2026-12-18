@@ -88,6 +88,7 @@ const (
 	PropElse                 = "else"
 	PropEmail                = "email"
 	PropEnum                 = "enum"
+	PropExtensions           = "extensions"
 	PropExample              = "example"
 	PropExamples             = "examples"
 	PropExclusiveMaximum     = "exclusiveMaximum"

@@ -4,6 +4,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -154,5 +155,22 @@ func TestUseDetailPreservesEvidence(t *testing.T) {
 		}
 		assert.Equal(t, uses, ch.GetUses())
 		assert.True(t, ch.Breaking)
+	}
+}
+
+func TestComparisonUseDetailOnlyChangesJSON(t *testing.T) {
+	doc := func(limit string) string {
+		return usageSpec(usageShared, "    Widget: {type: string, maxLength: "+limit+"}")
+	}
+	left, right := buildUsageDocument(t, doc("8")), buildUsageDocument(t, doc("4"))
+	for _, mode := range []UseDetail{UsesNone, UsesSummary, UsesAll, ""} {
+		report := CompareDocumentsWithOptions(left, right, ComparisonOptions{UseDetail: mode})
+		edit := report.GetAllChanges()[0]
+		assert.True(t, edit.Breaking)
+		assert.Len(t, edit.GetUses(), 2)
+		data, err := json.Marshal(report)
+		assert.NoError(t, err)
+		assert.Equal(t, mode == "" || mode == UsesAll, bytes.Contains(data, []byte(`"uses":`)))
+		assert.Equal(t, mode == UsesSummary, bytes.Contains(data, []byte(`"useSummary":`)))
 	}
 }
