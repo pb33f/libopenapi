@@ -80,6 +80,23 @@ func TestRolodexOwnsStandaloneAndLateIndexes(t *testing.T) {
 	}
 }
 
+func TestRolodexCollectsFilesAndFailuresAcrossSources(t *testing.T) {
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	local := standaloneIndexedFile(t, "type: object\n")
+	remote := &controlledIndexedFile{LocalFile: &LocalFile{fullPath: "https://example.org/bad.yaml"}, err: errors.New("index failed")}
+	rolo.AddLocalFS(filepath.Dir(local.fullPath), &sharedIndexedFS{files: map[string]RolodexFile{"schema.yaml": local}})
+	rolo.AddRemoteFS("https://example.org", &sharedIndexedFS{files: map[string]RolodexFile{"bad.yaml": remote}})
+	rolo.AddRemoteFS("https://invalid.example.org", nil)
+
+	err := rolo.IndexTheRolodex(context.Background())
+	require.ErrorIs(t, err, remote.err)
+	require.ErrorContains(t, err, "not a RolodexFS")
+	require.Len(t, rolo.GetCaughtErrors(), 2)
+	require.Len(t, rolo.GetIndexes(), 1)
+	require.Same(t, rolo, rolo.GetIndexes()[0].GetRolodex())
+	require.Equal(t, 1, remote.calls)
+}
+
 func TestRolodexReportsIndexAndOwnedParseErrors(t *testing.T) {
 	for _, failure := range []string{"index-error", "nil-index", "empty-content"} {
 		t.Run(failure, func(t *testing.T) {
