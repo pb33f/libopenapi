@@ -8191,3 +8191,27 @@ func TestTupleReferencePositionsBelongToAuthoredSlots(t *testing.T) {
 	require.Equal(t, *changes[0].Context.NewLine, *changes[1].Context.NewLine)
 	require.Less(t, *changes[0].Context.NewColumn, *changes[1].Context.NewColumn)
 }
+
+func TestTupleRetargetUsesAuthoredReferences(t *testing.T) {
+	for _, target := range []string{"false", "{}", "{type: string}"} {
+		build := func(name string) *base.SchemaProxy {
+			item := "{$ref: '#/components/schemas/" + name + "'}"
+			list := "    Pair: {type: array, prefixItems: [" + item + ", " + item + "]}\n    TypeA: " + target + "\n    TypeB: {type: integer}"
+			return buildUsageDocument(t, usageSpec(usageUnused, list)).Components.Value.FindSchema("Pair").Value
+		}
+		for _, pair := range [][2]string{{"TypeA", "TypeB"}, {"TypeB", "TypeA"}} {
+			var columns []int
+			for _, ch := range CompareSchemas(build(pair[0]), build(pair[1])).GetAllChanges() {
+				if ch.Property != v3.RefLabel {
+					continue
+				}
+				require.Equal(t, "#/components/schemas/"+pair[0], ch.Original)
+				require.Equal(t, "#/components/schemas/"+pair[1], ch.New)
+				require.Equal(t, *ch.Context.OriginalColumn, *ch.Context.NewColumn)
+				columns = append(columns, *ch.Context.NewColumn)
+			}
+			require.Len(t, columns, 2)
+			require.NotEqual(t, columns[0], columns[1])
+		}
+	}
+}

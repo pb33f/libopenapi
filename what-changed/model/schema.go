@@ -504,7 +504,7 @@ func (c *schemaComparison) compareSchemaPair(l, r *base.SchemaProxy, distinct bo
 			} else {
 				// the reference points somewhere else: record that, then compare the schema it now points to.
 				CreateChange(&changes, Modified, v3.RefLabel,
-					l.GetValueNode().Content[1], r.GetValueNode().Content[1], BreakingModified(CompSchema, PropRef), l.GetReference(),
+					usageField(l.GetReferenceNode(), v3.RefLabel), usageField(r.GetReferenceNode(), v3.RefLabel), BreakingModified(CompSchema, PropRef), l.GetReference(),
 					r.GetReference())
 
 				if c.indexes != nil && c.indexes.ownsExternal(l, r) || !canCompareBehindRefChange(l, r) || low.AreEqual(l.Schema(), r.Schema()) {
@@ -522,7 +522,7 @@ func (c *schemaComparison) compareSchemaPair(l, r *base.SchemaProxy, distinct bo
 			rHash := r.Schema().Hash()
 			if lHash != rHash {
 				CreateChange(&changes, Modified, v3.RefLabel,
-					l.GetValueNode(), r.GetValueNode().Content[1], BreakingModified(CompSchema, PropRef), l, r.GetReference())
+					l.GetValueNode(), usageField(r.GetReferenceNode(), v3.RefLabel), BreakingModified(CompSchema, PropRef), l, r.GetReference())
 
 				if !canCompareBehindRefChange(l, r) {
 					sc.PropertyChanges = NewPropertyChanges(changes)
@@ -539,7 +539,7 @@ func (c *schemaComparison) compareSchemaPair(l, r *base.SchemaProxy, distinct bo
 			rHash := r.Schema().Hash()
 			if lHash != rHash {
 				CreateChange(&changes, Modified, v3.RefLabel,
-					l.GetValueNode().Content[1], r.GetValueNode(), BreakingModified(CompSchema, PropRef), l.GetReference(), r)
+					usageField(l.GetReferenceNode(), v3.RefLabel), r.GetValueNode(), BreakingModified(CompSchema, PropRef), l.GetReference(), r)
 
 				if !canCompareBehindRefChange(l, r) {
 					sc.PropertyChanges = NewPropertyChanges(changes)
