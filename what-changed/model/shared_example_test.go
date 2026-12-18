@@ -78,3 +78,36 @@ func TestExampleMapRulesAndSharedParents(t *testing.T) {
 	require.Equal(t, 1, d.compareExample(CompMediaType)(nil, next).TotalChanges())
 	require.Equal(t, "17", toString(17))
 }
+
+func TestSharedExampleWithChangedCallbackSibling(t *testing.T) {
+	const left = `openapi: 3.1.0
+info: {title: Ledger, version: '1'}
+paths:
+  /subscribe:
+    post:
+      callbacks:
+        refresh:
+          '{$request.body#/a}':
+            post:
+              requestBody:
+                content:
+                  application/json:
+                    examples:
+                      sample: {$ref: '#/components/examples/Box'}
+              responses: {'204': {description: done}}
+          '{$request.body#/b}':
+            post:
+              responses: {'204': {description: first}}
+      responses: {'204': {description: ok}}
+components:
+  examples:
+    Box: {value: 1}
+`
+	right := strings.NewReplacer("value: 1", "value: 3", "description: first", "description: next").Replace(left)
+	changes := compareUsageDocuments(t, left, right)
+	require.Equal(t, 2, changes.TotalChanges())
+	require.Zero(t, changes.TotalBreakingChanges())
+	callbacks := changes.PathsChanges.PathItemsChanges["/subscribe"].PostChanges.CallbackChanges["refresh"]
+	require.Len(t, callbacks.ExpressionChanges, 1)
+	require.Contains(t, callbacks.ExpressionChanges, "{$request.body#/b}")
+}

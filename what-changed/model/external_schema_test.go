@@ -554,3 +554,33 @@ components:
 		}
 	}
 }
+
+func TestExternalUnderSharedOperationIsOwnedOnce(t *testing.T) {
+	const api = `openapi: 3.1.0
+info: {title: Ledger, version: '1'}
+paths:
+  /ledger:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: {$ref: './inventory.yaml#/components/schemas/Stock'}
+  /other: %s
+`
+	for _, alias := range []string{"{$ref: '#/paths/~1ledger'}", "{get: {responses: {'200': {$ref: '#/paths/~1ledger/get/responses/200'}}}}"} {
+		for _, quick := range []bool{false, true} {
+			build := func(values string) *v3.Document {
+				cfg := datamodel.NewDocumentConfiguration()
+				cfg.UseSchemaQuickHash = quick
+				return namedContractDocumentWithConfig(t, fmt.Sprintf(api, alias), map[string]string{"inventory.yaml": "components: {schemas: {Stock: {type: string, enum: [" + values + "]}}}"}, cfg)
+			}
+			change := CompareDocuments(build("a"), build("a,b"))
+			require.Equal(t, 1, change.TotalChanges())
+			require.Equal(t, 1, change.TotalBreakingChanges())
+			require.Len(t, change.GetAllChanges()[0].GetUses(), 2)
+			require.NotEmpty(t, change.GetAllChanges()[0].SchemaResource)
+		}
+	}
+}

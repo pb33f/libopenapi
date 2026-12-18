@@ -238,8 +238,30 @@ func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, change
 			unique[target] = ref
 		}
 	}
+	// A single authored schema reference can be visited more than once
+	// through a reference to its path, operation or response.
+	var shared map[string]bool
+	for _, ref := range idx.GetRawReferencesSequenced() {
+		if ref != nil && strings.HasPrefix(ref.Definition, "#/paths/") {
+			if shared == nil {
+				shared = make(map[string]bool)
+			}
+			shared[ref.Definition] = true
+		}
+	}
+nextRef:
 	for _, ref := range unique {
 		if ref != nil && len(ref.Node.Content) == 2 && strings.HasPrefix(ref.Definition, "#/paths/") {
+			for parent := ref.Definition; shared != nil && len(parent) > 1; {
+				if shared[parent] {
+					continue nextRef
+				}
+				i := strings.LastIndexByte(parent, '/')
+				if i < 0 {
+					break
+				}
+				parent = parent[:i]
+			}
 			name := ref.Node.Content[1].Value
 			if changes[name] == nil || !strings.Contains(name, "#/components/schemas/") {
 				continue

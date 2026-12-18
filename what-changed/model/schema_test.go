@@ -8179,3 +8179,15 @@ func TestEqualTupleMembersKeepSlotsAndPositions(t *testing.T) {
 		}
 	}
 }
+
+func TestTupleReferencePositionsBelongToAuthoredSlots(t *testing.T) {
+	list := "    Pair: {type: array, prefixItems: [{type: string}%s]}\n    Price: {type: integer}"
+	build := func(items string) *base.SchemaProxy {
+		return buildUsageDocument(t, usageSpec(usageUnused, fmt.Sprintf(list, items))).Components.Value.FindSchema("Pair").Value
+	}
+	const ref = ", {$ref: '#/components/schemas/Price'}"
+	changes := CompareSchemas(build(""), build(ref+ref)).GetAllChanges()
+	require.Len(t, changes, 2)
+	require.Equal(t, *changes[0].Context.NewLine, *changes[1].Context.NewLine)
+	require.Less(t, *changes[0].Context.NewColumn, *changes[1].Context.NewColumn)
+}
