@@ -766,6 +766,7 @@ func (c *comparison) finish(ch *wc.Change, l, r *Resource, path, property string
 	ch.Breaking, ch.Path, ch.Type = breaking, path, "schema"
 	if l != nil {
 		ch.SchemaResource = l.ID
+		ch.ImplicitSchemaResource = l == c.left.Root && member(l.Node, "$id") == nil
 		ch.Context.OriginalDocument = l.Source.Name
 		if ch.Context.OriginalLine != nil {
 			ch.Context.DocumentLocation = l.Source.Name
@@ -773,6 +774,7 @@ func (c *comparison) finish(ch *wc.Change, l, r *Resource, path, property string
 	}
 	if r != nil {
 		ch.SchemaResource = r.ID
+		ch.ImplicitSchemaResource = r == c.right.Root && member(r.Node, "$id") == nil
 		ch.Context.ModifiedDocument = r.Source.Name
 		if ch.Context.NewLine != nil {
 			ch.Context.DocumentLocation = r.Source.Name
