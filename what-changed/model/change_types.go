@@ -130,6 +130,9 @@ type Change struct {
 
 	// SchemaResource identifies the defining resource for an external or standalone schema edit.
 	SchemaResource string `json:"schemaResource,omitempty" yaml:"schemaResource,omitempty"`
+	// ImplicitSchemaResource marks an anonymous standalone root. Its file
+	// name locates the source but is not part of the contract identity.
+	ImplicitSchemaResource bool `json:"-" yaml:"-"`
 	// Context represents the lines and column numbers of the original and new values
 	// It's worth noting that these values may frequently be different and are not used to calculate
 	// a change. If the positions change, but values do not, then no change is recorded.
