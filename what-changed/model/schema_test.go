@@ -8154,3 +8154,28 @@ func TestComparePropertySets_NilProxy(t *testing.T) {
 		require.Equal(t, 1, result["id"].TotalChanges())
 	}
 }
+
+func TestEqualTupleMembersKeepSlotsAndPositions(t *testing.T) {
+	const item = "{type: integer}"
+	a, b := test_BuildDoc(wrapDocument("prefixItems: [{type: string}]"), wrapDocument("prefixItems: [{type: string}, "+item+", "+item+"]"))
+	l, r := a.Components.Value.FindSchema("Entry").Value, b.Components.Value.FindSchema("Entry").Value
+	for _, removed := range []bool{false, true} {
+		if removed {
+			l, r = r, l
+		}
+		changes := CompareSchemas(l, r).GetAllChanges()
+		require.Len(t, changes, 2)
+		var prior int
+		for j, change := range changes {
+			require.NotNil(t, change.TupleIndex)
+			require.Equal(t, j+1, *change.TupleIndex)
+			column, encoded := change.Context.NewColumn, change.NewEncoded
+			if removed {
+				column, encoded = change.Context.OriginalColumn, change.OriginalEncoded
+			}
+			require.Greater(t, *column, prior)
+			require.JSONEq(t, `{"type":"integer"}`, encoded)
+			prior = *column
+		}
+	}
+}

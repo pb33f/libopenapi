@@ -17,6 +17,8 @@ import (
 // ParameterChanges represents changes found between Swagger or OpenAPI Parameter objects.
 type ParameterChanges struct {
 	*PropertyChanges
+	// In and Name identify the matched parameter on its path or operation.
+	In               string            `json:"in,omitempty" yaml:"in,omitempty"`
 	Name             string            `json:"name,omitempty" yaml:"name,omitempty"`
 	SchemaChanges    *SchemaChanges    `json:"schemas,omitempty" yaml:"schemas,omitempty"`
 	ExtensionChanges *ExtensionChanges `json:"extensions,omitempty" yaml:"extensions,omitempty"`
@@ -267,7 +269,7 @@ func (d documentComparison) compareParameters(l, r any) *ParameterChanges {
 	if reflect.TypeOf(&v2.Parameter{}) == reflect.TypeOf(l) && reflect.TypeOf(&v2.Parameter{}) == reflect.TypeOf(r) {
 		lParam := l.(*v2.Parameter)
 		rParam := r.(*v2.Parameter)
-		pc.Name = lParam.Name.Value
+		pc.Name, pc.In = lParam.Name.Value, lParam.In.Value
 
 		// perform hash check to avoid further processing
 		if low.AreEqual(lParam, rParam) {
@@ -315,7 +317,7 @@ func (d documentComparison) compareParameters(l, r any) *ParameterChanges {
 
 		lParam := l.(*v3.Parameter)
 		rParam := r.(*v3.Parameter)
-		pc.Name = lParam.Name.Value
+		pc.Name, pc.In = lParam.Name.Value, lParam.In.Value
 
 		// perform hash check to avoid further processing
 		if low.AreEqual(lParam, rParam) {
