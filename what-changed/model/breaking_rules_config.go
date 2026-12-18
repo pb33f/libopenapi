@@ -97,6 +97,28 @@ func (c *BreakingRulesConfig) Merge(override *BreakingRulesConfig) {
 	}
 
 	c.invalidateCache()
+	// Keep the origin of each inherited action with this configuration.
+	// A later reset of the package defaults must not turn it into an override.
+	for name, incoming := range override.inherited {
+		rule := c.GetRule(name, "")
+		if rule == nil {
+			continue
+		}
+		if c.inherited == nil {
+			c.inherited = make(map[string]defaultActions, len(override.inherited))
+		}
+		base := c.inherited[name]
+		if rule.Added == incoming.rule.Added && rule.Added != nil {
+			base.rule.Added, base.added = rule.Added, incoming.added
+		}
+		if rule.Removed == incoming.rule.Removed && rule.Removed != nil {
+			base.rule.Removed, base.removed = rule.Removed, incoming.removed
+		}
+		if rule.Modified == incoming.rule.Modified && rule.Modified != nil {
+			base.rule.Modified, base.modified = rule.Modified, incoming.modified
+		}
+		c.inherited[name] = base
+	}
 }
 
 // IsBreaking looks up whether a change is breaking based on the component, property, and change type.

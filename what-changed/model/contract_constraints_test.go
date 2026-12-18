@@ -111,3 +111,30 @@ func TestEquivalentBoundSpellingsAndMissingTypes(t *testing.T) {
 	limit := useBound{keyword: v3.MinimumLabel, token: "2", domain: numberType}
 	require.False(t, limit.impliedBy(old.RootNode, v3.MinimumLabel, contractNode(t, "1e-999"), false))
 }
+
+func TestMergedRulesKeepActionProvenanceAcrossResets(t *testing.T) {
+	ResetDefaultBreakingRules()
+	t.Cleanup(ResetDefaultBreakingRules)
+	t.Cleanup(ResetActiveBreakingRulesConfig)
+	cfg := &BreakingRulesConfig{}
+	cfg.Merge(GenerateDefaultBreakingRules())
+	SetActiveBreakingRulesConfig(cfg)
+	a := usageSpec(usageResponseOnly, "    Widget: {type: string, enum: [a,b]}")
+	b := usageSpec(usageResponseOnly, "    Widget: {type: string, enum: [a,b,c]}")
+	for range 2 {
+		ch := compareUsageDocuments(t, a, b).GetAllChanges()[0]
+		require.True(t, ch.Breaking)
+		require.True(t, ch.GetUses()[0].Breaking)
+		ResetDefaultBreakingRules()
+	}
+	cfg.Merge(&BreakingRulesConfig{Schema: &SchemaRules{Enum: &BreakingChangeRule{Added: boolPtr(false)}}})
+	second := &BreakingRulesConfig{}
+	second.Merge(cfg)
+	ResetDefaultBreakingRules()
+	require.Same(t, cfg.Schema.Enum.Added, second.explicitAction(CompSchema, PropEnum, PropertyAdded))
+	require.Nil(t, second.explicitAction(CompSchema, PropEnum, PropertyRemoved))
+	SetActiveBreakingRulesConfig(second)
+	change := compareUsageDocuments(t, a, b).GetAllChanges()[0]
+	require.False(t, change.Breaking)
+	require.True(t, change.GetUses()[0].Breaking)
+}
