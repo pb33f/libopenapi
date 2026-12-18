@@ -4,6 +4,7 @@
 package model
 
 import (
+	"encoding/json"
 	"math/big"
 	"slices"
 	"strconv"
@@ -113,12 +114,14 @@ func (d *schemaComparison) classifySchema(old, next *base.Schema, changes []*Cha
 			result        string
 		}
 		var input, output cachedEffect
-		if ch.Property == v3.EnumLabel && len(old.Enum.Value) != 0 && len(next.Enum.Value) != 0 {
+		if ch.Property == v3.EnumLabel {
 			checks.member = changedMember(ch, old.RootNode, next.RootNode, checks.oldMasks, checks.nextMasks)
 		} else {
 			checks.member = enumMember{}
 		}
-		d.classify(ch, CompSchema, l, r, &checks.member, func(a, b useSite) string {
+		d.classify(ch, CompSchema, l, r, func(a, b useSite) (string, bool) {
+			return checks.unionEffect(ch.Property, old, next, a, b)
+		}, func(a, b useSite) string {
 			if a.scope == nil {
 				a.scope = old.RootNode
 			}
@@ -138,7 +141,7 @@ func (d *schemaComparison) classifySchema(old, next *base.Schema, changes []*Cha
 	}
 }
 
-func (d documentComparison) classify(ch *Change, component string, left, right []useSite, member *enumMember, effect func(useSite, useSite) string) {
+func (d documentComparison) classify(ch *Change, component string, left, right []useSite, unionEffect func(useSite, useSite) (string, bool), effect func(useSite, useSite) string) {
 	if len(left) == 0 || len(right) == 0 {
 		return
 	}
@@ -171,11 +174,11 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		change := unknownEffect
 		removedOutput := false
 		exact := false
-		if a.union != nil && b.union != nil && member != nil && member.value != nil {
+		if a.union != nil && b.union != nil && unionEffect != nil && (a.uncertain || b.uncertain || a.mask == possibleMask || b.mask == possibleMask) {
 			// shared unions accept the same literal in either flow.
 			if a.union != prior.left || b.union != prior.right {
 				prior = schemaComparisonPair{a.union, b.union}
-				membershipEffect, known = member.effect(a, b)
+				membershipEffect, known = unionEffect(a, b)
 			}
 			change, exact = membershipEffect, known
 		}
@@ -184,7 +187,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			// exactly-one validation can mask or reverse a set change.
 			// A client still loses a named response member. Check its
 			// visibility before the union changes the set direction.
-			removedOutput = a.exactOne && b.exactOne && a.flow == FlowOutput && change == wider &&
+			removedOutput = a.conditions&b.conditions&oneOfCover != 0 && a.flow == FlowOutput && change == wider &&
 				(ch.Property == v3.PropertiesLabel && ch.ChangeType == ObjectRemoved ||
 					ch.Property == v3.RequiredLabel && ch.ChangeType == PropertyRemoved)
 			if a.negated {
@@ -203,7 +206,11 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			change = equivalent
 		}
 		breaks := change == replaced || change == narrower && a.flow == FlowInput || change == wider && a.flow == FlowOutput
-		if change == unknownEffect {
+		if exact && change != equivalent && (a.conditions|b.conditions)&enclosingAssertion != 0 {
+			// The surrounding object may hide this difference, but cannot
+			// turn a safe direction into a breaking one.
+			change = unknownEffect
+		} else if change == unknownEffect {
 			breaks = ch.Breaking
 		} else if !exact && change != equivalent && (a.mask == possibleMask || b.mask == possibleMask) {
 			// an overlapping anyOf can hide the edit. Preserve a safe
@@ -370,7 +377,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 		}
 		return wider
 	case v3.EnumLabel:
-		if old.Enum.IsEmpty() || next.Enum.IsEmpty() {
+		if (old.Enum.IsEmpty() || next.Enum.IsEmpty()) && !checks.member.typeExcludes(old, next, a, b) {
 			return constraintEffect(old.Enum.IsEmpty())
 		}
 		side := a
@@ -686,7 +693,18 @@ func literalType(n *yaml.Node) typeSet {
 		}
 		fallthrough
 	case "!!float":
-		if x, ok := utils.ParseBoundedRat(n.Value); ok && !x.IsInt() {
+		x, ok := utils.ParseBoundedRat(n.Value)
+		if !ok {
+			// Test integrality from the digits without expanding a huge exponent.
+			if !json.Valid([]byte(n.Value)) {
+				return 0
+			}
+			if _, integer := schemavalue.ParseDecimalInt64(n.Value); integer {
+				return integerType
+			}
+			return numberType &^ integerType
+		}
+		if !x.IsInt() {
 			return numberType &^ integerType
 		}
 		return integerType
@@ -772,7 +790,12 @@ func boundExclusive(n *yaml.Node, key string, booleanFlags bool) bool {
 }
 
 func (l useBound) accepts(v *yaml.Node) bool {
-	if literalType(v)&l.domain == 0 {
+	kind := literalType(v)
+	if kind == 0 {
+		// The token is numeric even when its exact value is unavailable.
+		return l.domain != numberType
+	}
+	if kind&l.domain == 0 {
 		return true
 	}
 	if l.domain == numberType {

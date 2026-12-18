@@ -190,13 +190,23 @@ type usePosition struct {
 	oldLine, oldColumn, line, column int
 }
 
+// Keep infrequent union conditions in one byte. These sites are retained
+// for every distinct use of a shared declaration during comparison.
+type unionConditions uint8
+
+const (
+	oneOfCover unionConditions = 1 << iota
+	enclosingAssertion
+)
+
 type useSite struct {
 	*useOrigin
-	refs                         []string
-	scope, union                 *yaml.Node
-	negated, uncertain, exactOne bool
-	mask                         unionGuard
-	overlap                      uint32
+	refs               []string
+	scope, union       *yaml.Node
+	negated, uncertain bool
+	conditions         unionConditions
+	mask               unionGuard
+	overlap            uint32
 }
 
 // contractRoute tracks constraints that can affect the same value. A property
@@ -675,9 +685,18 @@ func (g *contractIndex) fullyOverridden(item, parameter *yaml.Node) bool {
 }
 
 func (g *contractIndex) site(t *traceScratch, node *yaml.Node, path []useEdge, referenced bool, r contractRoute, qualify bool) useSite {
-	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain, exactOne: r.exactOne, mask: r.mask, overlap: r.overlap}
-	if !r.negated && (r.uncertain || r.mask == possibleMask) && r.mask != fullyMasked {
-		site.union = memberUnion(path)
+	site := useSite{scope: r.scope, negated: r.negated, uncertain: r.uncertain, mask: r.mask, overlap: r.overlap}
+	if r.exactOne {
+		site.conditions |= oneOfCover
+	}
+	// A type edit can make overlapping alternatives disjoint. Retain the
+	// same-instance union on both sides so a witness can test that change.
+	if !r.negated && r.mask != fullyMasked {
+		scope, enclosing := g.memberUnion(path)
+		site.union = scope
+		if enclosing {
+			site.conditions |= enclosingAssertion
+		}
 	}
 	// Find the property containing a union even across reference aliases.
 	// Branch indexes are not stable when a union is reordered.
