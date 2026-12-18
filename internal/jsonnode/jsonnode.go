@@ -101,9 +101,26 @@ func parse(data []byte, jsonSyntax, document bool) (*yaml.Node, bool) {
 	return doc, true
 }
 
+// A non-empty collection has one more entry than commas. Each object
+// entry also has a key. Counting punctuation bounds the slab for indented
+// JSON, even with empty collections or punctuation inside strings.
+func nodeCapacity(data []byte) int {
+	size := min(nodeSlabSize, 8+len(data)/12)
+	if size == nodeSlabSize {
+		return size
+	}
+	limit := 1 + bytes.Count(data, []byte("{")) + bytes.Count(data, []byte("[")) +
+		bytes.Count(data, []byte(":")) + bytes.Count(data, []byte(","))
+	return min(size, limit)
+}
+
 func (p *parser) newNode(kind yaml.Kind, style yaml.Style, tag string) *yaml.Node {
 	if len(p.nodes) == cap(p.nodes) {
-		p.nodes = make([]yaml.Node, 0, min(nodeSlabSize, 8+len(p.data)/12))
+		size := cap(p.nodes)
+		if size == 0 {
+			size = nodeCapacity(p.data)
+		}
+		p.nodes = make([]yaml.Node, 0, size)
 	}
 	p.nodes = append(p.nodes, yaml.Node{Kind: kind, Style: style, Tag: tag, Line: p.line, Column: p.col})
 	return &p.nodes[len(p.nodes)-1]
@@ -114,7 +131,11 @@ func (p *parser) newNode(kind yaml.Kind, style yaml.Style, tag string) *yaml.Nod
 func (p *parser) carve(children []*yaml.Node) []*yaml.Node {
 	n := len(children)
 	if cap(p.content)-len(p.content) < n {
-		p.content = make([]*yaml.Node, 0, max(n, min(contentSlabSize, 8+len(p.data)/12)))
+		size := cap(p.nodes)
+		if size == nodeSlabSize {
+			size = min(contentSlabSize, 8+len(p.data)/12)
+		}
+		p.content = make([]*yaml.Node, 0, max(n, size))
 	}
 	start := len(p.content)
 	p.content = append(p.content, children...)
