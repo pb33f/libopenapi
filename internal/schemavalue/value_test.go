@@ -64,3 +64,18 @@ func TestNumericOrderUsesExactBounds(t *testing.T) {
 		require.Equal(t, tc.want, got)
 	}
 }
+
+func TestYAMLNonFiniteIDsAndQuotedNumbers(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(`[.inf, -.inf, .nan, '.inf', [.nan], 1e400, "1e400", 10e399]`), &doc))
+	nodes := doc.Content[0].Content
+	ids := IDs(append(nodes, nodes...))
+	require.Equal(t, ids[:len(nodes)], ids[len(nodes):])
+	for i := range 7 {
+		require.NotContains(t, ids[:i], ids[i])
+	}
+	require.Equal(t, ids[5], ids[7])
+	require.Equal(t, "1e400", Encode(nodes[5]))
+	require.Equal(t, `"1e400"`, Encode(nodes[6]))
+	require.Empty(t, Encode(nodes[4]))
+}

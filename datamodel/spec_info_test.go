@@ -786,3 +786,17 @@ func TestSpecInfo_Release_EmptyFields(t *testing.T) {
 	assert.Nil(t, s.RootNode)
 	assert.Nil(t, s.SpecBytes)
 }
+
+func TestDocumentJSONNumbersRemainDecodable(t *testing.T) {
+	spec, err := ExtractSpecInfo([]byte(`{"openapi":"3.1.0","info":{"title":"test","version":"1"},"paths":{},"x-values":[-0,18446744073709551616,1000000000000000000000,1e400,"1e400",1e-400]}`))
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, spec.RootNode.Decode(&doc))
+	values := spec.RootNode.Content[0].Content[7].Content
+	for i, token := range []string{"-0", "18446744073709551616", "1000000000000000000000", "1e400", "1e400", "1e-400"} {
+		require.Equal(t, token, values[i].Value)
+		require.Equal(t, i != 4, utils.IsNodeNumberValue(values[i]))
+	}
+	require.Equal(t, "!!float", values[0].Tag)
+	require.Equal(t, "!!str", values[3].Tag)
+}
