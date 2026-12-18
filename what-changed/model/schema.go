@@ -2090,63 +2090,40 @@ func (c *schemaComparison) extractSchemaChanges(
 		return
 	}
 
-	x := "%x"
-	// create hash key maps to check equality
-	lKeys := make([]string, 0, len(lSchema))
-	rKeys := make([]string, 0, len(rSchema))
-	lEntities := make(map[string]*base.SchemaProxy)
-	rEntities := make(map[string]*base.SchemaProxy)
-
-	for h := range lSchema {
-		q := lSchema[h].Value
-		z := fmt.Sprintf(x, q.Hash())
-		lKeys = append(lKeys, z)
-		lEntities[z] = q
-	}
-	for h := range rSchema {
-		q := rSchema[h].Value
-		z := fmt.Sprintf(x, q.Hash())
-		rKeys = append(rKeys, z)
-		rEntities[z] = q
-	}
-
-	// check for identical lengths
-	if len(lKeys) == len(rKeys) {
-		for w := range lKeys {
-			// keys are different, which means there are changes.
-			if lKeys[w] != rKeys[w] {
-				*sc = append(*sc, c.compareBranch(lEntities[lKeys[w]], rEntities[rKeys[w]], w))
+	// prefixItems is positional. Identical hashes in two slots still
+	// represent different tuple elements with distinct source locations.
+	common := min(len(lSchema), len(rSchema))
+	for i := range common {
+		left, right := lSchema[i].Value, rSchema[i].Value
+		if !low.AreEqual(left, right) {
+			if branch := c.compareBranch(left, right, i); branch != nil {
+				*sc = append(*sc, branch)
 			}
 		}
 	}
-
-	// things were removed
-	if len(lKeys) > len(rKeys) {
-		for w := range lKeys {
-			if w < len(rKeys) && lKeys[w] != rKeys[w] {
-				*sc = append(*sc, c.compareBranch(lEntities[lKeys[w]], rEntities[rKeys[w]], w))
-			}
-			if w >= len(rKeys) {
-				breaking := schemaCompositionChangeBreaking(label, ObjectRemoved)
-				CreateChange(changes, ObjectRemoved, label,
-					lEntities[lKeys[w]].GetValueNode(), nil, breaking, lEntities[lKeys[w]], nil)
-			}
-		}
+	for i := common; i < len(lSchema); i++ {
+		item := lSchema[i]
+		CreateChange(changes, ObjectRemoved, label, tupleSource(item), nil, schemaCompositionChangeBreaking(label, ObjectRemoved), item.Value, nil)
+		(*changes)[len(*changes)-1].TupleIndex = &i
 	}
-
-	// things were added
-	if len(rKeys) > len(lKeys) {
-		for w := range rKeys {
-			if w < len(lKeys) && rKeys[w] != lKeys[w] {
-				*sc = append(*sc, c.compareBranch(lEntities[lKeys[w]], rEntities[rKeys[w]], w))
-			}
-			if w >= len(lKeys) {
-				breaking := schemaCompositionChangeBreaking(label, ObjectAdded)
-				CreateChange(changes, ObjectAdded, label,
-					nil, rEntities[rKeys[w]].GetValueNode(), breaking, nil, rEntities[rKeys[w]])
-			}
-		}
+	for i := common; i < len(rSchema); i++ {
+		item := rSchema[i]
+		CreateChange(changes, ObjectAdded, label, nil, tupleSource(item), schemaCompositionChangeBreaking(label, ObjectAdded), nil, item.Value)
+		(*changes)[len(*changes)-1].TupleIndex = &i
 	}
+}
+
+func tupleSource(item low.ValueReference[*base.SchemaProxy]) *yaml.Node {
+	if item.ValueNode != nil {
+		return item.ValueNode
+	}
+	if item.Value == nil {
+		return nil
+	}
+	if item.Value.IsReference() && item.Value.GetReferenceNode() != nil {
+		return item.Value.GetReferenceNode()
+	}
+	return item.Value.GetValueNode()
 }
 
 type schemaCompositionEntry struct {

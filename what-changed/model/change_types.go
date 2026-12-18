@@ -82,6 +82,13 @@ type Change struct {
 	// Explicit rule overrides affect Breaking on the change, independent of this evidence.
 	Uses *[]ChangeUse `json:"uses,omitempty" yaml:"uses,omitempty"`
 
+	// ParameterIn distinguishes additions and removals of same-name
+	// parameters at different locations on one operation or path.
+	ParameterIn string `json:"parameterIn,omitempty" yaml:"parameterIn,omitempty"`
+	// TupleIndex is the zero-based prefixItems slot for an addition or
+	// removal. Equal members at different positions are separate edits.
+	TupleIndex *int `json:"tupleIndex,omitempty" yaml:"tupleIndex,omitempty"`
+
 	// SchemaResource identifies the defining resource for an external or standalone schema edit.
 	SchemaResource string `json:"schemaResource,omitempty" yaml:"schemaResource,omitempty"`
 	// Context represents the lines and column numbers of the original and new values
@@ -159,6 +166,12 @@ func (c *Change) MarshalJSON() ([]byte, error) {
 		"breaking":   c.Breaking,
 	}
 
+	if c.ParameterIn != "" {
+		data["parameterIn"] = c.ParameterIn
+	}
+	if c.TupleIndex != nil {
+		data["tupleIndex"] = *c.TupleIndex
+	}
 	if c.Occurrences > 1 {
 		data["occurrences"] = c.Occurrences
 	}

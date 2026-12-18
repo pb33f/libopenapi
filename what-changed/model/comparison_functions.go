@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/pb33f/libopenapi/datamodel/low/base"
+	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/libopenapi/internal/schemavalue"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
@@ -177,9 +178,21 @@ func CreateChange(changes *[]*Change, changeType int, property string, leftValue
 		}
 	}
 
+	if property == v3.ParametersLabel && (changeType == ObjectAdded || changeType == ObjectRemoved) {
+		param := originalObject
+		if changeType == ObjectAdded {
+			param = newObject
+		}
+		if p, ok := param.(low.SharedParameters); ok && (reflect.ValueOf(p).Kind() != reflect.Ptr || !reflect.ValueOf(p).IsNil()) {
+			if in := p.GetIn(); in != nil {
+				c.ParameterIn = in.Value
+			}
+		}
+	}
+
 	// Composition members share the parent's path. Keep the authored branch
 	// (including its reference) so position-independent reports can tell them apart.
-	if (changeType == ObjectAdded || changeType == ObjectRemoved) && isOrderInsensitiveSchemaCompositionLabel(property) {
+	if (changeType == ObjectAdded || changeType == ObjectRemoved) && (isOrderInsensitiveSchemaCompositionLabel(property) || property == v3.PrefixItemsLabel) {
 		c.OriginalEncoded = compositionValue(originalObject)
 		c.NewEncoded = compositionValue(newObject)
 	}
