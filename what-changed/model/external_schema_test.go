@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -78,15 +79,15 @@ func TestExternalComponentReportedAtOneOwner(t *testing.T) {
 		refs := right.Index.GetAllReferenceSchemas()
 		require.NotEmpty(t, refs)
 		e := d.indexes.external
-		require.Nil(t, e.takeDirect(nil))
+		require.Nil(t, e.directChanges(nil))
 		if op == usageResponseOnly {
-			moved := e.takeDirect(refs[0].Node)
+			moved := e.directChanges(refs[0].Node)
 			require.NotNil(t, moved)
-			require.Empty(t, moved.GetAllChanges()[0].SchemaResource)
-			require.Nil(t, e.takeDirect(refs[0].Node))
-			require.Empty(t, pending)
+			require.Equal(t, ref, moved.GetAllChanges()[0].SchemaResource)
+			require.NotSame(t, moved, e.directChanges(refs[0].Node))
+			require.Contains(t, pending, ref)
 		} else {
-			require.Nil(t, e.takeDirect(refs[0].Node))
+			require.Nil(t, e.directChanges(refs[0].Node))
 			require.Len(t, pending, 1)
 		}
 		changes := CompareDocuments(left, right)
@@ -497,4 +498,57 @@ func TestSiblingBindingRejectsIncompatibleTrees(t *testing.T) {
 	copied := contractNode(t, "{price: {maximum: 9}}")
 	bindSiblingTree(sources, copied, contractNode(t, "{price: {maximum: 8}, stock: {type: integer}}"))
 	require.Empty(t, sources)
+}
+
+func TestExternalEditsSurviveScoringAndReplay(t *testing.T) {
+	const stock = "{$ref: './inventory.yaml#/components/schemas/Stock'}"
+	const root = `openapi: 3.1.0
+info: {title: Store, version: '1'}
+paths:
+  /stock:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: BODY
+components:
+  schemas:
+    A: {type: string, maxLength: 10}
+    B: {type: string, maxLength: 9}`
+	for _, body := range []string{
+		"{oneOf: [{type: object, properties: {stock: " + stock + "}}, {type: string}]}",
+		"{anyOf: [{type: object, properties: {stock: " + stock + "}}, {type: string}]}",
+		"{type: object, properties: {one: {$ref: '#/components/schemas/TARGET'}, two: {type: object, properties: {key: {$ref: '#/components/schemas/TARGET'}, stock: " + stock + "}}}}",
+	} {
+		for _, quick := range []bool{true, false} {
+			for _, workers := range []int{1, 4} {
+				t.Run(fmt.Sprintf("quick=%t/workers=%d", quick, workers), func(t *testing.T) {
+					prev := runtime.GOMAXPROCS(workers)
+					defer runtime.GOMAXPROCS(prev)
+					load := func(target, values string) *v3.Document {
+						cfg := datamodel.NewDocumentConfiguration()
+						cfg.UseSchemaQuickHash = quick
+						doc := strings.ReplaceAll(strings.Replace(root, "BODY", body, 1), "TARGET", target)
+						return namedContractDocumentWithConfig(t, doc, map[string]string{"inventory.yaml": "components: {schemas: {Stock: {type: string, enum: [" + values + "]}}}"}, cfg)
+					}
+					result := CompareDocuments(load("A", "available"), load("B", "available,backordered"))
+					require.NotNil(t, result)
+					require.Equal(t, 1, result.TotalBreakingChanges())
+					seen := 0
+					for _, change := range result.GetAllChanges() {
+						if change.Property == "enum" {
+							seen++
+							require.True(t, change.Breaking)
+							require.Equal(t, "backordered", change.New)
+							require.Len(t, change.GetUses(), 1)
+							require.Contains(t, change.Context.DocumentLocation, "inventory.yaml")
+						}
+					}
+					require.Equal(t, 1, seen)
+				})
+			}
+		}
+	}
 }
