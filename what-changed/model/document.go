@@ -161,6 +161,24 @@ func (d *DocumentChanges) TotalBreakingChanges() int {
 // compatible. Exclusive response use can make an added entry compatible. Both
 // documents must establish the direction for the configured rule to be relaxed.
 func CompareDocuments(l, r any) *DocumentChanges {
+	return CompareDocumentsWithOptions(l, r, ComparisonOptions{})
+}
+
+// ComparisonOptions configures one comparison. The zero value preserves
+// the full report and default schema extension rules.
+type ComparisonOptions struct {
+	// OmitUses skips the per-use records. The gate still checks each
+	// provider input and output and applies configured overrides.
+	OmitUses bool
+	// SchemaExtensionBreaking can override the default verdict of a schema
+	// extension edit. It may run concurrently and during branch pairing.
+	// Treat both schemas and the edit as read-only.
+	SchemaExtensionBreaking func(before, after *base.Schema, edit *Change) bool
+}
+
+// CompareDocumentsWithOptions compares two low-level OpenAPI documents
+// using settings scoped to this call.
+func CompareDocumentsWithOptions(l, r any, options ComparisonOptions) *DocumentChanges {
 	var changes []*Change
 	var props []*PropertyCheck
 
@@ -251,6 +269,7 @@ func CompareDocuments(l, r any) *DocumentChanges {
 		lDoc := l.(*v3.Document)
 		rDoc := r.(*v3.Document)
 		d := newDocumentComparison(lDoc, rDoc)
+		d.options = options
 		dc.ExternalSchemaChanges = d.compareExternalSchemas()
 
 		// version

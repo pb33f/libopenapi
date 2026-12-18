@@ -259,6 +259,10 @@ func simpleShape(n *yaml.Node, keys ...string) bool {
 	return true
 }
 
+// branchGuard distinguishes disjoint branches (unmasked), partial coverage
+// (possibleMask), full coverage (fullyMasked), a reversed oneOf (complement)
+// and incomplete proofs (unresolved). Wide unions use deferredGuard until a
+// changed branch needs this check.
 func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool, fields *unionFields) (unionGuard, unionOverlap) {
 	branch := branches[i]
 	result := unmasked

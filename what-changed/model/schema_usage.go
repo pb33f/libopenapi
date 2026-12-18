@@ -24,6 +24,7 @@ import (
 type documentComparison struct {
 	indexes *comparisonIndexes
 	rules   *BreakingRulesConfig
+	options ComparisonOptions
 }
 
 type comparisonIndexes struct {
@@ -212,10 +213,6 @@ type usageWalker struct {
 	// keywords next to it, and where it drops them. The first does not cover the second, so a schema reached both ways is
 	// walked again as dropped, whichever way comes first.
 	inPlaceRefs, droppedRefs map[*yaml.Node]schemaDirection
-}
-
-func buildSchemaUsage(idx *index.SpecIndex) schemaUsage {
-	return walkSchemaUsage(idx, nil)
 }
 
 func walkSchemaUsage(idx *index.SpecIndex, graph *contractIndex) schemaUsage {
@@ -415,6 +412,11 @@ func (w *usageWalker) walkReached(node *yaml.Node, object usageObject, dir schem
 						vertex.checksEvaluation = true
 					}
 				}
+			case v3.DiscriminatorLabel:
+				// implicit discriminator targets prevent a directional
+				// proof on this object and its descendants only.
+				dir, sameInstance = sharedSchema, sharedSchema
+				visited[node] |= sharedSchema
 			case v3.RefLabel:
 				hasRef = true
 			}
@@ -557,8 +559,12 @@ func (w *usageWalker) schemaField(key string, value *yaml.Node, dir, sameInstanc
 		if !knownUsageDialect(value) {
 			w.unknown = true
 		}
-	case v3.DynamicRefLabel, "$recursiveRef", "$id", v3.DiscriminatorLabel:
-		// Resource scopes and implicit discriminator targets need more than local pointer reachability.
+	case v3.DiscriminatorLabel:
+		if w.graph == nil {
+			w.unknown = true
+		}
+	case v3.DynamicRefLabel, "$recursiveRef", "$id":
+		// Resource scopes need more than local pointer reachability.
 		w.unknown = true
 	}
 }

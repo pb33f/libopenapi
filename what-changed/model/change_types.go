@@ -78,6 +78,7 @@ type Change struct {
 	// them. Zero denotes a single observation. Uses describe affected sites.
 	Occurrences int `json:"occurrences,omitempty" yaml:"occurrences,omitempty"`
 	// Uses describes the contract effect at each known provider input or output.
+	// The pointer keeps Change comparable. Prefer GetUses for nil-safe reads.
 	// Explicit rule overrides affect Breaking on the change, independent of this evidence.
 	Uses *[]ChangeUse `json:"uses,omitempty" yaml:"uses,omitempty"`
 
@@ -100,12 +101,12 @@ type Change struct {
 	// New is the new value represented as a string.
 	New string `json:"new,omitempty" yaml:"new,omitempty"`
 
-	// OriginalEncoded is the original value serialized to YAML (for complex types like extensions).
-	// Only populated for specific use cases (e.g., extension values that are objects/arrays).
+	// OriginalEncoded holds the original typed schema literal in JSON,
+	// including quotes for strings. Object keys are sorted. Extension
+	// values can use YAML. Empty means no encoding is available.
 	OriginalEncoded string `json:"originalEncoded,omitempty" yaml:"originalEncoded,omitempty"`
 
-	// NewEncoded is the new value serialized to YAML (for complex types like extensions).
-	// Only populated for specific use cases (e.g., extension values that are objects/arrays).
+	// NewEncoded follows OriginalEncoded for the updated value.
 	NewEncoded string `json:"newEncoded,omitempty" yaml:"newEncoded,omitempty"`
 
 	// Breaking determines if the change is a breaking one or not.
