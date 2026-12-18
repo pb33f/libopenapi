@@ -6,6 +6,7 @@ package base
 import (
 	"context"
 	"hash/maphash"
+	"strconv"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -125,7 +126,7 @@ func TestHashSchemaNumberAgreesWithoutSourceToken(t *testing.T) {
 	for _, tc := range []struct {
 		literal string
 		value   float64
-	}{{"0.500", 0.5}, {"0.1", 0.1}, {"1000000", 1e6}, {"-0", 0}, {"-2.35e-4", -0.000235}} {
+	}{{"2147483647", 2147483647}, {"1.0", 1}, {"0.500", 0.5}, {"0.1", 0.1}, {"1000000", 1e6}, {"-0", 0}, {"-2.35e-4", -0.000235}} {
 		left := &Schema{}
 		left.Minimum = low.NodeReference[float64]{KeyNode: &yaml.Node{Kind: yaml.ScalarNode, Value: "minimum"}, Value: tc.value}
 		right := &Schema{Minimum: left.Minimum}
@@ -147,4 +148,19 @@ func TestSchemaHashRetainsOutOfRangeLiterals(t *testing.T) {
 	incomplete := new(Schema)
 	incomplete.OneOf.Value = []low.ValueReference[*SchemaProxy]{{}}
 	require.NotEqual(t, new(Schema).Hash(), incomplete.Hash())
+}
+
+func TestHashSchemaNumberRetainsRoundedDigits(t *testing.T) {
+	hash := func(token string) uint64 {
+		value, err := strconv.ParseFloat(token, 64)
+		require.NoError(t, err)
+		return hashOf(func(h *maphash.Hash) {
+			hashSchemaNumber(h, "minimum", value, &yaml.Node{Kind: yaml.ScalarNode, Value: token})
+		})
+	}
+	require.Equal(t, hash("9223372036854775807"), hash("9.223372036854775807e18"))
+	require.NotEqual(t, hash("9223372036854775807"), hash("9223372036854775806"))
+	require.NotEqual(t, hash("1.00000000000000010"), hash("1.0"))
+	require.NotEqual(t, hash("1e-400"), hash("0"))
+	require.Equal(t, hash("-1000000.00"), hash("-1e6"))
 }

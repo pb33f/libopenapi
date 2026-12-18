@@ -185,11 +185,10 @@ func extractSpecInfoInternal(spec []byte, bypass bool, skipJSON bool) (*SpecInfo
 
 	specInfo.NumLines = bytes.Count(spec, []byte{'\n'}) + 1
 
-	// A valid JSON number can exceed float64. Preserve its numeric tag and
-	// source spelling before YAML resolution can turn it into a string.
+	// Keep JSON source coordinates and the authored number tokens.
 	var err error
 	if specInfo.SpecFileType == JSONFileType {
-		if doc, ok := jsonnode.ParseJSON(spec); ok {
+		if doc, ok := jsonnode.ParseDocument(spec); ok {
 			parsedSpec = *doc
 		} else {
 			err = yaml.Unmarshal(normalizeJSONForYAMLParser(spec), &parsedSpec)

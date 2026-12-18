@@ -39,6 +39,7 @@ const (
 var yamlStyleFloat = regexp.MustCompile(`^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$`)
 
 type parser struct {
+	document   bool // retain YAML constructible tags on an OpenAPI document
 	jsonSyntax bool // accept JSON forms that YAML reads differently
 	data       []byte
 	pos        int
@@ -66,17 +67,23 @@ func Unmarshal(data []byte, out *yaml.Node) error {
 // Parse returns the yaml document node yaml.Unmarshal produces for the JSON document in data, and true.
 // It returns false when data is not a JSON object whose yaml parse it reproduces exactly.
 func Parse(data []byte) (*yaml.Node, bool) {
-	return parse(data, false)
+	return parse(data, false, false)
 }
 
 // ParseJSON builds a tree directly from authored JSON, including boolean roots,
 // surrogate pairs, and JSON whitespace. Coordinates refer to the original bytes.
 func ParseJSON(data []byte) (*yaml.Node, bool) {
-	return parse(data, true)
+	return parse(data, true, false)
 }
 
-func parse(data []byte, jsonSyntax bool) (*yaml.Node, bool) {
-	p := parser{data: data, line: 1, col: 1, jsonSyntax: jsonSyntax}
+// ParseDocument accepts JSON syntax and preserves source positions. Its
+// public YAML nodes use tags that Node.Decode can construct.
+func ParseDocument(data []byte) (*yaml.Node, bool) {
+	return parse(data, true, true)
+}
+
+func parse(data []byte, jsonSyntax, document bool) (*yaml.Node, bool) {
+	p := parser{data: data, line: 1, col: 1, jsonSyntax: jsonSyntax, document: document}
 	if !p.skipSpace(false) || p.pos >= len(data) || (!jsonSyntax && data[p.pos] != '{') {
 		return nil, false
 	}
@@ -298,6 +305,11 @@ func (p *parser) parseNumber() (*yaml.Node, bool) {
 		tag = "!!int"
 		if bytes.IndexAny(p.data[start:i], ".eE") >= 0 {
 			tag = "!!float"
+		}
+		// small decimal integers are always representable. Retain the
+		// token even when the resolver must expose it as a string.
+		if p.document && (value == "-0" || len(value) >= 19 || tag == "!!float" && bytes.IndexAny(p.data[start:i], "eE") >= 0) {
+			tag = numberTag(value)
 		}
 	} else {
 		tag = numberTag(value)

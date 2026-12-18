@@ -171,7 +171,7 @@ func (m enumMember) matches(g *contractIndex, n *yaml.Node, key string, v *yaml.
 		}
 		return m.masks.contains(m.declaration, v, m.value, []*yaml.Node{v}), true
 	case v3.MinLengthLabel, v3.MaxLengthLabel:
-		if m.value.ShortTag() != "!!str" {
+		if m.value.ShortTag() != "!!str" || utils.IsNodeFloatValue(m.value) {
 			return true, true
 		}
 		limit, err := strconv.Atoi(v.Value)

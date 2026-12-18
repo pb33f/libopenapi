@@ -353,7 +353,9 @@ func (sp *SchemaProxy) HashForComparison() uint64 {
 
 // ResolvedHash computes the hash of the target schema, following a reference
 // even when normal proxy hashing would use its name. The second result is
-// false when no schema can be built.
+// false when no schema can be built. Inline schemas share the one-time
+// comparison path with HashForComparison. A reference can build and retain
+// the target model. Use Hash for equality by reference name.
 func (sp *SchemaProxy) ResolvedHash() (uint64, bool) {
 	if h, ok := sp.tryInlineHash(); ok {
 		return h, true

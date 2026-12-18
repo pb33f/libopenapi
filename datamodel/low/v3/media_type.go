@@ -169,6 +169,8 @@ func (mt *MediaType) Hash() uint64 {
 // schema. It includes itemSchema, examples, encodings and extensions.
 // When two media types differ only in schema, a comparator can descend
 // directly to the changed fields without hashing the schema a second time.
+// The media hash is recomputed on each call. Compare schema separately
+// before treating the media types as equal.
 func (mt *MediaType) HashWithoutSchema() uint64 {
 	return mt.hash(false)
 }

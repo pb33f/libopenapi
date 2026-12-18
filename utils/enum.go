@@ -90,6 +90,12 @@ func (index *enumValueIndex) valueKey(node *yaml.Node) (string, bool) {
 	case yaml.ScalarNode:
 		switch node.ShortTag() {
 		case "!!str":
+			if overflowNumber(node) {
+				if value, ok := ParseBoundedRat(node.Value); ok {
+					return "n" + value.RatString(), true
+				}
+				return "", false
+			}
 			return "s" + strconv.Quote(node.Value), true
 		case "!!null":
 			return "null", true

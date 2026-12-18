@@ -354,8 +354,26 @@ func hashSchemaNumber(h *maphash.Hash, label string, value float64, node *yaml.N
 	var buf [32]byte
 	short := strconv.AppendFloat(buf[:0], value, 'g', -1, 64)
 	raw := utils.NodeAlias(node).Value
+	// remove only fractional padding. Leading zeros can carry YAML
+	// octal semantics. Exponents and rounded decimals need the exact path.
+	if raw != string(short) && len(raw) <= 32 && strings.IndexByte(raw, '.') >= 0 && !strings.ContainsAny(raw, "eE") {
+		raw = strings.TrimSuffix(strings.TrimRight(raw, "0"), ".")
+	}
 	if raw != string(short) {
 		if parsed, err := strconv.ParseFloat(raw, 64); parsed == value && (err == nil || math.IsInf(parsed, 0)) {
+			// a plain decimal integer is already a canonical rational.
+			// Shortest float formatting switches to exponent notation at
+			// one million. Check that spelling before distinguishing an
+			// integer that only rounded to the same model value.
+			if digits := strings.TrimPrefix(raw, "-"); len(digits) > 0 && len(digits) <= 20 && digits[0] != '0' && !strings.ContainsAny(digits, ".eExX_+") {
+				var fixed [32]byte
+				if raw == string(strconv.AppendFloat(fixed[:0], value, 'f', -1, 64)) {
+					hashSchemaText(h, label, short)
+				} else {
+					low.HashString(h, label, raw)
+				}
+				return
+			}
 			// Preserve precision when two distinct literals round to one float.
 			// Alternate spellings of the model value use its normal float hash.
 			n, exact := utils.ParseBoundedRat(raw)

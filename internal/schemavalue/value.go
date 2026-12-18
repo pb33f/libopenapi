@@ -24,6 +24,7 @@ func Encode(n *yaml.Node) string {
 type encoder struct {
 	active   map[*yaml.Node]bool
 	expanded int
+	identity bool
 }
 
 func (e *encoder) encode(n *yaml.Node) string {
@@ -75,6 +76,10 @@ func (e *encoder) encode(n *yaml.Node) string {
 		return "[" + strings.Join(values, ",") + "]"
 	}
 	switch n.ShortTag() {
+	case "!!str":
+		if utils.IsNodeFloatValue(n) {
+			return n.Value
+		}
 	case "!!int", "!!float":
 		// Keep JSON tokens exact, including exponents outside float64.
 		if json.Valid([]byte(n.Value)) {
@@ -89,6 +94,14 @@ func (e *encoder) encode(n *yaml.Node) string {
 		} else if x, ok := utils.ParseBoundedRat(n.Value); ok {
 			if digits, exact := x.FloatPrec(); exact {
 				return x.FloatString(digits)
+			}
+		}
+		if e.identity {
+			// preserve YAML-only scalars in comparison keys. These tokens
+			// cannot collide with a JSON value or appear in a JSON report.
+			switch strings.ToLower(n.Value) {
+			case ".inf", "+.inf", "-.inf", ".nan":
+				return n.ShortTag() + ":" + n.Value
 			}
 		}
 		return ""
@@ -114,7 +127,8 @@ func IDs(nodes []*yaml.Node) []int {
 		if fallback == nil {
 			fallback = make(map[string]int)
 		}
-		wire := Encode(nodes[i])
+		e := encoder{identity: true}
+		wire := e.encode(nodes[i])
 		if wire == "" {
 			// Incomplete values cannot establish equality.
 			ids[i] = -len(nodes) - i - 1

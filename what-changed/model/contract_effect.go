@@ -540,7 +540,7 @@ func (m enumMasks) contains(declaration, mask, value *yaml.Node, members []*yaml
 	// Indexing an entire domain per rival makes a wide union quadratic.
 	if len(members) == 1 {
 		other := utils.NodeAlias(members[0])
-		if value.ShortTag() == other.ShortTag() {
+		if value.ShortTag() == other.ShortTag() && !utils.IsNodeFloatValue(value) && !utils.IsNodeFloatValue(other) {
 			switch value.ShortTag() {
 			case "!!str":
 				return value.Value == other.Value
@@ -643,6 +643,11 @@ func literalType(n *yaml.Node) typeSet {
 		return arrayType
 	case "!!int":
 		return integerType
+	case "!!str":
+		if !utils.IsNodeFloatValue(n) {
+			return stringType
+		}
+		fallthrough
 	case "!!float":
 		if x, ok := utils.ParseBoundedRat(n.Value); ok && !x.IsInt() {
 			return numberType &^ integerType
