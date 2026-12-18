@@ -4,6 +4,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -28,6 +29,11 @@ func TestChange_MarshalJSON(t *testing.T) {
 	assert.Equal(t, "modified", rebuilt["changeText"])
 	assert.Equal(t, float64(1), rebuilt["change"])
 	assert.NotContains(t, rebuilt, "schemaResource")
+	assert.NotContains(t, rebuilt, "occurrences")
+	change.Occurrences = 1
+	assert.NotContains(t, rinseAndRepeat(&change), "occurrences")
+	change.Occurrences = 3
+	assert.Equal(t, float64(3), rinseAndRepeat(&change)["occurrences"])
 
 	change = Change{
 		ChangeType: ObjectAdded,
@@ -131,4 +137,40 @@ func TestChange_MarshalJSON(t *testing.T) {
 
 	prop := &PropertyChanges{Changes: []*Change{&change}}
 	assert.Len(t, prop.GetPropertyChanges(), 1)
+}
+
+func TestUseDetailPreservesEvidence(t *testing.T) {
+	uses := []ChangeUse{{Flow: FlowInput, Effect: EffectNarrowed, Breaking: true}, {Flow: FlowInput, Effect: EffectUnchanged}, {Flow: FlowOutput, Effect: EffectNarrowed}}
+	ch := Change{Uses: &uses, Breaking: true}
+	for _, mode := range []UseDetail{"", UsesAll, UsesNone, UsesSummary} {
+		ch.UseDetail = mode
+		data, err := json.Marshal(&ch)
+		assert.NoError(t, err)
+		var fields map[string]json.RawMessage
+		assert.NoError(t, json.Unmarshal(data, &fields))
+		assert.Equal(t, mode == "" || mode == UsesAll, fields["uses"] != nil)
+		assert.Equal(t, mode == UsesSummary, fields["useSummary"] != nil)
+		if mode == UsesSummary {
+			assert.JSONEq(t, `{"input":{"total":2,"breaking":1,"effects":{"narrowed":1,"unchanged":1}},"output":{"total":1,"breaking":0,"effects":{"narrowed":1}}}`, string(fields["useSummary"]))
+		}
+		assert.Equal(t, uses, ch.GetUses())
+		assert.True(t, ch.Breaking)
+	}
+}
+
+func TestComparisonUseDetailOnlyChangesJSON(t *testing.T) {
+	doc := func(limit string) string {
+		return usageSpec(usageShared, "    Widget: {type: string, maxLength: "+limit+"}")
+	}
+	left, right := buildUsageDocument(t, doc("8")), buildUsageDocument(t, doc("4"))
+	for _, mode := range []UseDetail{UsesNone, UsesSummary, UsesAll, ""} {
+		report := CompareDocumentsWithOptions(left, right, ComparisonOptions{UseDetail: mode})
+		edit := report.GetAllChanges()[0]
+		assert.True(t, edit.Breaking)
+		assert.Len(t, edit.GetUses(), 2)
+		data, err := json.Marshal(report)
+		assert.NoError(t, err)
+		assert.Equal(t, mode == "" || mode == UsesAll, bytes.Contains(data, []byte(`"uses":`)))
+		assert.Equal(t, mode == UsesSummary, bytes.Contains(data, []byte(`"useSummary":`)))
+	}
 }

@@ -302,3 +302,31 @@ x-custom: true`
 	assert.Equal(t, "application/pdf", n.FindPropertyEncoding("x-file").Value.ContentType.Value)
 	assert.NotNil(t, n.FindExtension("x-custom"))
 }
+
+func TestMediaType_HashWithoutSchema(t *testing.T) {
+	build := func(src string) *MediaType {
+		t.Helper()
+		var root yaml.Node
+		assert.NoError(t, yaml.Unmarshal([]byte(src), &root))
+		m := new(MediaType)
+		assert.NoError(t, m.Build(context.Background(), nil, root.Content[0], index.NewSpecIndex(&root)))
+		return m
+	}
+	const payload = "schema: {type: string}\n"
+	a, b := build(payload), build("schema: {type: number}")
+	assert.NotEqual(t, a.Hash(), b.Hash())
+	assert.Equal(t, a.HashWithoutSchema(), b.HashWithoutSchema())
+	for _, field := range []string{
+		"itemSchema: {type: integer}",
+		"example: value",
+		"examples: {version: {value: first}}",
+		"encoding: {amount: {explode: true}}",
+		"prefixEncoding: [{contentType: text/plain}]",
+		"itemEncoding: {contentType: text/plain}",
+		"x-owner: support",
+	} {
+		other := build(payload + field)
+		assert.NotEqual(t, a.HashWithoutSchema(), other.HashWithoutSchema(), field)
+		assert.Equal(t, build(field).Hash(), other.HashWithoutSchema(), field)
+	}
+}

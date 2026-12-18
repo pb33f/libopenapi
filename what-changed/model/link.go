@@ -52,7 +52,7 @@ func (l *LinkChanges) TotalBreakingChanges() int {
 	if l.ServerChanges != nil {
 		c += l.ServerChanges.TotalBreakingChanges()
 	}
-	return c
+	return c + l.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareLinks checks a left and right OpenAPI Link for any changes. If they are found, returns a pointer to

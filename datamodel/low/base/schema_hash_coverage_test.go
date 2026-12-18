@@ -6,6 +6,7 @@ package base
 import (
 	"context"
 	"hash/maphash"
+	"strconv"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -108,4 +109,60 @@ $defs:
     type: integer`)
 
 	assert.NotEqual(t, a.Hash(), b.Hash())
+}
+
+func TestHashSchemaNumberUsesUpdatedValue(t *testing.T) {
+	token := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "9007199254740993"}
+	hash := func(n *yaml.Node, v float64) uint64 {
+		return hashOf(func(h *maphash.Hash) { hashSchemaNumber(h, "maximum", v, n) })
+	}
+	// The model value can change before the caller renders a new source node.
+	require.Equal(t, hash(nil, 8), hash(token, 8))
+	require.NotEqual(t, hash(token, 8), hash(token, 9))
+	require.NotEqual(t, hash(token, 9007199254740992), hash(nil, 9007199254740992))
+}
+
+func TestHashSchemaNumberAgreesWithoutSourceToken(t *testing.T) {
+	for _, tc := range []struct {
+		literal string
+		value   float64
+	}{{"2147483647", 2147483647}, {"1.0", 1}, {"0.500", 0.5}, {"0.1", 0.1}, {"1000000", 1e6}, {"-0", 0}, {"-2.35e-4", -0.000235}} {
+		left := &Schema{}
+		left.Minimum = low.NodeReference[float64]{KeyNode: &yaml.Node{Kind: yaml.ScalarNode, Value: "minimum"}, Value: tc.value}
+		right := &Schema{Minimum: left.Minimum}
+		right.Minimum.ValueNode = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: tc.literal}
+		require.True(t, low.AreEqual(left, right), tc.literal)
+	}
+}
+
+func TestSchemaHashRetainsOutOfRangeLiterals(t *testing.T) {
+	// Both literals underflow float64 and exceed the exact parser's budget.
+	hash := func(raw string) uint64 {
+		return hashOf(func(h *maphash.Hash) {
+			hashSchemaNumber(h, "minimum", 0, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: raw})
+		})
+	}
+	require.NotEqual(t, hash("1e-999"), hash("2e-999"))
+
+	// Programmatic models can contain an empty member before it is built.
+	incomplete := new(Schema)
+	incomplete.OneOf.Value = []low.ValueReference[*SchemaProxy]{{}}
+	require.NotEqual(t, new(Schema).Hash(), incomplete.Hash())
+}
+
+func TestHashSchemaNumberRetainsRoundedDigits(t *testing.T) {
+	hash := func(token string) uint64 {
+		value, err := strconv.ParseFloat(token, 64)
+		require.NoError(t, err)
+		return hashOf(func(h *maphash.Hash) {
+			hashSchemaNumber(h, "minimum", value, &yaml.Node{Kind: yaml.ScalarNode, Value: token})
+		})
+	}
+	require.Equal(t, hash("9223372036854775807"), hash("9.223372036854775807e18"))
+	require.NotEqual(t, hash("9223372036854775807"), hash("9223372036854775806"))
+	require.NotEqual(t, hash("1.00000000000000010"), hash("1.0"))
+	require.NotEqual(t, hash("1e-400"), hash("0"))
+	require.Equal(t, hash("-1000000.00"), hash("-1e6"))
+	require.Equal(t, hash("9007199254740993"), hash("9_007_199_254_740_993.0_0"))
+	require.NotEqual(t, hash("9007199254740992"), hash("9_007_199_254_740_993.0_0"))
 }

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -519,10 +520,13 @@ func TestCreateDocument_WebHooks_Error(t *testing.T) {
 webhooks:
       $ref: #bork`
 
-	info, _ := datamodel.ExtractSpecInfo([]byte(yml))
-	var err error
-	_, err = CreateDocumentFromConfig(info, &datamodel.DocumentConfiguration{})
-	assert.Len(t, utils.UnwrapErrors(err), 1)
+	// The parallel and sequential extraction paths must report the same error.
+	for _, padding := range []int{0, 8192} {
+		info, err := datamodel.ExtractSpecInfo([]byte(yml + "\n#" + strings.Repeat(" ", padding)))
+		require.NoError(t, err)
+		_, err = CreateDocumentFromConfig(info, &datamodel.DocumentConfiguration{})
+		require.Len(t, utils.UnwrapErrors(err), 1)
+	}
 }
 
 // a "webhooks" scalar value (here in an extension) must not create a webhooks map.

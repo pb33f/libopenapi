@@ -65,8 +65,8 @@ func (srt *SiblingRefTransformer) transformSiblingRefWithMetadata(node *yaml.Nod
 	if srt.index == nil || srt.index.GetConfig() == nil || !srt.index.GetConfig().TransformSiblingRefs {
 		return nil
 	}
-	siblings, refValue := srt.ExtractSiblingProperties(node)
-	if len(siblings) == 0 || refValue == "" {
+	refValue := siblingRefValue(node)
+	if refValue == "" {
 		return nil
 	}
 	siblingNode := srt.createSiblingSchemaNode(node)
@@ -189,33 +189,38 @@ func (srt *SiblingRefTransformer) createSiblingSchemaNode(node *yaml.Node) *yaml
 // ExtractSiblingProperties extracts sibling properties from a node containing $ref
 // returns a map of sibling properties and the $ref value
 func (srt *SiblingRefTransformer) ExtractSiblingProperties(node *yaml.Node) (map[string]*yaml.Node, string) {
-	if !utils.IsNodeMap(node) || len(node.Content) < 4 { // need at least $ref + one sibling
+	ref := siblingRefValue(node)
+	if ref == "" {
 		return nil, ""
 	}
-
-	siblings := make(map[string]*yaml.Node)
-	var refValue string
-
-	for i := 0; i < len(node.Content); i += 2 {
-		if i+1 >= len(node.Content) {
-			break
+	siblings := make(map[string]*yaml.Node, len(node.Content)/2-1)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if key := node.Content[i].Value; key != "$ref" {
+			siblings[key] = node.Content[i+1]
 		}
+	}
+	return siblings, ref
+}
 
-		keyNode := node.Content[i]
-		valueNode := node.Content[i+1]
-
-		if keyNode.Value == "$ref" {
-			refValue = valueNode.Value
+// Both transformation and detection only need the reference. Preserve
+// last-key semantics without building a map for every ordinary schema.
+func siblingRefValue(node *yaml.Node) string {
+	if !utils.IsNodeMap(node) || len(node.Content) < 4 {
+		return ""
+	}
+	var ref string
+	hasSibling := false
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == "$ref" {
+			ref = node.Content[i+1].Value
 		} else {
-			siblings[keyNode.Value] = valueNode
+			hasSibling = true
 		}
 	}
-
-	if refValue == "" || len(siblings) == 0 {
-		return nil, ""
+	if !hasSibling {
+		return ""
 	}
-
-	return siblings, refValue
+	return ref
 }
 
 // ShouldTransform determines if a node should be transformed based on configuration and content
@@ -228,6 +233,5 @@ func (srt *SiblingRefTransformer) ShouldTransform(node *yaml.Node) bool {
 		return false
 	}
 
-	siblings, refValue := srt.ExtractSiblingProperties(node)
-	return len(siblings) > 0 && refValue != ""
+	return siblingRefValue(node) != ""
 }

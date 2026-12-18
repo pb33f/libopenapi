@@ -42,7 +42,7 @@ func (s *ScopesChanges) TotalChanges() int {
 
 // TotalBreakingChanges returns the total number of breaking changes between two Swagger Scopes objects.
 func (s *ScopesChanges) TotalBreakingChanges() int {
-	return s.PropertyChanges.TotalBreakingChanges()
+	return s.PropertyChanges.TotalBreakingChanges() + s.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareScopes compares a left and right Swagger Scopes objects for changes. If anything is found, returns

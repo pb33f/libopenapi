@@ -168,7 +168,7 @@ func (h *Header) Build(ctx context.Context, keyNode, root *yaml.Node, idx *index
 	}
 
 	// handle examples if set.
-	exps, expsL, expsN, eErr := low.ExtractMap[*base.Example](ctx, base.ExamplesLabel, root, idx)
+	exps, expsL, expsN, eErr := extractNamedExamples(ctx, root, idx)
 	if eErr != nil {
 		return eErr
 	}

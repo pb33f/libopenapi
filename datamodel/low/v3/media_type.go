@@ -6,7 +6,7 @@ package v3
 import (
 	"context"
 	"hash/maphash"
-	"slices"
+	"strconv"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low"
@@ -122,11 +122,11 @@ func (mt *MediaType) Build(ctx context.Context, keyNode, root *yaml.Node, idx *i
 	}
 
 	// handle examples if set.
-	exps, expsL, expsN, eErr := low.ExtractMap[*base.Example](ctx, base.ExamplesLabel, root, idx)
+	exps, expsL, expsN, eErr := extractNamedExamples(ctx, root, idx)
 	if eErr != nil {
 		return eErr
 	}
-	if exps != nil && slices.Contains(root.Content, expsL) {
+	if exps != nil {
 		mt.Nodes.Store(expsL.Line, expsL)
 		for k, v := range exps.FromOldest() {
 			v.Value.Nodes.Store(k.KeyNode.Line, k.KeyNode)
@@ -162,12 +162,26 @@ func (mt *MediaType) Build(ctx context.Context, keyNode, root *yaml.Node, idx *i
 
 // Hash will return a consistent Hash of the MediaType object
 func (mt *MediaType) Hash() uint64 {
+	return mt.hash(true)
+}
+
+// HashWithoutSchema hashes every field that contributes to Hash except
+// schema. It includes itemSchema, examples, encodings and extensions.
+// When two media types differ only in schema, a comparator can descend
+// directly to the changed fields without hashing the schema a second time.
+// The media hash is recomputed on each call. Compare schema separately
+// before treating the media types as equal.
+func (mt *MediaType) HashWithoutSchema() uint64 {
+	return mt.hash(false)
+}
+
+func (mt *MediaType) hash(includeSchema bool) uint64 {
 	return low.WithHasher(func(h *maphash.Hash) uint64 {
-		if mt.Schema.Value != nil {
-			low.HashString(h, "schema", low.GenerateHashString(mt.Schema.Value))
+		if includeSchema && mt.Schema.Value != nil {
+			low.HashString(h, "schema", strconv.FormatUint(mt.Schema.Value.HashForComparison(), 16))
 		}
 		if mt.ItemSchema.Value != nil {
-			low.HashString(h, "itemSchema", low.GenerateHashString(mt.ItemSchema.Value))
+			low.HashString(h, "itemSchema", strconv.FormatUint(mt.ItemSchema.Value.HashForComparison(), 16))
 		}
 		if mt.Example.Value != nil && !mt.Example.Value.IsZero() {
 			low.HashString(h, "example", low.GenerateHashString(mt.Example.Value))
@@ -181,4 +195,15 @@ func (mt *MediaType) Hash() uint64 {
 		}
 		return h.Sum64()
 	})
+}
+
+// Look up named examples on their owner before resolving any references.
+// A nested schema's examples array contains literal data, even at odd indices.
+func extractNamedExamples(ctx context.Context, root *yaml.Node, idx *index.SpecIndex) (
+	*orderedmap.Map[low.KeyReference[string], low.ValueReference[*base.Example]], *yaml.Node, *yaml.Node, error,
+) {
+	if _, _, v := utils.FindKeyNodeFullTop(base.ExamplesLabel, root.Content); v == nil {
+		return nil, nil, nil, nil
+	}
+	return low.ExtractMap[*base.Example](ctx, base.ExamplesLabel, root, idx)
 }

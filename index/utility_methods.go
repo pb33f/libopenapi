@@ -579,15 +579,6 @@ func findIndex(index *SpecIndex, i *yaml.Node) *SpecIndex {
 	return index
 }
 
-func runIndexFunction(funcs []func() int, wg *sync.WaitGroup) {
-	for _, cFunc := range funcs {
-		go func(wg *sync.WaitGroup, cf func() int) {
-			cf()
-			wg.Done()
-		}(wg, cFunc)
-	}
-}
-
 // GenerateCleanSpecConfigBaseURL builds a cleaned base URL by merging the baseURL path with dir,
 // removing duplicate segments. If includeFile is true, the last path segment is preserved.
 func GenerateCleanSpecConfigBaseURL(baseURL *url.URL, dir string, includeFile bool) string {

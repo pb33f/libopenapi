@@ -19,7 +19,9 @@ type OverallReport struct {
 	ChangeReport map[string]*Changed `json:"overallSummaryReport"`
 }
 
-// CreateOverallReport will create a high level report for all top level changes (but with deep counts)
+// CreateOverallReport counts edits in each nonempty top-level section.
+// A retained external schema is listed under its resource reference,
+// including the fragment, as it is on the individual edits.
 func CreateOverallReport(changes *model.DocumentChanges) *OverallReport {
 	changedReport := make(map[string]*Changed)
 	if changes == nil {
@@ -29,6 +31,12 @@ func CreateOverallReport(changes *model.DocumentChanges) *OverallReport {
 	}
 
 	mergeRootPropertyChanges(changedReport, changes.PropertyChanges)
+	if changes.ExtensionChanges != nil {
+		mergeRootPropertyChanges(changedReport, changes.ExtensionChanges.PropertyChanges)
+	}
+	for resource, schema := range changes.ExternalSchemaChanges {
+		mergeChangedModel(changedReport, resource, createChangedModel(schema))
+	}
 	if changes.InfoChanges != nil {
 		mergeChangedModel(changedReport, v3.InfoLabel, createChangedModel(changes.InfoChanges))
 	}
@@ -52,10 +60,7 @@ func CreateOverallReport(changes *model.DocumentChanges) *OverallReport {
 			j[z] = HasChanges(changes.WebhookChanges[k])
 			z++
 		}
-		ch := createChangedModelFromSlice(j)
-		if ch.Total > 0 {
-			mergeChangedModel(changedReport, v3.WebhooksLabel, ch)
-		}
+		mergeChangedModel(changedReport, v3.WebhooksLabel, createChangedModelFromSlice(j))
 	}
 	if changes.ServerChanges != nil {
 		j := make([]HasChanges, len(changes.ServerChanges))
@@ -96,7 +101,8 @@ func mergeRootPropertyChanges(changedReport map[string]*Changed, propertyChanges
 }
 
 func mergeChangedModel(changedReport map[string]*Changed, label string, next *Changed) {
-	if next == nil {
+	// Quick hashing may visit paths whose only edit belongs to a shared schema.
+	if next == nil || next.Total == 0 {
 		return
 	}
 	changed := getOrCreateChanged(changedReport, label)
