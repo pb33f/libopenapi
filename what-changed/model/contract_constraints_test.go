@@ -161,3 +161,11 @@ func TestComparisonOptionsPreserveGateAndOverrideExtension(t *testing.T) {
 	opts.SchemaExtensionBreaking = func(_, _ *base.Schema, ch *Change) bool { return ch.ChangeType == ObjectRemoved }
 	require.Equal(t, 2, CompareDocumentsWithOptions(l, r, opts).TotalBreakingChanges())
 }
+
+func TestReplacingRuleAfterMergeBeforeFirstLookup(t *testing.T) {
+	cfg := new(BreakingRulesConfig)
+	cfg.Merge(GenerateDefaultBreakingRules())
+	cfg.Schema.Enum = &BreakingChangeRule{Removed: boolPtr(false)}
+	require.Same(t, cfg.Schema.Enum, cfg.GetRule(CompSchema, PropEnum))
+	require.Same(t, cfg.Schema.Enum.Removed, cfg.explicitAction(CompSchema, PropEnum, PropertyRemoved))
+}
