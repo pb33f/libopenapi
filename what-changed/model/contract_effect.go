@@ -1,4 +1,4 @@
-// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package model
@@ -93,7 +93,7 @@ func (d *schemaComparison) classifySchema(old, next *base.Schema, changes []*Cha
 			if len(l) == 0 || len(r) == 0 {
 				return
 			}
-			// Even a single bound edit can test an entire enum against
+			// even a single bound edit can test an entire enum against
 			// the same sibling constraint in sameFiniteDomain.
 			cache := len(changes) > 1 || ch.Property != v3.EnumLabel
 			if cache && len(old.Enum.Value) > 1 {
@@ -106,7 +106,7 @@ func (d *schemaComparison) classifySchema(old, next *base.Schema, changes []*Cha
 		if checks.old == nil && checks.next == nil && (ch.Property == v3.RequiredLabel || ch.Property == v3.PropertiesLabel) {
 			checks.old, checks.next = exactFields(old), exactFields(next)
 		}
-		// Interleaved requests and responses share scope checks within each
+		// interleaved requests and responses share scope checks within each
 		// direction. The old and new constraint scopes are both part of the key.
 		type cachedEffect struct {
 			before, after *yaml.Node
@@ -153,7 +153,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	var prior schemaComparisonPair
 	var membershipEffect string
 	var known bool
-	// Match retained uses by operation and parameter identity. Added and
+	// match retained uses by operation and parameter identity. Added and
 	// removed operations are classified separately by the document comparator.
 	j := 0
 	for _, a := range left {
@@ -172,7 +172,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		removedOutput := false
 		exact := false
 		if a.union != nil && b.union != nil && member != nil && member.value != nil {
-			// Shared unions accept the same literal in either flow.
+			// shared unions accept the same literal in either flow.
 			if a.union != prior.left || b.union != prior.right {
 				prior = schemaComparisonPair{a.union, b.union}
 				membershipEffect, known = member.effect(a, b)
@@ -181,7 +181,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		}
 		if !exact && !a.uncertain && !b.uncertain && a.negated == b.negated && (a.mask == fullyMasked) == (b.mask == fullyMasked) {
 			change = effect(a, b)
-			// Exactly-one validation can mask or reverse a set change.
+			// exactly-one validation can mask or reverse a set change.
 			// A client still loses a named response member. Check its
 			// visibility before the union changes the set direction.
 			removedOutput = a.exactOne && b.exactOne && a.flow == FlowOutput && change == wider &&
@@ -206,7 +206,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 		if change == unknownEffect {
 			breaks = ch.Breaking
 		} else if !exact && change != equivalent && (a.mask == possibleMask || b.mask == possibleMask) {
-			// An overlapping anyOf can hide the edit. Preserve a safe
+			// an overlapping anyOf can hide the edit. Preserve a safe
 			// direction even when a strict set difference is unproven.
 			guard := possibleMask
 			switch change {
@@ -230,7 +230,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 			continue
 		}
 		u := ChangeUse{At: b.at, Flow: a.flow, Effect: change, Breaking: breaks, References: b.refs}
-		// Share a copied location across constraints at the same use.
+		// share a copied location across constraints at the same use.
 		// The original position can differ after a parameter reorder.
 		pos := b.position.Load()
 		if pos == nil || pos.oldLine != a.node.Line || pos.oldColumn != a.node.Column {
@@ -257,7 +257,7 @@ func (d documentComparison) classify(ch *Change, component string, left, right [
 	if !d.options.OmitUses {
 		ch.Uses = &uses
 	}
-	// Required already checks both directions and closed objects. Keep its
+	// required already checks both directions and closed objects. Keep its
 	// conservative verdict when a parent applicator can change that proof.
 	if ch.Property == v3.RequiredLabel && ch.Breaking && !breaking && changed {
 		breaking = true
@@ -279,7 +279,7 @@ type defaultActions struct {
 	added, modified, removed bool
 }
 
-// An explicit action equal to the default must also override the per-use
+// an explicit action equal to the default must also override the per-use
 // verdict. Merge keeps the action pointer for each inherited field.
 func (rules *BreakingRulesConfig) explicitAction(component, property string, kind int) *bool {
 	if rules == nil {
@@ -336,7 +336,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 		if hiddenProperty(field, a.flow) {
 			return equivalent
 		}
-		// On an open object the named request contract gains an accepted
+		// on an open object the named request contract gains an accepted
 		// field. In a response the new declaration constrains that field.
 		// This also applies to references and composed schemas. Required
 		// membership has its own edit and compatibility check.
@@ -382,7 +382,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 		}
 		return constraintEffect(!added)
 	case v3.NullableLabel:
-		// Nullable changes only membership of null. A simultaneous type
+		// nullable changes only membership of null. A simultaneous type
 		// replacement has its own edit and must not be attributed twice.
 		if a.graph.nullable == b.graph.nullable {
 			if !a.graph.nullable {
@@ -416,7 +416,7 @@ func schemaEffect(ch *Change, old, next *base.Schema, checks *schemaChecks, a, b
 	}
 }
 
-// Compare the allowed members of a fixed scalar enum when another
+// compare the allowed members of a fixed scalar enum when another
 // constraint changes. The same bound can be redundant at just one use.
 func (checks *schemaChecks) sameFiniteDomain(old, next *base.Schema, a, b useSite) bool {
 	if len(old.Enum.Value) == 0 || !slices.EqualFunc(old.Enum.Value, next.Enum.Value, func(x, y low.ValueReference[*yaml.Node]) bool {
@@ -424,7 +424,7 @@ func (checks *schemaChecks) sameFiniteDomain(old, next *base.Schema, a, b useSit
 	}) {
 		return false
 	}
-	// The values are equal, but sibling enum masks are indexed by the
+	// the values are equal, but sibling enum masks are indexed by the
 	// member nodes in their own document. Keep each lookup on its side.
 	for i, v := range old.Enum.Value {
 		if a.excludes(enumMember{v.Value, old.RootNode, checks.oldMasks}) != b.excludes(enumMember{next.Enum.Value[i].Value, next.RootNode, checks.nextMasks}) {
@@ -534,7 +534,7 @@ func typeEffect(a, b useSite, old, next *yaml.Node) string {
 	}
 }
 
-// Keep the declaration caches once per schema pair, outside the per-use list.
+// keep the declaration caches once per schema pair, outside the per-use list.
 type schemaChecks struct {
 	old, next           map[string]*base.SchemaProxy
 	oldMasks, nextMasks enumMasks
@@ -627,7 +627,7 @@ func (s useSite) excludes(m enumMember) bool {
 	})
 }
 
-// Follow only constraints on the same instance. A property, item or
+// follow only constraints on the same instance. A property, item or
 // alternative cannot impose a bound on every member of its parent.
 func (s useSite) anyConjunct(matches func(*yaml.Node, string, *yaml.Node) bool) bool {
 	seen := make(map[*yaml.Node]bool)
@@ -727,7 +727,7 @@ func effectiveBound(ch *Change, old, next *yaml.Node, before, after useSite, nar
 			}
 			return false
 		})
-		// If p/q is in lowest terms, its integer multiples that are
+		// if p/q is in lowest terms, its integer multiples that are
 		// themselves integers are exactly the multiples of p.
 		if limit.integer && limit.step != nil {
 			limit.step.SetInt(limit.step.Num())

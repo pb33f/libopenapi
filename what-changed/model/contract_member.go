@@ -1,4 +1,4 @@
-// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package model
@@ -101,7 +101,7 @@ type memberCheck struct {
 	seen  map[*yaml.Node]membership
 }
 
-// Memoize shared targets only for this literal and this document.
+// memoize shared targets only for this literal and this document.
 // The initial unknown entry stops a cycle before a result is available.
 func (c *memberCheck) target(n *yaml.Node) (bool, bool) {
 	if result, ok := c.seen[n]; ok {
@@ -116,7 +116,7 @@ func (c *memberCheck) target(n *yaml.Node) (bool, bool) {
 	return accepted, known
 }
 
-// Count matches instead of inferring the effect from a single branch.
+// count matches instead of inferring the effect from a single branch.
 func (c *memberCheck) accepts(n *yaml.Node) (bool, bool) {
 	if n == nil {
 		return false, false

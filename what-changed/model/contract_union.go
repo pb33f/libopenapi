@@ -1,4 +1,4 @@
-// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// Copyright 2026 Princess Beef Heavy Industries, LLC / Dave Shanley
 // SPDX-License-Identifier: MIT
 
 package model
@@ -17,7 +17,7 @@ import (
 	"github.com/pb33f/libopenapi/utils"
 )
 
-// Overlap in anyOf can hide a change but cannot reverse it. In oneOf,
+// overlap in anyOf can hide a change but cannot reverse it. In oneOf,
 // matching a second branch can instead make the instance invalid.
 type unionGuard uint8
 
@@ -30,7 +30,7 @@ const (
 	deferredGuard
 )
 
-// For a single overlapping branch, keep the two nodes on the graph.
+// for a single overlapping branch, keep the two nodes on the graph.
 // The use only needs a small index into this comparison-local table.
 type unionOverlap struct{ selected, other *yaml.Node }
 
@@ -41,7 +41,7 @@ type unionBranch struct {
 	tag, value           string
 }
 
-// Visit each alternative with its own proof. Two overlapping object
+// visit each alternative with its own proof. Two overlapping object
 // alternatives do not make a separate string alternative ambiguous.
 func (w *usageWalker) walkUnion(value *yaml.Node, dir schemaDirection, exclusive bool) {
 	seq := utils.NodeAlias(value)
@@ -49,13 +49,13 @@ func (w *usageWalker) walkUnion(value *yaml.Node, dir schemaDirection, exclusive
 		w.each(value, schemaObject, dir)
 		return
 	}
-	// For small unions eager analysis avoids locks and a separate cache.
+	// for small unions eager analysis avoids locks and a separate cache.
 	// Wider unions would compare every pair even when no branch changed.
 	if len(seq.Content) > 8 {
 		g := w.graph
 		u := &wideUnion{seq: seq, index: w.index, nullable: w.nullable, siblings: w.siblings}
 		if w.edge.key == v3.AnyOfLabel {
-			// Reserve stable slots before concurrent traces can read the table.
+			// reserve stable slots before concurrent traces can read the table.
 			u.start = len(g.overlaps)
 			g.overlaps = append(g.overlaps, make([]unionOverlap, len(seq.Content))...)
 		}
@@ -125,7 +125,7 @@ func (u *wideUnion) resolve(g *contractIndex, edge *useEdge) {
 	}
 }
 
-// Inspect at most one nested union. Cycles, references with siblings
+// inspect at most one nested union. Cycles, references with siblings
 // and unrecognized shapes retain their conservative overlap result.
 func (w *usageWalker) describeBranches(seq *yaml.Node, nested bool) []unionBranch {
 	branches := make([]unionBranch, len(seq.Content))
@@ -157,7 +157,7 @@ func (w *usageWalker) describeBranches(seq *yaml.Node, nested bool) []unionBranc
 		} else if b.types == 0 && nested && simpleShape(n, v3.AnyOfLabel) {
 			if children := usageField(n, v3.AnyOfLabel); children != nil && children.Kind == yaml.SequenceNode {
 				b.alternatives = w.describeBranches(children, false)
-				// The union is bounded only if every child has a known type.
+				// the union is bounded only if every child has a known type.
 				for _, child := range b.alternatives {
 					if child.types == 0 {
 						b.types = 0
@@ -171,7 +171,7 @@ func (w *usageWalker) describeBranches(seq *yaml.Node, nested bool) []unionBranc
 	return branches
 }
 
-// In an anyOf, a witness for an edit inside one property can omit
+// in an anyOf, a witness for an edit inside one property can omit
 // unrelated fields. If every other branch requires such a field, none
 // can mask the edit. This does not prove exclusivity for a oneOf.
 func exposedAlternative(a, b unionBranch) bool {
@@ -225,7 +225,7 @@ func conditionalField(field *yaml.Node) bool {
 	return field != nil && (usageField(field, v3.ReadOnlyLabel) != nil || usageField(field, v3.WriteOnlyLabel) != nil || usageField(field, v3.RefLabel) != nil)
 }
 
-// An open object can supply a value of the wrong type for a property
+// an open object can supply a value of the wrong type for a property
 // declared only by its rival. Require a single overlapping rival, since
 // the witness could satisfy a third alternative.
 func permitsRejectedValue(a, b *yaml.Node) bool {
@@ -300,7 +300,7 @@ func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool, fie
 				}
 				covers++
 				if covers >= 2 {
-					// Every affected instance already matches at least two
+					// every affected instance already matches at least two
 					// other branches and cannot satisfy exactly one.
 					return fullyMasked, unionOverlap{}
 				}
@@ -317,7 +317,7 @@ func (w *usageWalker) branchGuard(branches []unionBranch, i int, oneOf bool, fie
 	}
 	if oneOf && overlapping > 0 {
 		if covers == 1 && result != unresolved {
-			// Only the cover matches outside the selected branch. Each
+			// only the cover matches outside the selected branch. Each
 			// other alternative can be rejected by omitting extra fields.
 			return complement, unionOverlap{}
 		}
@@ -359,7 +359,7 @@ func requiredTag(object *yaml.Node, key string) (string, bool) {
 	return "", false
 }
 
-// Prove containment only for an open object that requires a tag and
+// prove containment only for an open object that requires a tag and
 // imposes no other constraints. Extra validation keywords invalidate it.
 func coversObject(cover, branch *yaml.Node) bool {
 	fields, required := usageField(cover, v3.PropertiesLabel), usageField(cover, v3.RequiredLabel)
@@ -389,7 +389,7 @@ func coversObject(cover, branch *yaml.Node) bool {
 	return true
 }
 
-// An open object also covers a more restrictive alternative when all its
+// an open object also covers a more restrictive alternative when all its
 // fields have identical local constraints and it requires no extra keys.
 func matchingFieldsCover(cover, branch *yaml.Node) bool {
 	if !simpleShape(cover, v3.TypeLabel, v3.RequiredLabel, v3.PropertiesLabel) {
@@ -421,13 +421,13 @@ func matchingFieldsCover(cover, branch *yaml.Node) bool {
 	return true
 }
 
-// Reuse one proof across consecutive operations that reach the same pair.
+// reuse one proof across consecutive operations that reach the same pair.
 type overlapProof struct {
 	pair    unionOverlap
 	covered bool
 }
 
-// For a narrowing the original instance must escape the new siblings.
+// for a narrowing the original instance must escape the new siblings.
 // For a widening the opposite holds. A sibling can itself gain a required
 // field even if the original alternatives completely overlapped.
 func (p *overlapProof) guard(accepting, rejecting useSite, property string) unionGuard {
@@ -453,7 +453,7 @@ func (p *overlapProof) guard(accepting, rejecting useSite, property string) unio
 		if p.covered {
 			return fullyMasked
 		}
-		// Changes inside a member may leave independent fields free
+		// changes inside a member may leave independent fields free
 		// to reject the rival, even when both objects declare them.
 		if accepting.scope != nil && !accepting.graph.aliases {
 			if _, escapes := nestedEscape(selected, other, accepting.scope, 4); escapes {
@@ -475,7 +475,7 @@ func emptyStringOnly(n *yaml.Node) bool {
 		simpleShape(n, v3.TypeLabel, v3.EnumLabel)
 }
 
-// An empty-string alternative fills the gap at length zero. Compare
+// an empty-string alternative fills the gap at length zero. Compare
 // the remaining nonempty lengths independently for each changed bound.
 func lengthGuard(accept, reject *yaml.Node, property string) unionGuard {
 	if property != v3.MinLengthLabel && property != v3.MaxLengthLabel {
@@ -498,7 +498,7 @@ func lengthGuard(accept, reject *yaml.Node, property string) unionGuard {
 	return fullyMasked
 }
 
-// Follow only inline, open objects to the changed schema. An independent
+// follow only inline, open objects to the changed schema. An independent
 // sibling can be omitted or use a literal that the rival rejects. Bound
 // the search and leave references and coupled constraints undecided.
 func nestedEscape(selected, rival, leaf *yaml.Node, depth int) (found, escapes bool) {
@@ -611,7 +611,7 @@ func (w *usageWalker) arrayItem(n *yaml.Node) *yaml.Node {
 	return nil
 }
 
-// Required item fields may refer to a schema. An unresolved reference
+// required item fields may refer to a schema. An unresolved reference
 // or conditional property cannot prove that omission rejects the item.
 func (w *usageWalker) separateItems(a, b *yaml.Node) bool {
 	if a == nil || b == nil {
@@ -638,7 +638,7 @@ func (w *usageWalker) separateItems(a, b *yaml.Node) bool {
 	return false
 }
 
-// Index the required names once. A shared edit may visit every alternative,
+// index the required names once. A shared edit may visit every alternative,
 // so scanning the entire union again for each pair would be cubic.
 type unionField struct {
 	count    int
@@ -676,7 +676,7 @@ func indexUnionFields(branches []unionBranch) *unionFields {
 	return index
 }
 
-// If every open object has its own non-null field, setting all
+// if every open object has its own non-null field, setting all
 // rivals' private fields to null rejects them simultaneously. Required
 // only demands presence. The selected branch has no type for those keys.
 func (w *usageWalker) independentObjects(branches []unionBranch, index *unionFields) bool {
@@ -705,7 +705,7 @@ func (w *usageWalker) independentObjects(branches []unionBranch, index *unionFie
 	return true
 }
 
-// Use null for extra fields that no alternative requires. This choice
+// use null for extra fields that no alternative requires. This choice
 // cannot conflict with a required-field omission used to escape another
 // rival. A conditional field or a nullable type provides no such proof.
 func (w *usageWalker) rejectsExtraNull(a, b *yaml.Node, branches []unionBranch, index *unionFields) bool {
