@@ -318,3 +318,50 @@ func TestSharedUseLocationFollowsOriginalPosition(t *testing.T) {
 	require.Equal(t, 4, *other.OriginalLine)
 	require.Equal(t, 5, *other.NewLine)
 }
+
+func TestChangeJSONPreservesDistinctAddressFields(t *testing.T) {
+	zero := 0
+	for _, tc := range []struct {
+		change   Change
+		expected string
+	}{
+		{Change{Property: "prefixItems", TupleIndex: &zero}, `{"property":"prefixItems","tupleIndex":0}`},
+		{Change{Property: "parameters", ParameterIn: "header"}, `{"property":"parameters","parameterIn":"header"}`},
+		{Change{Property: "properties"}, `{"property":"properties"}`},
+	} {
+		data, err := json.Marshal(&tc.change)
+		require.NoError(t, err)
+		var row map[string]any
+		require.NoError(t, json.Unmarshal(data, &row))
+		for _, key := range []string{"change", "changeText", "breaking"} {
+			delete(row, key)
+		}
+		identity, err := json.Marshal(row)
+		require.NoError(t, err)
+		require.JSONEq(t, tc.expected, string(identity))
+	}
+}
+
+func TestLiteralTypePreservesOverflowAndCustomTags(t *testing.T) {
+	require.Equal(t, integerType, literalType(contractNode(t, "1e400")))
+	require.Equal(t, stringType, literalType(contractNode(t, `"1e400"`)))
+	require.Equal(t, stringType, literalType(contractNode(t, "!status ready")))
+}
+
+func TestNestedUnionIdentityIgnoresReorderedCompositions(t *testing.T) {
+	branch := &useVertex{node: contractNode(t, "{anyOf: [{type: integer}, {type: string}]}")}
+	owner := &useVertex{node: contractNode(t, "{type: object}")}
+	route := contractRoute{scope: branch.node, branch: branch, nested: true}
+	site := func(index, field string) string {
+		path := []useEdge{
+			{parent: branch, key: "anyOf", name: "0"},
+			{parent: owner, key: "properties", name: field},
+			{parent: owner, key: "allOf", name: index},
+			{parent: owner, key: "$ref", name: "#/components/schemas/Order"},
+			{parent: owner, key: "schema"},
+		}
+		return new(contractIndex).site(new(traceScratch), branch.node, path, true, route, false).identity
+	}
+	require.Equal(t, site("0", "cost"), site("1", "cost"))
+	require.NotEqual(t, site("0", "cost"), site("1", "total"))
+}
