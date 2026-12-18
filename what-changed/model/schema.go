@@ -481,7 +481,7 @@ func (c *schemaComparison) compareSchemaPair(l, r *base.SchemaProxy, distinct bo
 				// the same declaration here would repeat the edit and all its uses.
 				if c.indexes != nil {
 					if c.indexes.ownsExternal(l, r) {
-						return c.indexes.external.takeDirect(r.GetReferenceNode())
+						return c.indexes.external.directChanges(r.GetReferenceNode())
 					}
 					if c.indexes.left.ownsSchema(l) && c.indexes.right.ownsSchema(r) {
 						return nil

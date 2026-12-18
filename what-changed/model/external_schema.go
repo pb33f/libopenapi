@@ -10,7 +10,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
@@ -22,9 +21,7 @@ type externalComparison struct {
 	roots         map[schemaComparisonPair]*base.SchemaProxy
 	before, after map[*yaml.Node]*yaml.Node
 	paths         map[*yaml.Node]string
-	direct        map[*yaml.Node]string
-	mu            sync.Mutex
-	remaining     map[string]*SchemaChanges
+	direct        map[*yaml.Node]*SchemaChanges
 }
 
 type externalSchema struct {
@@ -247,37 +244,37 @@ func (e *externalComparison) recordDirectComponents(idx *index.SpecIndex, change
 				continue
 			}
 			if e.direct == nil {
-				e.direct = make(map[*yaml.Node]string)
-				e.remaining = changes
+				e.direct = make(map[*yaml.Node]*SchemaChanges)
 			}
-			e.direct[ref.Node] = name
+			e.direct[ref.Node] = changes[name]
 		}
 	}
 }
 
-// Path comparisons may run concurrently. Transfer an existing result once
-// instead of recomputing the same edit at the reference.
-func (e *externalComparison) takeDirect(ref *yaml.Node) *SchemaChanges {
-	name, ok := e.direct[ref]
-	if !ok {
-		return nil
+// scoring and speculative workers can visit the same reference. Give each
+// its own composition slot. The edits stay with the resource until the
+// selected path tree is complete.
+func (e *externalComparison) directChanges(ref *yaml.Node) *SchemaChanges {
+	if ch := e.direct[ref]; ch != nil {
+		local := *ch
+		return &local
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	ch := e.remaining[name]
-	delete(e.remaining, name)
-	if ch != nil {
-		// Operations are grouped by path. The source file and exact
-		// reference stay on the edit's context and use records.
-		for _, edit := range ch.GetAllChanges() {
+	return nil
+}
+
+func (e *externalComparison) placeDirect(dc *DocumentChanges) {
+	if e == nil || len(e.direct) == 0 || dc.PathsChanges == nil {
+		return
+	}
+	for _, edit := range dc.PathsChanges.GetAllChanges() {
+		if name := edit.SchemaResource; name != "" {
+			delete(dc.ExternalSchemaChanges, name)
 			edit.SchemaResource = ""
 		}
 	}
-	return ch
 }
 
-// Component proxies can hold the authored mapping. Proxies reached through
-// operations or properties can already point into the external file.
+// ownsExternal reports whether both proxies belong to a compared external target.
 func (i *comparisonIndexes) ownsExternal(l, r *base.SchemaProxy) bool {
 	if i.external == nil {
 		return false

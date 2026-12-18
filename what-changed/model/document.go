@@ -305,6 +305,7 @@ func CompareDocuments(l, r any) *DocumentChanges {
 		if paths != nil {
 			paths.Wait()
 		}
+		d.indexes.external.placeDirect(dc)
 		if !lDoc.Components.IsEmpty() && rDoc.Components.IsEmpty() {
 			CreateChange(&changes, PropertyRemoved, v3.ComponentsLabel,
 				lDoc.Components.ValueNode, nil, BreakingRemoved(CompComponents, ""), lDoc.Components.Value, nil)
