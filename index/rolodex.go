@@ -335,115 +335,103 @@ func (r *Rolodex) AddRemoteFS(baseURL string, fileSystem fs.FS) {
 	r.remoteFS[baseURL] = fileSystem
 }
 
+func (r *Rolodex) indexFile(idxFile CanBeIndexed, fullPath string) (*SpecIndex, error) {
+	copiedConfig := *r.indexConfig
+	copiedConfig.Rolodex = r
+	copiedConfig.SpecAbsolutePath = fullPath
+	copiedConfig.AvoidBuildIndex = true // we will build out everything in two steps.
+	file := idxFile.(RolodexFile)
+	idx := file.GetIndex()
+	var err error
+	if idx == nil || idx.rolodex == r {
+		idx, err = idxFile.Index(&copiedConfig)
+	}
+	if err != nil || idx == nil {
+		if err == nil {
+			err = fmt.Errorf("indexing '%s' returned no index", fullPath)
+		}
+		return nil, err
+	}
+	if idx.rolodex != r {
+		owned, ownErr := r.ownIndexedFile(file)
+		if ownErr != nil {
+			return nil, ownErr
+		}
+		// Only the batch worker waits. Recursive opens must remain non-blocking.
+		owned.WaitForIndexing()
+		idx = owned.GetIndex()
+	}
+
+	resolver := idx.GetResolver()
+	if resolver == nil {
+		resolver = NewResolver(idx)
+	}
+	if copiedConfig.IgnoreArrayCircularReferences {
+		resolver.IgnoreArrayCircularReferences()
+	}
+	if copiedConfig.IgnorePolymorphicCircularReferences {
+		resolver.IgnorePolymorphicCircularReferences()
+	}
+	return idx, nil
+}
+
+// A local file system is often registered only for on-demand references.
+// Enumerate a single file system inline. Start workers only for preloaded
+// files or when multiple file systems can be queried concurrently.
+func (r *Rolodex) indexFiles() ([]*SpecIndex, []error) {
+	if len(r.localFS)+len(r.remoteFS) == 0 {
+		return nil, nil
+	}
+	var indexes []*SpecIndex
+	var caught []error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	collect := func(idx *SpecIndex, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			caught = append(caught, err)
+		} else {
+			indexes = append(indexes, idx)
+		}
+	}
+	enumerate := func(source RolodexFS) {
+		for _, f := range source.GetFiles() {
+			if file, ok := f.(CanBeIndexed); ok {
+				path := f.GetFullPath()
+				wg.Go(func() { collect(r.indexFile(file, path)) })
+			}
+		}
+	}
+	multiple := len(r.localFS)+len(r.remoteFS) > 1
+	start := func(source fs.FS) {
+		files, ok := source.(RolodexFS)
+		if !ok {
+			collect(nil, errors.New("rolodex file system is not a RolodexFS"))
+		} else if multiple {
+			wg.Go(func() { enumerate(files) })
+		} else {
+			enumerate(files)
+		}
+	}
+	for _, source := range r.localFS {
+		start(source)
+	}
+	for _, source := range r.remoteFS {
+		start(source)
+	}
+	wg.Wait()
+	return indexes, caught
+}
+
 // IndexTheRolodex indexes the rolodex, building out the indexes for each file, and then building the root index.
 func (r *Rolodex) IndexTheRolodex(ctx context.Context) error {
 	if r.indexed {
 		return nil
 	}
 
-	var caughtErrors []error
-
-	var indexBuildQueue []*SpecIndex
-
-	indexRolodexFile := func(
-		location string, fs fs.FS,
-		doneChan chan struct{},
-		errChan chan error,
-		indexChan chan *SpecIndex,
-	) {
-		var wg sync.WaitGroup
-
-		indexFileFunc := func(idxFile CanBeIndexed, fullPath string) {
-			defer wg.Done()
-
-			// copy config and set the
-			copiedConfig := *r.indexConfig
-			copiedConfig.Rolodex = r
-			copiedConfig.SpecAbsolutePath = fullPath
-			copiedConfig.AvoidBuildIndex = true // we will build out everything in two steps.
-			file := idxFile.(RolodexFile)
-			idx := file.GetIndex()
-			var err error
-			if idx == nil || idx.rolodex == r {
-				idx, err = idxFile.Index(&copiedConfig)
-			}
-			if err != nil || idx == nil {
-				if err == nil {
-					err = fmt.Errorf("indexing '%s' returned no index", fullPath)
-				}
-				errChan <- err
-				return
-			}
-			if idx.rolodex != r {
-				owned, ownErr := r.ownIndexedFile(file)
-				if ownErr != nil {
-					errChan <- ownErr
-					return
-				}
-				// Only the batch worker waits. Recursive opens must remain non-blocking.
-				owned.WaitForIndexing()
-				idx = owned.GetIndex()
-			}
-
-			resolver := idx.GetResolver()
-			if resolver == nil {
-				resolver = NewResolver(idx)
-			}
-			if copiedConfig.IgnoreArrayCircularReferences {
-				resolver.IgnoreArrayCircularReferences()
-			}
-			if copiedConfig.IgnorePolymorphicCircularReferences {
-				resolver.IgnorePolymorphicCircularReferences()
-			}
-			indexChan <- idx
-		}
-
-		if lfs, ok := fs.(RolodexFS); ok {
-			wait := false
-
-			for _, f := range lfs.GetFiles() {
-				if idxFile, ko := f.(CanBeIndexed); ko {
-					wg.Add(1)
-					wait = true
-					go indexFileFunc(idxFile, f.GetFullPath())
-				}
-			}
-			if wait {
-				wg.Wait()
-			}
-			doneChan <- struct{}{}
-			return
-		} else {
-			errChan <- errors.New("rolodex file system is not a RolodexFS")
-			doneChan <- struct{}{}
-		}
-	}
-
-	indexingCompleted := 0
-	totalToIndex := len(r.localFS) + len(r.remoteFS)
-	doneChan := make(chan struct{})
-	errChan := make(chan error)
-	indexChan := make(chan *SpecIndex)
-
-	// run through every file system and index every file, fan out as many goroutines as possible.
 	started := time.Now()
-	for k, v := range r.localFS {
-		go indexRolodexFile(k, v, doneChan, errChan, indexChan)
-	}
-	for k, v := range r.remoteFS {
-		go indexRolodexFile(k, v, doneChan, errChan, indexChan)
-	}
-
-	for indexingCompleted < totalToIndex {
-		select {
-		case <-doneChan:
-			indexingCompleted++
-		case err := <-errChan:
-			caughtErrors = append(caughtErrors, err)
-		case idx := <-indexChan:
-			indexBuildQueue = append(indexBuildQueue, idx)
-		}
-	}
+	indexBuildQueue, caughtErrors := r.indexFiles()
 
 	// now that we have indexed all the files, we can build the index.
 	sort.Slice(
