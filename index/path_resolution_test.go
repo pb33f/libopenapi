@@ -324,6 +324,32 @@ func TestResolveRelativeFilePath_IgnoresHostFileWithoutAConfiguredLocalFS(t *tes
 	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml"), got)
 }
 
+func TestResolveReferenceTarget_UsesBasePathWhenReferrerIsUnset(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	cwdDir := filepath.Join(root, "cwd")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(cwdDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(apiDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(cwdDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: apiDir})
+	require.NoError(t, err)
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	t.Chdir(cwdDir)
+	resolved, component := idx.resolveReferenceTarget("openapi.yaml#/components/schemas/Item")
+
+	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml")+"#/components/schemas/Item", resolved)
+	assert.Equal(t, "#/components/schemas/Item", component)
+}
+
 func TestCanLoadFromDisk_RefusesFilesystemsThatCannotReadTheDisk(t *testing.T) {
 	baseDir := t.TempDir()
 

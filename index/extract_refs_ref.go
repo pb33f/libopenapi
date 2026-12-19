@@ -201,9 +201,14 @@ func (index *SpecIndex) resolveReferenceTarget(value string) (string, string) {
 	uri := strings.Split(value, "#/")
 
 	var defRoot string
-	if strings.HasPrefix(index.specAbsolutePath, "http") {
+	switch {
+	case strings.HasPrefix(index.specAbsolutePath, "http"):
 		defRoot = index.specAbsolutePath
-	} else {
+	case index.specAbsolutePath == "" && index.config != nil && index.config.BaseURL == nil && index.config.BasePath != "":
+		// With no referrer path, resolve against the configured root, not the
+		// working directory (which may hold an unrelated file with the same name).
+		defRoot = index.config.BasePath
+	default:
 		defRoot = filepath.Dir(index.specAbsolutePath)
 	}
 
