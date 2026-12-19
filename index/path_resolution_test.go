@@ -324,6 +324,36 @@ func TestResolveRelativeFilePath_IgnoresHostFileWithoutAConfiguredLocalFS(t *tes
 	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml"), got)
 }
 
+func TestResolveRelativeFilePath_IgnoresUnsupportedHostFileExtension(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	otherDir := filepath.Join(root, "other")
+	localDir := filepath.Join(root, "local")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(otherDir, 0o755))
+	require.NoError(t, os.MkdirAll(localDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(otherDir, "Pet.schema"), []byte("kind: Pet\n"), 0o644))
+
+	baseFS := fstest.MapFS{
+		"Pet.schema": {Data: []byte("kind: Pet\n")},
+	}
+	onDemand, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: localDir})
+	require.NoError(t, err)
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, baseFS)
+	rolo.AddLocalFS(localDir, onDemand)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	got := idx.ResolveRelativeFilePath(otherDir, "Pet.schema")
+
+	assert.Equal(t, filepath.Join(apiDir, "Pet.schema"), got)
+}
+
 func TestResolveReferenceTarget_UsesBasePathWhenReferrerIsUnset(t *testing.T) {
 	root := t.TempDir()
 	apiDir := filepath.Join(root, "api")
