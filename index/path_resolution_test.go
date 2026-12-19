@@ -232,3 +232,205 @@ func TestResolverResolveLocalRefPath(t *testing.T) {
 	wantFallback, _ := filepath.Abs(utils.CheckPathOverlap("/base", "file.yaml", string(os.PathSeparator)))
 	assert.Equal(t, wantFallback, gotFallback)
 }
+
+func TestResolveRelativeFilePath_PrefersTheFileBesideAnOutsideReferrer(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	otherDir := filepath.Join(root, "other")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(otherDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(apiDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(otherDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: apiDir})
+	require.NoError(t, err)
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	got := idx.ResolveRelativeFilePath(otherDir, "openapi.yaml")
+
+	assert.Equal(t, filepath.Join(otherDir, "openapi.yaml"), got)
+}
+
+// A DirFS opens preloaded files only, so a host file beside the referrer cannot be
+// read even though it exists. The BasePath candidate that the filesystem can read wins.
+func TestResolveRelativeFilePath_IgnoresHostFileThatDirFSCannotOpen(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	otherDir := filepath.Join(root, "other")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(otherDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(otherDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: apiDir,
+		DirFS:         fstest.MapFS{"openapi.yaml": {Data: []byte("openapi: 3.0.3\n")}},
+	})
+	require.NoError(t, err)
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	got := idx.ResolveRelativeFilePath(otherDir, "openapi.yaml")
+
+	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml"), got)
+}
+
+// A LocalFS with no configuration reads no host file either: OpenWithContext opens an
+// on-demand file only when fsConfig is set and DirFS is nil. Registered next to a DirFS
+// filesystem it must not unlock the host-file branch, or a file beside the referrer wins
+// over a BasePath candidate the DirFS can open.
+func TestResolveRelativeFilePath_IgnoresHostFileWithoutAConfiguredLocalFS(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	otherDir := filepath.Join(root, "other")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(otherDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(otherDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+
+	dirFS, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: apiDir,
+		DirFS:         fstest.MapFS{"openapi.yaml": {Data: []byte("openapi: 3.0.3\n")}},
+	})
+	require.NoError(t, err)
+
+	// No fsConfig, so nothing turns on the on-demand read.
+	bare := &LocalFS{}
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, dirFS)
+	rolo.AddLocalFS(filepath.Join(root, "bare"), bare)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	assert.False(t, idx.canLoadFromDisk())
+
+	got := idx.ResolveRelativeFilePath(otherDir, "openapi.yaml")
+
+	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml"), got)
+}
+
+func TestResolveRelativeFilePath_IgnoresUnsupportedHostFileExtension(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	otherDir := filepath.Join(root, "other")
+	localDir := filepath.Join(root, "local")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(otherDir, 0o755))
+	require.NoError(t, os.MkdirAll(localDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(otherDir, "Pet.schema"), []byte("kind: Pet\n"), 0o644))
+
+	baseFS := fstest.MapFS{
+		"Pet.schema": {Data: []byte("kind: Pet\n")},
+	}
+	onDemand, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: localDir})
+	require.NoError(t, err)
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, baseFS)
+	rolo.AddLocalFS(localDir, onDemand)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	got := idx.ResolveRelativeFilePath(otherDir, "Pet.schema")
+
+	assert.Equal(t, filepath.Join(apiDir, "Pet.schema"), got)
+}
+
+func TestResolveReferenceTarget_UsesBasePathWhenReferrerIsUnset(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	cwdDir := filepath.Join(root, "cwd")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(cwdDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(apiDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(cwdDir, "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644))
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: apiDir})
+	require.NoError(t, err)
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	t.Chdir(cwdDir)
+	resolved, component := idx.resolveReferenceTarget("openapi.yaml#/components/schemas/Item")
+
+	assert.Equal(t, filepath.Join(apiDir, "openapi.yaml")+"#/components/schemas/Item", resolved)
+	assert.Equal(t, "#/components/schemas/Item", component)
+}
+
+func TestCanLoadFromDisk_RefusesFilesystemsThatCannotReadTheDisk(t *testing.T) {
+	baseDir := t.TempDir()
+
+	// A plain fs.FS is not a LocalFS: nothing behind it reads the host disk.
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.localFS[baseDir] = fstest.MapFS{}
+	idx := &SpecIndex{config: CreateOpenAPIIndexConfig(), rolodex: rolo}
+	assert.False(t, idx.canLoadFromDisk())
+
+	// A DirFS opens only the files it was given.
+	dirFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: baseDir, DirFS: fstest.MapFS{}})
+	require.NoError(t, err)
+	rolo = NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(baseDir, dirFS)
+	idx = &SpecIndex{config: CreateOpenAPIIndexConfig(), rolodex: rolo}
+	assert.False(t, idx.canLoadFromDisk())
+
+	// File lookup turned off.
+	closed := CreateClosedAPIIndexConfig()
+	closedFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: baseDir, IndexConfig: closed})
+	require.NoError(t, err)
+	rolo = NewRolodex(closed)
+	rolo.AddLocalFS(baseDir, closedFS)
+	idx = &SpecIndex{config: closed, rolodex: rolo}
+	assert.False(t, idx.canLoadFromDisk())
+
+	// No index at all.
+	var none *SpecIndex
+	assert.False(t, none.canLoadFromDisk())
+
+	// A LocalFS with no fsConfig opens no on-demand file.
+	bare := &LocalFS{}
+	rolo = NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(baseDir, bare)
+	idx = &SpecIndex{config: CreateOpenAPIIndexConfig(), rolodex: rolo}
+	assert.False(t, idx.canLoadFromDisk())
+}
+
+func TestResolveReferenceTarget_NormalizesRelativeBasePath(t *testing.T) {
+	root := t.TempDir()
+	cwdDir := filepath.Join(root, "cwd")
+	specsDir := filepath.Join(cwdDir, "http", "specs")
+	require.NoError(t, os.MkdirAll(specsDir, 0o755))
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = filepath.Join("http", "specs")
+	idx := &SpecIndex{config: cfg}
+
+	t.Chdir(cwdDir)
+	resolved, component := idx.resolveReferenceTarget("types.json#/components/schemas/Pet")
+
+	assert.Equal(t, filepath.Join(specsDir, "types.json")+"#/components/schemas/Pet", resolved)
+	assert.Equal(t, "#/components/schemas/Pet", component)
+}

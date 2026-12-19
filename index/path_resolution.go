@@ -38,18 +38,30 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 		}
 		sort.Strings(bases)
 		for _, base := range bases {
-			if pathExistsInFS(base, index.rolodex.localFS[base], fallback) {
+			if pathLoadableInFS(base, index.rolodex.localFS[base], fallback) {
 				return fallback
 			}
 		}
 	}
 
-	// Prefer the configured BasePath if present and it yields an existing file.
+	// A relative ref belongs to the file that holds it, even when that file sits
+	// outside every local FS root. BasePath is a fallback, so use the file beside
+	// the referrer before a BasePath candidate that may name a different document.
+	// Only when a registered local filesystem can actually read this candidate from
+	// disk, including its format: with a DirFS only preloaded files open, and a
+	// LocalFS only extracts recognized suffixes.
+	if index.canLoadFromDisk(ref) {
+		if info, err := os.Stat(fallback); err == nil && !info.IsDir() {
+			return fallback
+		}
+	}
+
+	// Prefer the configured BasePath if present and it yields a loadable file.
 	if index.config.BasePath != "" {
 		baseAbs, _ := filepath.Abs(index.config.BasePath)
 		if fsys, ok := index.rolodex.localFS[baseAbs]; ok {
 			cand := resolveAbs(baseAbs)
-			if pathExistsInFS(baseAbs, fsys, cand) {
+			if pathLoadableInFS(baseAbs, fsys, cand) {
 				return cand
 			}
 		}
@@ -64,13 +76,54 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 		sort.Strings(bases)
 		for _, base := range bases {
 			cand := resolveAbs(base)
-			if pathExistsInFS(base, index.rolodex.localFS[base], cand) {
+			if pathLoadableInFS(base, index.rolodex.localFS[base], cand) {
 				return cand
 			}
 		}
 	}
 
 	return fallback
+}
+
+// canLoadFromDisk reports whether a registered local filesystem would open a file
+// from the host disk. LocalFS.OpenWithContext reads the disk only when fsConfig is set
+// with DirFS unset and file lookup is allowed; with a DirFS it opens preloaded files
+// only, and with no config at all it opens none. When a candidate is supplied, its
+// format must also be one LocalFS.extractFile can load.
+func (index *SpecIndex) canLoadFromDisk(candidate ...string) bool {
+	if index == nil || index.rolodex == nil {
+		return false
+	}
+	if len(candidate) > 0 && ExtractFileType(candidate[0]) == UNSUPPORTED {
+		return false
+	}
+	for _, fsys := range index.rolodex.localFS {
+		lfs, ok := fsys.(*LocalFS)
+		if !ok {
+			continue
+		}
+		if lfs.fsConfig == nil || lfs.fsConfig.DirFS != nil {
+			continue
+		}
+		if lfs.indexConfig != nil && !lfs.indexConfig.AllowFileLookup {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// pathLoadableInFS reports whether a path exists in fsys and its registered loader
+// can load that candidate's format. Standard fs.FS values can be adapted directly;
+// LocalFS only extracts recognized file suffixes.
+func pathLoadableInFS(baseDir string, fsys fs.FS, absPath string) bool {
+	if !pathExistsInFS(baseDir, fsys, absPath) {
+		return false
+	}
+	if _, ok := fsys.(*LocalFS); ok && ExtractFileType(absPath) == UNSUPPORTED {
+		return false
+	}
+	return true
 }
 
 // ResolveRelativeFilePath is a public wrapper for resolving local file references.
