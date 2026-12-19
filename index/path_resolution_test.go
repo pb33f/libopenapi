@@ -387,3 +387,20 @@ func TestCanLoadFromDisk_RefusesFilesystemsThatCannotReadTheDisk(t *testing.T) {
 	idx = &SpecIndex{config: CreateOpenAPIIndexConfig(), rolodex: rolo}
 	assert.False(t, idx.canLoadFromDisk())
 }
+
+func TestResolveReferenceTarget_NormalizesRelativeBasePath(t *testing.T) {
+	root := t.TempDir()
+	cwdDir := filepath.Join(root, "cwd")
+	specsDir := filepath.Join(cwdDir, "http", "specs")
+	require.NoError(t, os.MkdirAll(specsDir, 0o755))
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = filepath.Join("http", "specs")
+	idx := &SpecIndex{config: cfg}
+
+	t.Chdir(cwdDir)
+	resolved, component := idx.resolveReferenceTarget("types.json#/components/schemas/Pet")
+
+	assert.Equal(t, filepath.Join(specsDir, "types.json")+"#/components/schemas/Pet", resolved)
+	assert.Equal(t, "#/components/schemas/Pet", component)
+}

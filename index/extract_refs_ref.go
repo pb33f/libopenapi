@@ -207,7 +207,12 @@ func (index *SpecIndex) resolveReferenceTarget(value string) (string, string) {
 	case index.specAbsolutePath == "" && index.config != nil && index.config.BaseURL == nil && index.config.BasePath != "":
 		// With no referrer path, resolve against the configured root, not the
 		// working directory (which may hold an unrelated file with the same name).
+		// Normalize to an absolute path so a relative directory such as "http/specs"
+		// is not mistaken for a remote URL by the defRoot prefix checks below.
 		defRoot = index.config.BasePath
+		if abs, err := filepath.Abs(defRoot); err == nil {
+			defRoot = abs
+		}
 	default:
 		defRoot = filepath.Dir(index.specAbsolutePath)
 	}
