@@ -4,6 +4,7 @@
 package what_changed
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -549,5 +550,61 @@ paths:
 				assert.Equal(t, tt.breaking, changes.TotalBreakingChanges())
 			})
 		}
+	}
+}
+
+func TestCompareDocuments_ResponseHeaderNameCase_OtherResponseChanged(t *testing.T) {
+	const swagger = `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /a:
+    get:
+      responses:
+        "200":
+          description: ok
+          headers:
+            %s: {type: string}
+        "201":
+          description: %s`
+	const openapi = `openapi: 3.1.0
+info: {title: t, version: "1"}
+paths:
+  /a:
+    get:
+      responses:
+        "200":
+          description: ok
+          headers:
+            %s: {schema: {type: string}}
+        "201":
+          description: %s`
+	load := func(spec, header, description string) *datamodel.SpecInfo {
+		info, err := datamodel.ExtractSpecInfo([]byte(fmt.Sprintf(spec, header, description)))
+		require.NoError(t, err)
+		return info
+	}
+	for _, swaggerDoc := range []bool{true, false} {
+		t.Run(fmt.Sprintf("swagger=%v", swaggerDoc), func(t *testing.T) {
+			var changes *model.DocumentChanges
+			if swaggerDoc {
+				l, err := v2.CreateDocumentFromConfig(load(swagger, "X-Foo", "made"), datamodel.NewDocumentConfiguration())
+				require.NoError(t, err)
+				r, err := v2.CreateDocumentFromConfig(load(swagger, "x-foo", "created"), datamodel.NewDocumentConfiguration())
+				require.NoError(t, err)
+				changes = CompareSwaggerDocuments(l, r)
+			} else {
+				l, err := v3.CreateDocumentFromConfig(load(openapi, "X-Foo", "made"), datamodel.NewDocumentConfiguration())
+				require.NoError(t, err)
+				r, err := v3.CreateDocumentFromConfig(load(openapi, "x-foo", "created"), datamodel.NewDocumentConfiguration())
+				require.NoError(t, err)
+				changes = CompareOpenAPIDocuments(l, r)
+			}
+			require.NotNil(t, changes)
+			assert.Equal(t, 1, changes.TotalChanges())
+			out, err := json.Marshal(changes)
+			require.NoError(t, err)
+			assert.Contains(t, string(out), `"201"`)
+			assert.NotContains(t, string(out), `"200"`)
+		})
 	}
 }

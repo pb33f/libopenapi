@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -213,6 +215,55 @@ func TestMatchHeaderNames(t *testing.T) {
 			}
 			assert.Equal(t, tt.want, got)
 		})
+	}
+}
+
+func TestCompareResponse_HeaderNameCase(t *testing.T) {
+	build := func(t *testing.T, swagger bool, headers ...string) any {
+		var spec strings.Builder
+		spec.WriteString("description: ok\nheaders:\n")
+		for _, h := range headers {
+			name, typ, _ := strings.Cut(h, ":")
+			if swagger {
+				fmt.Fprintf(&spec, "  %s: {type: %s}\n", name, typ)
+			} else {
+				fmt.Fprintf(&spec, "  %s: {schema: {type: %s}}\n", name, typ)
+			}
+		}
+		var node yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(spec.String()), &node))
+		if swagger {
+			var r v2.Response
+			require.NoError(t, low.BuildModel(node.Content[0], &r))
+			require.NoError(t, r.Build(context.Background(), nil, node.Content[0], nil))
+			return &r
+		}
+		var r v3.Response
+		require.NoError(t, low.BuildModel(node.Content[0], &r))
+		require.NoError(t, r.Build(context.Background(), nil, node.Content[0], nil))
+		return &r
+	}
+	tests := []struct {
+		name        string
+		left, right []string
+		changes     int
+	}{
+		{"case only", []string{"X-Foo:string"}, []string{"x-foo:string"}, 0},
+		{"two spellings, types swapped", []string{"X-Foo:string", "x-foo:integer"}, []string{"x-foo:string", "X-Foo:integer"}, 2},
+	}
+	for _, swagger := range []bool{true, false} {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("swagger=%v/%s", swagger, tt.name), func(t *testing.T) {
+				low.ClearHashCache()
+				changes := CompareResponse(build(t, swagger, tt.left...), build(t, swagger, tt.right...))
+				if tt.changes == 0 {
+					assert.Nil(t, changes)
+					return
+				}
+				require.NotNil(t, changes)
+				assert.Equal(t, tt.changes, changes.TotalChanges())
+			})
+		}
 	}
 }
 
