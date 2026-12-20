@@ -87,7 +87,7 @@ func (r *Response) Hash() uint64 {
 			h.WriteString(low.GenerateHashString(r.Schema.Value))
 			h.WriteByte(low.HASH_PIPE)
 		}
-		for _, hash := range low.AppendMapHashes(nil, r.Headers.Value) {
+		for _, hash := range low.AppendHeaderHashes(nil, r.Headers.Value) {
 			h.WriteString(hash)
 			h.WriteByte(low.HASH_PIPE)
 		}
