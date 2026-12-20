@@ -192,6 +192,36 @@ func TestPathExistsInFS_NonLocalFS_InvalidRel(t *testing.T) {
 	assert.False(t, pathExistsInFS(baseDir, fsys, baseDir))
 }
 
+func TestPathLoadableInFS_LocalFS_ChecksFileFormat(t *testing.T) {
+	baseDir := t.TempDir()
+
+	// A LocalFS only extracts recognized suffixes, even when the file exists in it.
+	unsupportedFS, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: baseDir,
+		DirFS: fstest.MapFS{
+			"resources/Pet.schema": {Data: []byte("kind: Pet\n")},
+		},
+	})
+	require.NoError(t, err)
+	assert.False(t, pathLoadableInFS(baseDir, unsupportedFS, filepath.Join(baseDir, "resources", "Pet.schema")))
+
+	// A recognized suffix in the same LocalFS is loadable.
+	supportedFS, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: baseDir,
+		DirFS: fstest.MapFS{
+			"resources/Pet.yaml": {Data: []byte("type: object")},
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, pathLoadableInFS(baseDir, supportedFS, filepath.Join(baseDir, "resources", "Pet.yaml")))
+
+	// A plain fs.FS can be adapted directly, so the suffix does not block it.
+	plainFS := fstest.MapFS{
+		"resources/Pet.schema": {Data: []byte("kind: Pet\n")},
+	}
+	assert.True(t, pathLoadableInFS(baseDir, plainFS, filepath.Join(baseDir, "resources", "Pet.schema")))
+}
+
 func differentVolumeBaseDir(absPath string) string {
 	if runtime.GOOS != "windows" {
 		return "relative"
