@@ -464,3 +464,45 @@ func TestResolveReferenceTarget_NormalizesRelativeBasePath(t *testing.T) {
 	assert.Equal(t, filepath.Join(specsDir, "types.json")+"#/components/schemas/Pet", resolved)
 	assert.Equal(t, "#/components/schemas/Pet", component)
 }
+
+func TestResolveRelativeFilePath_PrefersLiteralPathOverRepeatedDirectory(t *testing.T) {
+	root := t.TempDir()
+	schemasDir := filepath.Join(root, "schemas")
+	innerDir := filepath.Join(schemasDir, "schemas")
+	require.NoError(t, os.MkdirAll(innerDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(schemasDir, "Pet.yaml"), []byte("kind: outer\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(innerDir, "Pet.yaml"), []byte("kind: inner\n"), 0o644))
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: innerDir})
+	require.NoError(t, err)
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(innerDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = innerDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	got := idx.ResolveRelativeFilePath(schemasDir, "schemas/Pet.yaml")
+
+	assert.Equal(t, filepath.Join(innerDir, "Pet.yaml"), got)
+}
+
+func TestRelativeLookupUsesBasePathForFragmentOnlyParent(t *testing.T) {
+	apiDir := t.TempDir()
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	resolver := NewResolver(&SpecIndex{config: cfg})
+	parent := &Reference{FullDefinition: "#/components/schemas/Event"}
+	for _, tc := range []struct{ name, value, definition, full string }{
+		{"with fragment", "types.yaml#/components/schemas/Item", "#/components/schemas/Item", filepath.Join(apiDir, "types.yaml") + "#/components/schemas/Item"},
+		{"whole file", "types.yaml", "types.yaml", filepath.Join(apiDir, "types.yaml")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			definition, full := resolver.buildRelativeLookupDefinitions(parent, tc.value, "")
+			require.Equal(t, tc.definition, definition)
+			require.Equal(t, tc.full, full)
+		})
+	}
+}

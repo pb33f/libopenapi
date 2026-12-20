@@ -23,8 +23,22 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 		abs, _ := filepath.Abs(p)
 		return abs
 	}
+	// CheckPathOverlap removes a repeated directory segment, which can send a
+	// ref beside the referrer to a same-named file higher up. Try the literal
+	// relative path first when it exists in a registered filesystem.
+	resolveLiteral := func(base string) string {
+		if filepath.IsAbs(ref) {
+			return ""
+		}
+		abs, err := filepath.Abs(filepath.Join(base, ref))
+		if err != nil || abs == resolveAbs(base) {
+			return ""
+		}
+		return abs
+	}
 
 	fallback := resolveAbs(defRoot)
+	literal := resolveLiteral(defRoot)
 
 	if index == nil || index.config == nil || index.config.BaseURL != nil || index.rolodex == nil {
 		return fallback
@@ -38,6 +52,9 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 		}
 		sort.Strings(bases)
 		for _, base := range bases {
+			if literal != "" && pathLoadableInFS(base, index.rolodex.localFS[base], literal) {
+				return literal
+			}
 			if pathLoadableInFS(base, index.rolodex.localFS[base], fallback) {
 				return fallback
 			}
@@ -51,6 +68,11 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 	// disk, including its format: with a DirFS only preloaded files open, and a
 	// LocalFS only extracts recognized suffixes.
 	if index.canLoadFromDisk(ref) {
+		if literal != "" {
+			if info, err := os.Stat(literal); err == nil && !info.IsDir() {
+				return literal
+			}
+		}
 		if info, err := os.Stat(fallback); err == nil && !info.IsDir() {
 			return fallback
 		}

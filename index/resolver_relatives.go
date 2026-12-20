@@ -256,6 +256,17 @@ func isInsidePropertiesNode(parent *yaml.Node) bool {
 func (resolver *Resolver) buildRelativeLookupDefinitions(ref *Reference, value, currentBase string) (string, string) {
 	definition := value
 	fullDef := ""
+	// A fragment-only parent has no file directory of its own. Resolve relative
+	// paths against the same root initial extraction uses (BasePath when there
+	// is no referrer path), not the process working directory.
+	resolveLocalFromParent := func(parentFile, target string) string {
+		if parentFile == "" && resolver.specIndex != nil {
+			if full, _ := resolver.specIndex.resolveReferenceTarget(target); full != "" {
+				return full
+			}
+		}
+		return resolver.resolveLocalRefPath(filepath.Dir(parentFile), target)
+	}
 	// a BaseURL-only root has no physical file path. Its external references
 	// must use the remote base, just as they do during initial extraction.
 	if resolver.specIndex != nil && resolver.specIndex.config != nil && resolver.specIndex.config.BaseURL != nil && resolver.specIndex.specAbsolutePath == "" && strings.HasPrefix(ref.FullDefinition, "#") && utils.IsExternalRef(value) {
@@ -282,7 +293,7 @@ func (resolver *Resolver) buildRelativeLookupDefinitions(ref *Reference, value, 
 			} else {
 				// Relative file path with a local parent — resolve against the parent's directory.
 				fileDef := strings.Split(ref.FullDefinition, "#/")
-				abs := resolver.resolveLocalRefPath(filepath.Dir(fileDef[0]), exp[0])
+				abs := resolveLocalFromParent(fileDef[0], exp[0])
 				fullDef = fmt.Sprintf("%s#/%s", abs, exp[1])
 			}
 		} else {
@@ -313,7 +324,7 @@ func (resolver *Resolver) buildRelativeLookupDefinitions(ref *Reference, value, 
 		if strings.HasPrefix(fileDef[0], "http") {
 			fullDef = resolveRefWithSchemaBase(value, fileDef[0])
 		} else {
-			fullDef = resolver.resolveLocalRefPath(filepath.Dir(fileDef[0]), exp[0])
+			fullDef = resolveLocalFromParent(fileDef[0], exp[0])
 		}
 	}
 
