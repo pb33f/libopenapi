@@ -1,6 +1,7 @@
 package index
 
 import (
+	"context"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -524,6 +525,85 @@ func TestIsRootedReference(t *testing.T) {
 	for _, ref := range []string{"types.yaml", "schemas/Pet.yaml", "./types.yaml"} {
 		assert.False(t, isRootedReference(ref), ref)
 	}
+}
+
+func TestPathLoadableInFS_LocalFSRequiresReadableCapability(t *testing.T) {
+	baseDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(baseDir, "schemas"), 0o755))
+	hostFile := filepath.Join(baseDir, "schemas", "Pet.yaml")
+	require.NoError(t, os.WriteFile(hostFile, []byte("type: object"), 0o644))
+
+	// A nil-config LocalFS opens preloaded files only, never a host file.
+	bare := &LocalFS{baseDirectory: baseDir}
+	assert.False(t, pathLoadableInFS(baseDir, bare, hostFile))
+	_, err := bare.OpenWithContext(context.Background(), hostFile)
+	assert.Error(t, err)
+
+	// A lookup-disabled LocalFS refuses everything, even a cached file.
+	disabled, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: baseDir,
+		IndexConfig:   &SpecIndexConfig{AllowFileLookup: false},
+	})
+	require.NoError(t, err)
+	assert.False(t, pathLoadableInFS(baseDir, disabled, hostFile))
+
+	cachedDisabled := &LocalFS{
+		baseDirectory: baseDir,
+		indexConfig:   &SpecIndexConfig{AllowFileLookup: false},
+	}
+	cachedDisabled.Files.Store(hostFile, &LocalFile{})
+	assert.False(t, pathLoadableInFS(baseDir, cachedDisabled, hostFile))
+
+	cached := &LocalFS{baseDirectory: baseDir}
+	cached.Files.Store(hostFile, &LocalFile{})
+	assert.True(t, pathLoadableInFS(baseDir, cached, hostFile))
+
+	// An on-demand LocalFS with fsConfig and no DirFS can open a host file.
+	onDemand, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: baseDir})
+	require.NoError(t, err)
+	assert.True(t, pathLoadableInFS(baseDir, onDemand, hostFile))
+
+	// A DirFS LocalFS cannot open a host file that was not preloaded.
+	dirFS, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: baseDir,
+		DirFS:         fstest.MapFS{"Other.yaml": {Data: []byte("type: object")}},
+	})
+	require.NoError(t, err)
+	assert.False(t, pathLoadableInFS(baseDir, dirFS, hostFile))
+}
+
+func TestResolveRelativeFilePath_IgnoresHostFileForUnreadableLocalFS(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	inactiveDir := filepath.Join(root, "inactive")
+	inactiveSchemas := filepath.Join(inactiveDir, "schemas")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	require.NoError(t, os.MkdirAll(inactiveSchemas, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(apiDir, "Pet.yaml"), []byte("type: object"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(inactiveSchemas, "Pet.yaml"), []byte("host only"), 0o644))
+
+	// The BasePath filesystem can read its preloaded file only.
+	apiFS, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: apiDir,
+		DirFS:         fstest.MapFS{"Pet.yaml": {Data: []byte("type: object")}},
+	})
+	require.NoError(t, err)
+
+	// A nil-config LocalFS covers /inactive but cannot open host files.
+	bare := &LocalFS{baseDirectory: inactiveDir}
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, apiFS)
+	rolo.AddLocalFS(inactiveDir, bare)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	got := idx.ResolveRelativeFilePath(inactiveSchemas, "Pet.yaml")
+
+	assert.Equal(t, filepath.Join(apiDir, "Pet.yaml"), got)
 }
 
 func TestRelativeLookupUsesBasePathForFragmentOnlyParent(t *testing.T) {

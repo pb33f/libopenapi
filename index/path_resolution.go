@@ -139,13 +139,31 @@ func (index *SpecIndex) canLoadFromDisk(candidate ...string) bool {
 // can load that candidate's format. Standard fs.FS values can be adapted directly;
 // LocalFS only extracts recognized file suffixes.
 func pathLoadableInFS(baseDir string, fsys fs.FS, absPath string) bool {
-	if !pathExistsInFS(baseDir, fsys, absPath) {
-		return false
+	if lfs, ok := fsys.(*LocalFS); ok {
+		if ExtractFileType(absPath) == UNSUPPORTED {
+			return false
+		}
+		// LocalFS.OpenWithContext refuses every lookup when file lookup is disabled,
+		// even for a cached file.
+		if lfs.indexConfig != nil && !lfs.indexConfig.AllowFileLookup {
+			return false
+		}
+		rel, err := filepath.Rel(baseDir, absPath)
+		within := err == nil && rel != "." && rel != ".." &&
+			!strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
+		if within {
+			if _, loaded := lfs.Files.Load(absPath); loaded {
+				return true
+			}
+		}
+		// A host file can be opened on demand only with a configured LocalFS that
+		// has no DirFS; a nil-config LocalFS opens preloaded files only.
+		if lfs.fsConfig == nil || lfs.fsConfig.DirFS != nil {
+			return false
+		}
+		return pathExistsInFS(baseDir, lfs, absPath)
 	}
-	if _, ok := fsys.(*LocalFS); ok && ExtractFileType(absPath) == UNSUPPORTED {
-		return false
-	}
-	return true
+	return pathExistsInFS(baseDir, fsys, absPath)
 }
 
 // isRootedReference reports whether a reference is absolute or rooted without a
