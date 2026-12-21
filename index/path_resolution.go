@@ -27,7 +27,7 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 	// ref beside the referrer to a same-named file higher up. Try the literal
 	// relative path first when it exists in a registered filesystem.
 	resolveLiteral := func(base string) string {
-		if filepath.IsAbs(ref) {
+		if isRootedReference(ref) {
 			return ""
 		}
 		abs, err := filepath.Abs(filepath.Join(base, ref))
@@ -148,6 +148,19 @@ func pathLoadableInFS(baseDir string, fsys fs.FS, absPath string) bool {
 	return true
 }
 
+// isRootedReference reports whether a reference is absolute or rooted without a
+// volume. Windows treats "/types.yaml" as rooted while filepath.IsAbs returns
+// false for it, so leading separators must also be excluded from literal joins.
+func isRootedReference(ref string) bool {
+	if filepath.IsAbs(ref) || filepath.VolumeName(ref) != "" ||
+		strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "\\") {
+		return true
+	}
+	return len(ref) >= 2 &&
+		((ref[0] >= 'A' && ref[0] <= 'Z') || (ref[0] >= 'a' && ref[0] <= 'z')) &&
+		ref[1] == ':'
+}
+
 // ResolveRelativeFilePath is a public wrapper for resolving local file references.
 func (index *SpecIndex) ResolveRelativeFilePath(defRoot, ref string) string {
 	return index.resolveRelativeFilePath(defRoot, ref)
@@ -160,16 +173,14 @@ func pathExistsInFS(baseDir string, fsys fs.FS, absPath string) bool {
 
 	if lfs, ok := fsys.(*LocalFS); ok {
 		if lfs.fsConfig != nil && lfs.fsConfig.DirFS != nil {
+			// A DirFS opens only the files preloaded into Files; OpenWithContext
+			// looks up the normalized absolute key and never probes the DirFS.
 			rel, err := filepath.Rel(baseDir, absPath)
-			if err != nil {
+			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
 				return false
 			}
-			rel = filepath.ToSlash(rel)
-			if !fs.ValidPath(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-				return false
-			}
-			_, err = fs.Stat(lfs.fsConfig.DirFS, rel)
-			return err == nil
+			_, loaded := lfs.Files.Load(absPath)
+			return loaded
 		}
 
 		rel, err := filepath.Rel(baseDir, absPath)

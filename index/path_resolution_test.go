@@ -489,6 +489,43 @@ func TestResolveRelativeFilePath_PrefersLiteralPathOverRepeatedDirectory(t *test
 	assert.Equal(t, filepath.Join(innerDir, "Pet.yaml"), got)
 }
 
+func TestResolveRelativeFilePath_DirFSUsesPreloadedKeys(t *testing.T) {
+	baseDir := filepath.Join(t.TempDir(), "specs", "schemas")
+	mapFS := fstest.MapFS{
+		"schemas/Pet.yaml": {Data: []byte("type: object")},
+	}
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{
+		BaseDirectory: baseDir,
+		DirFS:         mapFS,
+	})
+	require.NoError(t, err)
+
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(baseDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = baseDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	got := idx.ResolveRelativeFilePath(baseDir, "schemas/Pet.yaml")
+
+	// The DirFS preloads schemas/Pet.yaml under the overlap-normalized key
+	// baseDir/Pet.yaml, and OpenWithContext only opens that preloaded key.
+	assert.Equal(t, filepath.Join(baseDir, "Pet.yaml"), got)
+	assert.True(t, pathExistsInFS(baseDir, localFS, got))
+	assert.False(t, pathExistsInFS(baseDir, localFS, filepath.Join(baseDir, "schemas", "Pet.yaml")))
+}
+
+func TestIsRootedReference(t *testing.T) {
+	for _, ref := range []string{"/types.yaml", "\\types.yaml", "C:\\types.yaml", "C:types.yaml"} {
+		assert.True(t, isRootedReference(ref), ref)
+	}
+	for _, ref := range []string{"types.yaml", "schemas/Pet.yaml", "./types.yaml"} {
+		assert.False(t, isRootedReference(ref), ref)
+	}
+}
+
 func TestRelativeLookupUsesBasePathForFragmentOnlyParent(t *testing.T) {
 	apiDir := t.TempDir()
 	cfg := CreateOpenAPIIndexConfig()
