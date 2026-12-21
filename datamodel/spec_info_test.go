@@ -290,6 +290,27 @@ func TestExtractSpecInfo_OpenAPI32(t *testing.T) {
 	assert.Contains(t, r.APISchema, "https://spec.openapis.org/oas/3.2/schema/2026-11-12")
 }
 
+func TestOpenAPI32PathParameterRequiredWithSchemaOrContent(t *testing.T) {
+	// Both forms of Parameter Object must be covered without depending on the schema keyword.
+	path, err := utils.FindNodes([]byte(OpenAPI32SchemaData),
+		`$['$defs'].parameter.allOf[?(@.if.properties.in.const == 'path')]`)
+	require.NoError(t, err)
+	require.Len(t, path, 1)
+
+	var rule struct {
+		If   struct{ Required []string }
+		Then struct {
+			Required   []string
+			Properties map[string]map[string]any
+		}
+	}
+	require.NoError(t, path[0].Decode(&rule))
+	// Missing "in" must not also report a missing path-only property.
+	assert.Contains(t, rule.If.Required, "in")
+	assert.Contains(t, rule.Then.Required, "required")
+	assert.Equal(t, true, rule.Then.Properties["required"]["const"])
+}
+
 func TestExtractSpecInfo_AnyDocument(t *testing.T) {
 	random := `something: yeah
 nothing:
