@@ -608,15 +608,24 @@
               "in": {
                 "const": "path"
               }
-            }
+            },
+            "required": [
+              "in"
+            ]
           },
           "then": {
             "properties": {
               "name": {
                 "$comment": "see OAS 3.2.0 §4.8.2",
                 "pattern": "^[^{}]+$"
+              },
+              "required": {
+                "const": true
               }
-            }
+            },
+            "required": [
+              "required"
+            ]
           }
         },
         {
@@ -672,9 +681,6 @@
               },
               "then": {
                 "properties": {
-                  "name": {
-                    "pattern": "^[^{}]+$"
-                  },
                   "style": {
                     "default": "simple",
                     "enum": [
@@ -683,9 +689,6 @@
                       "simple"
                     ]
                   },
-                  "required": {
-                    "const": true
-                  },
                   "explode": {
                     "default": false
                   },
@@ -693,10 +696,7 @@
                     "type": "boolean",
                     "default": false
                   }
-                },
-                "required": [
-                  "required"
-                ]
+                }
               }
             },
             "styles-for-header": {
