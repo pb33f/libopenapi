@@ -123,6 +123,9 @@ func evaluateSimpleConditionString(condition string, exprCtx *expression.Context
 	if err != nil {
 		return false, err
 	}
+	if val == nil {
+		return false, nil
+	}
 	b, ok := val.(bool)
 	if !ok {
 		return false, fmt.Errorf("simple condition %q did not evaluate to a boolean", condition)
@@ -150,6 +153,8 @@ func evaluateSimpleOperand(operand string, exprCtx *expression.Context, caches *
 		return true, nil
 	case "false":
 		return false, nil
+	case "null":
+		return nil, nil
 	}
 	if i, err := strconv.ParseInt(op, 10, 64); err == nil {
 		return i, nil
@@ -162,6 +167,19 @@ func evaluateSimpleOperand(operand string, exprCtx *expression.Context, caches *
 }
 
 func compareSimpleValues(left, right any, op string) (bool, error) {
+	if left == nil || right == nil {
+		bothNil := left == nil && right == nil
+		switch op {
+		case "==":
+			return bothNil, nil
+		case "!=":
+			return !bothNil, nil
+		case ">", "<", ">=", "<=":
+			return false, nil
+		default:
+			return false, fmt.Errorf("unsupported operator %q", op)
+		}
+	}
 	if ln, lok := numericValue(left); lok {
 		if rn, rok := numericValue(right); rok {
 			switch op {
@@ -240,6 +258,10 @@ func evaluateRegexCriterion(criterion *high.Criterion, exprCtx *expression.Conte
 	val, err := evaluateExprString(criterion.Context, exprCtx, caches)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate context expression: %w", err)
+	}
+
+	if val == nil {
+		return false, nil
 	}
 
 	re, err := compileCriterionRegex(criterion.Condition, caches)

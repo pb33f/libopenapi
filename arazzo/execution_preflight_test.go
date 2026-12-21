@@ -21,8 +21,8 @@ func selectorOutputs(name string) *orderedmap.Map[string, *high.OutputValue] {
 	outputs := orderedmap.New[string, *high.OutputValue]()
 	outputs.Set(name, high.NewSelectorOutputValue(&high.Selector{
 		Context:  "$response.body",
-		Selector: "$.id",
-		Type:     "jsonpath",
+		Selector: "/order/id",
+		Type:     "xpath",
 	}))
 	return outputs
 }
@@ -65,9 +65,40 @@ func TestEngine_RunWorkflowPreflightsStepSelectorOutput(t *testing.T) {
 	assert.Equal(t, "call", typed.StepId)
 	assert.Equal(t, "selected", typed.OutputName)
 	assert.Equal(t,
-		`selector outputs are not supported by the execution engine: workflow "root" step "call" output "selected"`,
+		`selector output type is not supported by the execution engine: workflow "root" step "call" output "selected"`,
 		typed.Error())
 	assert.Empty(t, executor.operationIDs)
+}
+
+func TestEngine_RunWorkflowPreflightsSelectorSyntax(t *testing.T) {
+	tests := []struct {
+		selector string
+		kind     string
+		wantErr  string
+	}{
+		{"$[", "jsonpath", `invalid jsonpath "$["`},
+		{"a/b", "jsonpointer", `invalid JSON pointer "a/b": workflow "root" step "call" output "selected"`},
+		{"/a~2", "jsonpointer", `invalid JSON pointer "/a~2"`},
+	}
+	for _, test := range tests {
+		t.Run(test.selector, func(t *testing.T) {
+			outputs := orderedmap.New[string, *high.OutputValue]()
+			outputs.Set("selected", high.NewSelectorOutputValue(&high.Selector{
+				Context:  "$response.body",
+				Selector: test.selector,
+				Type:     test.kind,
+			}))
+			executor := &recordingExecutor{}
+			document := &high.Arazzo{Workflows: []*high.Workflow{{
+				WorkflowId: "root",
+				Steps:      []*high.Step{{StepId: "call", OperationId: "get", Outputs: outputs}},
+			}}}
+
+			_, err := NewEngine(document, executor, nil).RunWorkflow(context.Background(), "root", nil)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Empty(t, executor.operationIDs)
+		})
+	}
 }
 
 func TestEngine_RunWorkflowPreflightsWorkflowSelectorOutput(t *testing.T) {
@@ -83,7 +114,7 @@ func TestEngine_RunWorkflowPreflightsWorkflowSelectorOutput(t *testing.T) {
 	_, err := engine.RunWorkflow(context.Background(), "root", nil)
 	require.Error(t, err)
 	assert.Equal(t,
-		`selector outputs are not supported by the execution engine: workflow "root" output "selected"`,
+		`selector output type is not supported by the execution engine: workflow "root" output "selected"`,
 		err.Error())
 	assert.Empty(t, executor.operationIDs)
 }
@@ -284,7 +315,6 @@ func selectorValueNode() *yaml.Node {
 }
 
 func TestEngine_PreflightsDeferredExecutionFeaturesBeforeExecutor(t *testing.T) {
-	timeout := int64(1000)
 	tests := []struct {
 		name      string
 		field     string
@@ -301,9 +331,6 @@ func TestEngine_PreflightsDeferredExecutionFeaturesBeforeExecutor(t *testing.T) 
 		}},
 		{name: "correlation id", field: "correlationId", configure: func(_ *high.Workflow, step *high.Step) {
 			step.CorrelationId = "$message.header.X-Correlation-ID"
-		}},
-		{name: "timeout", field: "timeout", configure: func(_ *high.Workflow, step *high.Step) {
-			step.Timeout = &timeout
 		}},
 		{name: "step dependency", field: "dependsOn", configure: func(_ *high.Workflow, step *high.Step) {
 			step.DependsOn = []string{"earlier"}
