@@ -1,0 +1,115 @@
+// Copyright 2026 Princess B33f Heavy Industries / Dave Shanley
+// SPDX-License-Identifier: MIT
+
+package renderer
+
+import (
+	"sort"
+
+	"github.com/pb33f/go-yaml"
+)
+
+// maxOrderedExampleDepth bounds how deep an example is read. Anything deeper is decoded by yaml, as before.
+const maxOrderedExampleDepth = 512
+
+// orderedExampleValue decodes an example the way yaml does, except that an object keeps its names in the order
+// the example writes them. A node that cannot be read that way (an alias, a merge key, a name that is not a
+// scalar, a name given twice) is decoded whole by yaml, exactly as it was before ordering existed.
+func orderedExampleValue(node *yaml.Node) any {
+	if value, ok := orderedNodeValue(node, 0); ok {
+		return value
+	}
+	var decoded any
+	if node != nil {
+		_ = node.Decode(&decoded)
+	}
+	return decoded
+}
+
+func orderedNodeValue(node *yaml.Node, depth int) (any, bool) {
+	if node == nil || depth > maxOrderedExampleDepth {
+		return nil, false
+	}
+	switch node.Kind {
+	case yaml.DocumentNode:
+		if len(node.Content) != 1 {
+			return nil, false
+		}
+		return orderedNodeValue(node.Content[0], depth+1)
+	case yaml.MappingNode:
+		if len(node.Content)%2 != 0 {
+			return nil, false
+		}
+		object := newMockObject()
+		for i := 0; i < len(node.Content); i += 2 {
+			key := node.Content[i]
+			if key == nil || key.Kind != yaml.ScalarNode || key.ShortTag() == "!!merge" {
+				return nil, false
+			}
+			if _, exists := object.Get(key.Value); exists {
+				return nil, false
+			}
+			value, ok := orderedNodeValue(node.Content[i+1], depth+1)
+			if !ok {
+				return nil, false
+			}
+			object.Set(key.Value, value)
+		}
+		return object, true
+	case yaml.SequenceNode:
+		list := make([]any, len(node.Content))
+		for i, child := range node.Content {
+			value, ok := orderedNodeValue(child, depth+1)
+			if !ok {
+				return nil, false
+			}
+			list[i] = value
+		}
+		return list, true
+	case yaml.ScalarNode:
+		var value any
+		if err := node.Decode(&value); err != nil {
+			return nil, false
+		}
+		return value, true
+	}
+	return nil, false
+}
+
+// plainMockValue gives a mock value as plain Go maps and slices, which is what RenderSchema has always returned.
+// The order of an object's names is lost: a Go map has none.
+func plainMockValue(value any) any {
+	switch v := value.(type) {
+	case mockObject:
+		if v == nil {
+			return nil
+		}
+		plain := make(map[string]any, v.Len())
+		for name, child := range v.FromOldest() {
+			plain[name] = plainMockValue(child)
+		}
+		return plain
+	case map[string]any:
+		plain := make(map[string]any, len(v))
+		for name, child := range v {
+			plain[name] = plainMockValue(child)
+		}
+		return plain
+	case []any:
+		plain := make([]any, len(v))
+		for i, child := range v {
+			plain[i] = plainMockValue(child)
+		}
+		return plain
+	}
+	return value
+}
+
+func sortedMockKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}

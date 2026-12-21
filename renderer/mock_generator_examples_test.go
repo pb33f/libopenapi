@@ -50,7 +50,7 @@ func ExampleMockGenerator_generateFriesMock_json() {
 		panic(err)
 	}
 	fmt.Println(string(mock))
-	// Output: {"favoriteDrink":{"drinkType":"coke","size":"M"},"potatoShape":"Crispy Shoestring"}
+	// Output: {"potatoShape":"Crispy Shoestring","favoriteDrink":{"drinkType":"coke","size":"M"}}
 }
 
 func ExampleMockGenerator_generateRequestMock_json() {

@@ -67,7 +67,7 @@ func (ctx *mockRenderContext) renderConst(node *yaml.Node, depth int, active map
 		if len(node.Content)%2 != 0 {
 			return fail()
 		}
-		output := make(map[string]any)
+		output := newMockObject()
 		if !ctx.noteValue(output) {
 			return nil, false
 		}
@@ -76,7 +76,7 @@ func (ctx *mockRenderContext) renderConst(node *yaml.Node, depth int, active map
 			if key == nil || key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" {
 				return fail()
 			}
-			if _, exists := output[key.Value]; exists {
+			if _, exists := output.Get(key.Value); exists {
 				return fail()
 			}
 			if !ctx.noteProperty(key.Value) {
@@ -86,7 +86,7 @@ func (ctx *mockRenderContext) renderConst(node *yaml.Node, depth int, active map
 			if !ok {
 				return nil, false
 			}
-			output[key.Value] = value
+			output.Set(key.Value, value)
 		}
 		return output, true
 	case yaml.SequenceNode:

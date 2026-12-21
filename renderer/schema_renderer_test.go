@@ -1484,7 +1484,7 @@ func TestRenderSchema_TransformedRefSemanticErrors(t *testing.T) {
 
 	ctx := newMockRenderContext(createSchemaRenderer())
 	structure := make(map[string]any)
-	assert.False(t, ctx.diveIntoSchema(schema, rootType, structure, 0))
+	assert.False(t, ctx.diveIntoSchema(schema, rootType, newMockObject(), 0))
 	assert.Error(t, ctx.err)
 
 	assert.False(t, createSchemaRenderer().DiveIntoSchema(schema, rootType, structure, createVisitedMap(), 0))
