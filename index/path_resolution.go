@@ -44,6 +44,18 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 		return fallback
 	}
 
+	// The root specification keeps preferring the configured BasePath even when a
+	// same-named file exists in its own directory outside that BasePath.
+	if index.isRootDocumentDir(defRoot) && index.config.BasePath != "" {
+		baseAbs, _ := filepath.Abs(index.config.BasePath)
+		if fsys, ok := index.rolodex.localFS[baseAbs]; ok {
+			cand := resolveAbs(baseAbs)
+			if pathLoadableInFS(baseAbs, fsys, cand) {
+				return cand
+			}
+		}
+	}
+
 	// Prefer the path relative to the current file if it exists.
 	if len(index.rolodex.localFS) > 0 {
 		bases := make([]string, 0, len(index.rolodex.localFS))
@@ -205,8 +217,8 @@ func pathExistsInFS(baseDir string, fsys fs.FS, absPath string) bool {
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			return false
 		}
-		_, err = os.Stat(absPath)
-		return err == nil
+		info, err := os.Stat(absPath)
+		return err == nil && !info.IsDir()
 	}
 
 	rel, err := filepath.Rel(baseDir, absPath)
@@ -217,6 +229,66 @@ func pathExistsInFS(baseDir string, fsys fs.FS, absPath string) bool {
 	if !fs.ValidPath(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return false
 	}
-	_, err = fs.Stat(fsys, rel)
-	return err == nil
+	info, err := fs.Stat(fsys, rel)
+	return err == nil && !info.IsDir()
+}
+
+// rootSpecDirectory returns the absolute directory of the configured root
+// specification, or "" when the configuration does not name a local root.
+func (index *SpecIndex) rootSpecDirectory() string {
+	if index == nil {
+		return ""
+	}
+	var specPath, basePath string
+	if index.rolodex != nil && index.rolodex.indexConfig != nil {
+		rc := index.rolodex.indexConfig
+		specPath = rc.SpecAbsolutePath
+		if specPath == "" {
+			specPath = rc.SpecFilePath
+		}
+		basePath = rc.BasePath
+	}
+	if specPath == "" && index.config != nil {
+		specPath = index.config.SpecAbsolutePath
+		if specPath == "" {
+			specPath = index.config.SpecFilePath
+		}
+		if basePath == "" {
+			basePath = index.config.BasePath
+		}
+	}
+	if specPath == "" || strings.HasPrefix(specPath, "http://") || strings.HasPrefix(specPath, "https://") {
+		return ""
+	}
+	if i := strings.IndexByte(specPath, '#'); i >= 0 {
+		specPath = specPath[:i]
+	}
+	if !filepath.IsAbs(specPath) {
+		normalized := filepath.FromSlash(specPath)
+		normalizedBase := filepath.FromSlash(basePath)
+		var resolved string
+		switch {
+		case basePath != "" && strings.HasPrefix(normalized, normalizedBase+string(os.PathSeparator)):
+			resolved, _ = filepath.Abs(normalized)
+		case strings.HasPrefix(normalized, ".."):
+			resolved, _ = filepath.Abs(normalized)
+		case basePath != "":
+			resolved, _ = filepath.Abs(filepath.Join(basePath, normalized))
+		default:
+			resolved, _ = filepath.Abs(normalized)
+		}
+		specPath = resolved
+	}
+	abs, _ := filepath.Abs(specPath)
+	return filepath.Dir(abs)
+}
+
+// isRootDocumentDir reports whether dir is the directory of the root specification.
+func (index *SpecIndex) isRootDocumentDir(dir string) bool {
+	rootDir := index.rootSpecDirectory()
+	if rootDir == "" || dir == "" {
+		return false
+	}
+	absDir, _ := filepath.Abs(dir)
+	return filepath.Clean(rootDir) == filepath.Clean(absDir)
 }

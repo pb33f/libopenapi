@@ -623,3 +623,131 @@ func TestRelativeLookupUsesBasePathForFragmentOnlyParent(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveRelativeFilePath_RejectsDirectoryLiteralCandidate(t *testing.T) {
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "specs", "schemas")
+	require.NoError(t, os.MkdirAll(filepath.Join(baseDir, "schemas", "Pet.yaml"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(baseDir, "Pet.yaml"), []byte("type: object"), 0o644))
+
+	fsys := os.DirFS(baseDir)
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(baseDir, fsys)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = baseDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	got := idx.ResolveRelativeFilePath(baseDir, "schemas/Pet.yaml")
+	assert.Equal(t, filepath.Join(baseDir, "Pet.yaml"), got)
+}
+
+func TestPathExistsInFS_RejectsDirectories(t *testing.T) {
+	baseDir := t.TempDir()
+	dirPath := filepath.Join(baseDir, "resources")
+	require.NoError(t, os.MkdirAll(dirPath, 0o755))
+
+	assert.False(t, pathExistsInFS(baseDir, os.DirFS(baseDir), dirPath))
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: baseDir})
+	require.NoError(t, err)
+	assert.False(t, pathExistsInFS(baseDir, localFS, dirPath))
+}
+
+func TestResolveRelativeFilePath_RootSpecKeepsBasePathPreference(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "schemas")
+	specDir := filepath.Join(root, "specs")
+	otherDir := filepath.Join(root, "other")
+	for _, d := range []string{apiDir, specDir, otherDir} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(d, "common.yaml"), []byte("type: object"), 0o644))
+	}
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: apiDir})
+	require.NoError(t, err)
+
+	// Absolute SpecFilePath: the root spec lives outside BasePath.
+	rootConfig := CreateOpenAPIIndexConfig()
+	rootConfig.BasePath = apiDir
+	rootConfig.SpecFilePath = filepath.Join(specDir, "spec.yaml")
+	rolo := NewRolodex(rootConfig)
+	rolo.AddLocalFS(apiDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	assert.Equal(t, filepath.Join(apiDir, "common.yaml"), idx.ResolveRelativeFilePath(specDir, "common.yaml"))
+	assert.Equal(t, filepath.Join(otherDir, "common.yaml"), idx.ResolveRelativeFilePath(otherDir, "common.yaml"))
+
+	// Relative SpecFilePath: the root spec lives under BasePath in a subdirectory.
+	treeDir := filepath.Join(root, "tree")
+	nestedDir := filepath.Join(treeDir, "specs")
+	require.NoError(t, os.MkdirAll(nestedDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(treeDir, "common.yaml"), []byte("type: object"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(nestedDir, "common.yaml"), []byte("type: object"), 0o644))
+
+	treeFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: treeDir})
+	require.NoError(t, err)
+	relRootConfig := CreateOpenAPIIndexConfig()
+	relRootConfig.BasePath = treeDir
+	relRootConfig.SpecFilePath = "specs/spec.yaml"
+	relRolo := NewRolodex(relRootConfig)
+	relRolo.AddLocalFS(treeDir, treeFS)
+
+	relCfg := CreateOpenAPIIndexConfig()
+	relCfg.BasePath = treeDir
+	relCfg.Rolodex = relRolo
+	relIdx := &SpecIndex{config: relCfg, rolodex: relRolo}
+
+	assert.Equal(t, filepath.Join(treeDir, "common.yaml"), relIdx.ResolveRelativeFilePath(nestedDir, "common.yaml"))
+	assert.Equal(t, filepath.Join(otherDir, "common.yaml"), relIdx.ResolveRelativeFilePath(otherDir, "common.yaml"))
+}
+
+func TestResolveRelativeFilePath_CoversPathBranches(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	specDir := filepath.Join(root, "specs")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	literal := filepath.Join(specDir, "specs", "Pet.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(literal), 0o755))
+	require.NoError(t, os.WriteFile(literal, []byte("type: object"), 0o644))
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: apiDir})
+	require.NoError(t, err)
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	rolo.AddLocalFS(apiDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	// Rooted references are not joined as literal relative paths.
+	gotRooted := idx.ResolveRelativeFilePath(specDir, filepath.Join(specDir, "Pet.yaml"))
+	assert.Equal(t, filepath.Join(specDir, "Pet.yaml"), gotRooted)
+
+	// A literal candidate outside the registered roots, with overlap normalization changing the fallback.
+	gotLiteral := idx.ResolveRelativeFilePath(specDir, filepath.Join("specs", "Pet.yaml"))
+	assert.Equal(t, literal, gotLiteral)
+
+	// rootSpecDirectory with fragments, nil index, and a bare relative SpecFilePath.
+	var none *SpecIndex
+	assert.Equal(t, "", none.rootSpecDirectory())
+
+	rootConfig := CreateOpenAPIIndexConfig()
+	rootConfig.BasePath = apiDir
+	rootConfig.SpecAbsolutePath = filepath.Join(specDir, "spec.yaml") + "#/components/schemas/Pet"
+	rolo.indexConfig = rootConfig
+	assert.True(t, idx.isRootDocumentDir(specDir))
+
+	bareConfig := CreateOpenAPIIndexConfig()
+	bareConfig.BasePath = ""
+	bareConfig.SpecFilePath = "spec.yaml"
+	rolo.indexConfig = bareConfig
+	bare := &SpecIndex{config: CreateOpenAPIIndexConfig(), rolodex: rolo}
+	assert.NotEmpty(t, bare.rootSpecDirectory())
+}
