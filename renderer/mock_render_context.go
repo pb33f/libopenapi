@@ -111,8 +111,8 @@ func (ctx *mockRenderContext) diveIntoSchema(schema *base.Schema, key string, st
 	}
 
 	if slices.Contains(schema.Type, booleanType) {
-		structure[key] = true
-		if !ctx.noteValue(true) {
+		structure[key] = ctx.renderer.renderMockBooleanValue(schema)
+		if !ctx.noteValue(structure[key]) {
 			return false
 		}
 	}
