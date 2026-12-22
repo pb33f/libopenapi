@@ -6,6 +6,9 @@ package renderer
 import (
 	"testing"
 
+	"github.com/pb33f/go-yaml"
+	highbase "github.com/pb33f/libopenapi/datamodel/high/base"
+	"github.com/pb33f/libopenapi/utils"
 	"github.com/pb33f/testify/assert"
 	"github.com/pb33f/testify/require"
 )
@@ -52,6 +55,16 @@ func TestRenderMockBooleanValue(t *testing.T) {
 	}
 
 	assert.Nil(t, emptyDictionarySchemaRenderer(1).renderMockBooleanValue(nil))
+}
+
+func TestRenderMockBooleanValueSkipsMissingNodes(t *testing.T) {
+	t.Parallel()
+
+	schema := &highbase.Schema{
+		Type: []string{booleanType},
+		Enum: []*yaml.Node{nil, utils.CreateBoolNode("false")},
+	}
+	assert.Equal(t, false, emptyDictionarySchemaRenderer(1).renderMockBooleanValue(schema))
 }
 
 func TestMockGeneratorFollowsBooleanEnum(t *testing.T) {
