@@ -41,6 +41,18 @@ func (wr *SchemaRenderer) renderMockStringValue(schema *base.Schema, key string,
 		return limitGeneratedString(wr.RandomWord(minLength, maxLength, 0))
 	}
 
+	// Formats build on several words, so the limits apply to a word only where it is the whole value.
+	wholeWord := func() string {
+		if hasSchemaMaxLength && schemaMaxLength == 0 {
+			return ""
+		}
+		if schema.MinLength == nil && schemaMaxLength > 0 && schemaMaxLength < minLength {
+			// Only the default minimum is above the maximum.
+			return limitGeneratedString(wr.randomWordWithin(schemaMaxLength, schemaMaxLength))
+		}
+		return limitGeneratedString(wr.randomWordWithin(minLength, maxLength))
+	}
+
 	if schema.Examples != nil && len(schema.Examples) > 0 {
 		if len(schema.Examples) > 1 && key == itemsType {
 			renderedExamples := make([]any, len(schema.Examples))
@@ -93,7 +105,7 @@ func (wr *SchemaRenderer) renderMockStringValue(schema *base.Schema, key string,
 	case uuidType:
 		return limitGeneratedString(wr.PseudoUUID())
 	case byteType, passwordType:
-		return randomWord()
+		return wholeWord()
 	case binaryType:
 		return limitGeneratedString(base64.StdEncoding.EncodeToString([]byte(randomWord())))
 	case bigIntType:
@@ -107,7 +119,7 @@ func (wr *SchemaRenderer) renderMockStringValue(schema *base.Schema, key string,
 				return str
 			}
 		}
-		return randomWord()
+		return wholeWord()
 	}
 }
 
