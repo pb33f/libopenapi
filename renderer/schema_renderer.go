@@ -299,7 +299,7 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 
 	// handle booleans
 	if slices.Contains(schema.Type, booleanType) {
-		structure[key] = true
+		structure[key] = wr.renderMockBooleanValue(schema)
 	}
 
 	// handle objects
