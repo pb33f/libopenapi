@@ -76,6 +76,9 @@ const (
 
 	// letterBytes is used to generate random words when no dictionary is configured.
 	letterBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+	// noWordFoundPrefix starts the placeholder RandomWord returns when no dictionary word fits.
+	noWordFoundPrefix = "no-word-found-"
 )
 
 // ErrMockGenerationBudgetExceeded is wrapped by errors caused by configured mock generation budgets.
@@ -659,7 +662,7 @@ func ReadDictionary(dictionaryLocation string) []string {
 // selected dictionary word without length filtering. The depth parameter prevents unbounded retries.
 func (wr *SchemaRenderer) RandomWord(min, max int64, depth int) string {
 	if depth > 100 {
-		return fmt.Sprintf("no-word-found-%d-%d", min, max)
+		return fmt.Sprintf(noWordFoundPrefix+"%d-%d", min, max)
 	}
 
 	if len(wr.words) == 0 {
@@ -681,6 +684,20 @@ func (wr *SchemaRenderer) RandomWord(min, max int64, depth int) string {
 		return wr.RandomWord(min, max, depth+1)
 	}
 	return word
+}
+
+// randomWordWithin returns a dictionary word between the min and max lengths. If RandomWord finds none, for example
+// because few words are that short or that long, it returns random letters instead.
+func (wr *SchemaRenderer) randomWordWithin(minLength, maxLength int64) string {
+	word := wr.RandomWord(minLength, maxLength, 0)
+	if length := int64(len(word)); length >= minLength && length <= maxLength && !strings.HasPrefix(word, noWordFoundPrefix) {
+		return word
+	}
+	letters := make([]byte, max(minLength, 1))
+	for i := range letters {
+		letters[i] = letterBytes[wr.rand.Intn(len(letterBytes))]
+	}
+	return string(letters)
 }
 
 // RandomInt returns a random integer between min and max.
