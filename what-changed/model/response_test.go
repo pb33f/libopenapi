@@ -5,13 +5,17 @@ package model
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/v2"
 	"github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/testify/assert"
+	"github.com/pb33f/testify/require"
 )
 
 func TestCompareResponse_V2(t *testing.T) {
@@ -155,6 +159,113 @@ examples:
 	assert.Equal(t, 2, extChanges.TotalChanges())
 	assert.Len(t, extChanges.GetAllChanges(), 2)
 	assert.Equal(t, 1, extChanges.TotalBreakingChanges())
+}
+
+// a change to a single header is a change to the response, x- prefixed header names included.
+func TestCompareResponse_V2_HeaderOnly(t *testing.T) {
+	cases := map[string][2]string{
+		"header modified":    {"thing:\n    type: string", "thing:\n    type: integer"},
+		"x- header modified": {"x-rate-limit:\n    type: integer", "x-rate-limit:\n    type: string"},
+	}
+	for name, headers := range cases {
+		t.Run(name, func(t *testing.T) {
+			low.ClearHashCache()
+			var lNode, rNode yaml.Node
+			_ = yaml.Unmarshal([]byte("description: response\nheaders:\n  "+headers[0]), &lNode)
+			_ = yaml.Unmarshal([]byte("description: response\nheaders:\n  "+headers[1]), &rNode)
+
+			var lDoc v2.Response
+			var rDoc v2.Response
+			_ = low.BuildModel(lNode.Content[0], &lDoc)
+			_ = low.BuildModel(rNode.Content[0], &rDoc)
+			_ = lDoc.Build(context.Background(), nil, lNode.Content[0], nil)
+			_ = rDoc.Build(context.Background(), nil, rNode.Content[0], nil)
+
+			extChanges := CompareResponse(&lDoc, &rDoc)
+			require.NotNil(t, extChanges)
+			assert.Equal(t, 1, extChanges.TotalChanges())
+			assert.Len(t, extChanges.HeadersChanges, 1)
+		})
+	}
+}
+
+func TestMatchHeaderNames(t *testing.T) {
+	headers := func(names ...string) *orderedmap.Map[low.KeyReference[string], low.ValueReference[string]] {
+		m := orderedmap.New[low.KeyReference[string], low.ValueReference[string]]()
+		for _, name := range names {
+			m.Set(low.KeyReference[string]{Value: name}, low.ValueReference[string]{Value: name})
+		}
+		return m
+	}
+	tests := []struct {
+		name        string
+		left, right []string
+		want        []string
+	}{
+		{"case only", []string{"X-Foo"}, []string{"x-foo"}, []string{"X-Foo"}},
+		{"new name kept", []string{"X-Foo"}, []string{"X-Bar", "x-foo"}, []string{"X-Bar", "X-Foo"}},
+		{"second right spelling", []string{"X-Foo"}, []string{"X-Foo", "x-foo"}, []string{"X-Foo", "x-foo"}},
+		{"second left spelling", []string{"X-Foo", "x-foo"}, []string{"x-foo"}, []string{"x-foo"}},
+		{"second left spelling, reversed", []string{"x-foo", "X-Foo"}, []string{"x-foo"}, []string{"x-foo"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for k := range matchHeaderNames(headers(tt.left...), headers(tt.right...)).KeysFromOldest() {
+				got = append(got, k.Value)
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestCompareResponse_HeaderNameCase(t *testing.T) {
+	build := func(t *testing.T, swagger bool, headers ...string) any {
+		var spec strings.Builder
+		spec.WriteString("description: ok\nheaders:\n")
+		for _, h := range headers {
+			name, typ, _ := strings.Cut(h, ":")
+			if swagger {
+				fmt.Fprintf(&spec, "  %s: {type: %s}\n", name, typ)
+			} else {
+				fmt.Fprintf(&spec, "  %s: {schema: {type: %s}}\n", name, typ)
+			}
+		}
+		var node yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(spec.String()), &node))
+		if swagger {
+			var r v2.Response
+			require.NoError(t, low.BuildModel(node.Content[0], &r))
+			require.NoError(t, r.Build(context.Background(), nil, node.Content[0], nil))
+			return &r
+		}
+		var r v3.Response
+		require.NoError(t, low.BuildModel(node.Content[0], &r))
+		require.NoError(t, r.Build(context.Background(), nil, node.Content[0], nil))
+		return &r
+	}
+	tests := []struct {
+		name        string
+		left, right []string
+		changes     int
+	}{
+		{"case only", []string{"X-Foo:string"}, []string{"x-foo:string"}, 0},
+		{"two spellings, types swapped", []string{"X-Foo:string", "x-foo:integer"}, []string{"x-foo:string", "X-Foo:integer"}, 2},
+	}
+	for _, swagger := range []bool{true, false} {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("swagger=%v/%s", swagger, tt.name), func(t *testing.T) {
+				low.ClearHashCache()
+				changes := CompareResponse(build(t, swagger, tt.left...), build(t, swagger, tt.right...))
+				if tt.changes == 0 {
+					assert.Nil(t, changes)
+					return
+				}
+				require.NotNil(t, changes)
+				assert.Equal(t, tt.changes, changes.TotalChanges())
+			})
+		}
+	}
 }
 
 func TestCompareResponse_V3(t *testing.T) {

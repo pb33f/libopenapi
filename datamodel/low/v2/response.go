@@ -62,7 +62,7 @@ func (r *Response) Build(ctx context.Context, _, root *yaml.Node, idx *index.Spe
 	r.Examples = examples
 
 	// extract headers
-	headers, lN, kN, err := low.ExtractMap[*Header](ctx, HeadersLabel, root, idx)
+	headers, lN, kN, err := low.ExtractMapExtensions[*Header](ctx, HeadersLabel, root, idx, true)
 	if err != nil {
 		return err
 	}
@@ -87,6 +87,7 @@ func (r *Response) Hash() uint64 {
 			h.WriteString(low.GenerateHashString(r.Schema.Value))
 			h.WriteByte(low.HASH_PIPE)
 		}
+		low.HashHeaders(h, r.Headers.Value)
 		if !r.Examples.IsEmpty() {
 			for v := range orderedmap.SortAlpha(r.Examples.Value.Values).ValuesFromOldest() {
 				h.WriteString(low.GenerateHashString(v.Value))
