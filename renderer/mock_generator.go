@@ -139,7 +139,8 @@ func (mg *MockGenerator) extractSchema(mock any, v reflect.Value) (*highbase.Sch
 // For XML, it uses RenderXML with schema context; for JSON/YAML it uses renderMock.
 func (mg *MockGenerator) renderForType(value any, schema *highbase.Schema) []byte {
 	if mg.mockType == XML {
-		return mg.RenderXML(value, schema)
+		// XML orders child elements by the schema itself, and reads plain maps.
+		return mg.RenderXML(plainMockValue(value), schema)
 	}
 	return mg.renderMock(value)
 }
@@ -256,8 +257,9 @@ func (mg *MockGenerator) renderMock(v any) []byte {
 func (mg *MockGenerator) renderMockJSON(v any) []byte {
 	var data []byte
 
+	// an example keeps the order its names are written in.
 	if y, ok := v.(*yaml.Node); ok {
-		_ = y.Decode(&v)
+		v = orderedExampleValue(y)
 	}
 
 	// determine the type, render properly.
@@ -279,6 +281,11 @@ func (mg *MockGenerator) renderMockJSON(v any) []byte {
 func (mg *MockGenerator) renderMockYAML(v any) []byte {
 	if v == nil {
 		return []byte("null\n")
+	}
+	// a mock made from a schema is written from nodes, so each object keeps its order.
+	if node, ok := mockYAMLNode(v); ok {
+		data, _ := yaml.Marshal(node)
+		return data
 	}
 	if _, ok := v.(yaml.Marshaler); ok {
 		data, _ := yaml.Marshal(v)

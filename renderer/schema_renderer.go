@@ -206,18 +206,20 @@ func (wr *SchemaRenderer) renderSchemaBestEffort(schema *base.Schema) any {
 
 func (wr *SchemaRenderer) renderSchemaWithBudgets(schema *base.Schema, enforceBudgets bool) (any, error) {
 	value, _, err := wr.renderSchemaWithPresence(schema, enforceBudgets)
-	return value, err
+	return plainMockValue(value), err
 }
 
-// renderSchemaWithPresence distinguishes an explicit null from a schema that produced no value.
+// renderSchemaWithPresence distinguishes an explicit null from a schema that produced no value. An object in the
+// value it returns is an ordered map, its names in the order the schema declares them; RenderSchema gives the same
+// value as plain Go maps.
 func (wr *SchemaRenderer) renderSchemaWithPresence(schema *base.Schema, enforceBudgets bool) (any, bool, error) {
-	structure := make(map[string]any)
+	structure := newMockObject()
 	ctx := newMockRenderContext(wr)
 	ctx.enforceBudgets = enforceBudgets
 	if !ctx.diveIntoSchema(schema, rootType, structure, 0) {
 		return nil, false, ctx.err
 	}
-	value, present := structure[rootType]
+	value, present := structure.Get(rootType)
 	return value, present, nil
 }
 
@@ -264,7 +266,7 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 		ctx := newMockRenderContext(wr)
 		value, ok := ctx.renderConst(schema.Const, depth, make(map[*yaml.Node]bool))
 		if ok {
-			structure[key] = value
+			structure[key] = plainMockValue(value)
 		}
 		return ok
 	}

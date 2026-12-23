@@ -533,7 +533,7 @@ func TestMockGenerator_RenderContextCoversScalarAndArrayBranches(t *testing.T) {
 func TestMockRenderContext_GuardBranchesAndBudgets(t *testing.T) {
 	t.Parallel()
 
-	structure := make(map[string]any)
+	structure := newMockObject()
 	var nilContext *mockRenderContext
 	assert.False(t, nilContext.diveIntoSchema(&highbase.Schema{}, "root", structure, 0))
 
@@ -565,7 +565,7 @@ func TestMockRenderContext_GuardBranchesAndBudgets(t *testing.T) {
 	ctx.enforceBudgets = false
 	ctx.options.MaxMockDepth = DefaultMaxMockDepth
 	require.True(t, ctx.diveIntoSchema(&highbase.Schema{}, "root", structure, DefaultMaxMockDepth+1))
-	assert.Equal(t, mockDepthExceededPlaceholder, structure["root"])
+	assert.Equal(t, mockDepthExceededPlaceholder, structure.GetOrZero("root"))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 	ctx.options.MaxMockBytes = 1
@@ -602,7 +602,7 @@ func TestMockRenderContext_RenderStringExamplesAndFallbacks(t *testing.T) {
 	t.Parallel()
 
 	ctx := newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure := make(map[string]any)
+	structure := newMockObject()
 	schema := &highbase.Schema{
 		Type: []string{stringType},
 		Examples: []*yaml.Node{
@@ -611,28 +611,28 @@ func TestMockRenderContext_RenderStringExamplesAndFallbacks(t *testing.T) {
 		},
 	}
 	require.True(t, ctx.renderString(schema, itemsType, structure))
-	assert.Equal(t, []any{"first", nil}, structure[itemsType])
+	assert.Equal(t, []any{"first", nil}, plainMockValue(structure.GetOrZero(itemsType)))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type:     []string{stringType},
 		Examples: []*yaml.Node{utils.CreateYamlNode("single")},
 	}
 	require.True(t, ctx.renderString(schema, "name", structure))
-	assert.Equal(t, "single", structure["name"])
+	assert.Equal(t, "single", plainMockValue(structure.GetOrZero("name")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type:     []string{stringType},
 		Examples: []*yaml.Node{nil},
 	}
 	require.True(t, ctx.renderString(schema, "name", structure))
-	assert.Nil(t, structure["name"])
+	assert.Nil(t, plainMockValue(structure.GetOrZero("name")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type:      []string{stringType},
 		Pattern:   "[",
@@ -640,29 +640,29 @@ func TestMockRenderContext_RenderStringExamplesAndFallbacks(t *testing.T) {
 		MaxLength: int64Ptr(5),
 	}
 	require.True(t, ctx.renderString(schema, "name", structure))
-	assert.Len(t, structure["name"], 5)
+	assert.Len(t, plainMockValue(structure.GetOrZero("name")), 5)
 }
 
 func TestMockRenderContext_RenderNumberExamplesAndFormats(t *testing.T) {
 	t.Parallel()
 
 	ctx := newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure := make(map[string]any)
+	structure := newMockObject()
 	schema := &highbase.Schema{
 		Type:     []string{numberType},
 		Examples: []*yaml.Node{utils.CreateYamlNode(42)},
 	}
 	require.True(t, ctx.renderNumber(schema, "count", structure))
-	assert.Equal(t, 42, structure["count"])
+	assert.Equal(t, 42, plainMockValue(structure.GetOrZero("count")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type:     []string{numberType},
 		Examples: []*yaml.Node{nil},
 	}
 	require.True(t, ctx.renderNumber(schema, "count", structure))
-	assert.Nil(t, structure["count"])
+	assert.Nil(t, plainMockValue(structure.GetOrZero("count")))
 
 	for _, format := range []string{bigIntType, decimalType} {
 		format := format
@@ -670,7 +670,7 @@ func TestMockRenderContext_RenderNumberExamplesAndFormats(t *testing.T) {
 			t.Parallel()
 
 			ctx := newMockRenderContext(emptyDictionarySchemaRenderer(1))
-			structure := make(map[string]any)
+			structure := newMockObject()
 			schema := &highbase.Schema{
 				Type:    []string{numberType},
 				Format:  format,
@@ -678,7 +678,7 @@ func TestMockRenderContext_RenderNumberExamplesAndFormats(t *testing.T) {
 				Maximum: float64Ptr(2),
 			}
 			require.True(t, ctx.renderNumber(schema, "count", structure))
-			assert.NotNil(t, structure["count"])
+			assert.NotNil(t, plainMockValue(structure.GetOrZero("count")))
 		})
 	}
 }
@@ -706,13 +706,13 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		ctx.renderer.SetUnresolvedRefHandler(func(name string, _ *highbase.SchemaProxy, _ error) {
 			callbackName = name
 		})
-		structure := make(map[string]any)
+		structure := newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:       []string{objectType},
 			Properties: props,
 		}, "root", structure, 0))
 
-		root := structure["root"].(map[string]any)
+		root := plainMockValue(structure.GetOrZero("root")).(map[string]any)
 		assert.Empty(t, root["empty"])
 		assert.Nil(t, root["missing"])
 		assert.Empty(t, root["nilSchema"])
@@ -731,7 +731,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 			Type:       []string{objectType},
 			Required:   []string{"required"},
 			Properties: props,
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 	})
 
 	t.Run("allOf branches", func(t *testing.T) {
@@ -745,7 +745,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxyRef("#/missing")},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 		assert.Equal(t, allOfType, callbackName)
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
@@ -753,32 +753,32 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{booleanType}})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		props := orderedmap.New[string, *highbase.SchemaProxy]()
 		props.Set("name", highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}}))
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure := make(map[string]any)
+		structure := newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
 		}, "root", structure, 0))
-		assert.NotEmpty(t, structure["root"].(map[string]any)["name"])
+		assert.NotEmpty(t, plainMockValue(structure.GetOrZero("root")).(map[string]any)["name"])
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure = make(map[string]any)
+		structure = newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}, Enum: []*yaml.Node{utils.CreateYamlNode("scalar")}})},
 		}, "root", structure, 0))
-		assert.Equal(t, "scalar", structure["root"])
+		assert.Equal(t, "scalar", plainMockValue(structure.GetOrZero("root")))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		ctx.options.MaxMockProperties = 1
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 	})
 
 	t.Run("dependent schemas", func(t *testing.T) {
@@ -791,7 +791,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:             []string{objectType},
 			DependentSchemas: dependentSchemas,
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		props := orderedmap.New[string, *highbase.SchemaProxy]()
 		props.Set("foo", highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}}))
@@ -807,7 +807,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 			Type:             []string{objectType},
 			Properties:       props,
 			DependentSchemas: dependentSchemas,
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 		assert.Equal(t, "foo", callbackName)
 
 		dependentProps := orderedmap.New[string, *highbase.SchemaProxy]()
@@ -819,13 +819,13 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		}))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure := make(map[string]any)
+		structure := newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:             []string{objectType},
 			Properties:       props,
 			DependentSchemas: dependentSchemas,
 		}, "root", structure, 0))
-		assert.NotEmpty(t, structure["root"].(map[string]any)["foo"].(map[string]any)["bar"])
+		assert.NotEmpty(t, plainMockValue(structure.GetOrZero("root")).(map[string]any)["foo"].(map[string]any)["bar"])
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		ctx.options.MaxMockNodes = 1
@@ -835,7 +835,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 			Type:             []string{objectType},
 			Properties:       props,
 			DependentSchemas: dependentSchemas,
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 	})
 
 	t.Run("oneOf and anyOf branches", func(t *testing.T) {
@@ -849,7 +849,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxyRef("#/missing")},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 		assert.Equal(t, oneOfType, callbackName)
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
@@ -857,32 +857,32 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{booleanType}})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		props := orderedmap.New[string, *highbase.SchemaProxy]()
 		props.Set("choice", highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}}))
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure := make(map[string]any)
+		structure := newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
 		}, "root", structure, 0))
-		assert.NotEmpty(t, structure["root"].(map[string]any)["choice"])
+		assert.NotEmpty(t, plainMockValue(structure.GetOrZero("root")).(map[string]any)["choice"])
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure = make(map[string]any)
+		structure = newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}, Enum: []*yaml.Node{utils.CreateYamlNode("scalar")}})},
 		}, "root", structure, 0))
-		assert.Equal(t, "scalar", structure["root"])
+		assert.Equal(t, "scalar", plainMockValue(structure.GetOrZero("root")))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		ctx.options.MaxMockProperties = 1
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		callbackName = ""
@@ -892,7 +892,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxyRef("#/missing")},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 		assert.Equal(t, anyOfType, callbackName)
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
@@ -900,30 +900,30 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{booleanType}})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure = make(map[string]any)
+		structure = newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
 		}, "root", structure, 0))
-		assert.NotEmpty(t, structure["root"].(map[string]any)["choice"])
+		assert.NotEmpty(t, plainMockValue(structure.GetOrZero("root")).(map[string]any)["choice"])
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure = make(map[string]any)
+		structure = newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}, Enum: []*yaml.Node{utils.CreateYamlNode("scalar")}})},
 		}, "root", structure, 0))
-		assert.Equal(t, "scalar", structure["root"])
+		assert.Equal(t, "scalar", plainMockValue(structure.GetOrZero("root")))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		ctx.options.MaxMockProperties = 1
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 	})
 }
 
@@ -939,12 +939,13 @@ func TestMockRenderContext_RenderArrayBranches(t *testing.T) {
 	t.Parallel()
 
 	ctx := newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure := make(map[string]any)
+	structure := newMockObject()
 	require.True(t, ctx.renderArray(&highbase.Schema{Type: []string{arrayType}}, "root", structure, 0))
-	assert.NotContains(t, structure, "root")
+	_, rendered := structure.Get("root")
+	assert.False(t, rendered)
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema := &highbase.Schema{
 		Type:     []string{arrayType},
 		MinItems: int64Ptr(2),
@@ -956,11 +957,11 @@ func TestMockRenderContext_RenderArrayBranches(t *testing.T) {
 		},
 	}
 	require.True(t, ctx.renderArray(schema, "root", structure, 0))
-	assert.Equal(t, []any{"a", "b"}, structure["root"])
+	assert.Equal(t, []any{"a", "b"}, plainMockValue(structure.GetOrZero("root")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 	ctx.renderer.SetUnresolvedRefHandler(func(string, *highbase.SchemaProxy, error) {})
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type: []string{arrayType},
 		Items: &highbase.DynamicValue[*highbase.SchemaProxy, bool]{
@@ -968,11 +969,11 @@ func TestMockRenderContext_RenderArrayBranches(t *testing.T) {
 		},
 	}
 	require.True(t, ctx.renderArray(schema, "root", structure, 0))
-	assert.Equal(t, []any{nil}, structure["root"])
+	assert.Equal(t, []any{nil}, plainMockValue(structure.GetOrZero("root")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 	ctx.options.MaxMockBytes = 1
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type: []string{arrayType},
 		Items: &highbase.DynamicValue[*highbase.SchemaProxy, bool]{
@@ -980,7 +981,7 @@ func TestMockRenderContext_RenderArrayBranches(t *testing.T) {
 		},
 	}
 	assert.False(t, ctx.renderArray(schema, "root", structure, 0))
-	assert.Equal(t, []any{}, structure["root"])
+	assert.Equal(t, []any{}, plainMockValue(structure.GetOrZero("root")))
 }
 
 func emptyDictionarySchemaRenderer(seed int64) *SchemaRenderer {
