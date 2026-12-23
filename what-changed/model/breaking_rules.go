@@ -330,6 +330,8 @@ func buildDefaultRules() *BreakingRulesConfig {
 			Pattern:               rule(false, true, false),
 			MaxItems:              rule(false, true, false),
 			MinItems:              rule(false, true, false),
+			MaxContains:           rule(false, true, false),
+			MinContains:           rule(false, true, false),
 			MaxProperties:         rule(false, true, false),
 			MinProperties:         rule(false, true, false),
 			UniqueItems:           rule(false, true, false),
