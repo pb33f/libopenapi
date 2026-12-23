@@ -87,10 +87,7 @@ func (r *Response) Hash() uint64 {
 			h.WriteString(low.GenerateHashString(r.Schema.Value))
 			h.WriteByte(low.HASH_PIPE)
 		}
-		for _, hash := range low.AppendHeaderHashes(nil, r.Headers.Value) {
-			h.WriteString(hash)
-			h.WriteByte(low.HASH_PIPE)
-		}
+		low.HashHeaders(h, r.Headers.Value)
 		if !r.Examples.IsEmpty() {
 			for v := range orderedmap.SortAlpha(r.Examples.Value.Values).ValuesFromOldest() {
 				h.WriteString(low.GenerateHashString(v.Value))

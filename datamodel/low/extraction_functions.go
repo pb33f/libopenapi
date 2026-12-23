@@ -1535,36 +1535,6 @@ func AppendMapHashes[v any](a []string, m *orderedmap.Map[KeyReference[string], 
 	return a
 }
 
-// AppendHeaderHashes is AppendMapHashes for header names, which are case-insensitive: a name spelled once
-// ignoring case is hashed in lower case, names spelled more than one way keep their spelling.
-func AppendHeaderHashes[v any](a []string, m *orderedmap.Map[KeyReference[string], ValueReference[v]]) []string {
-	if m == nil {
-		return a
-	}
-	spellings := make(map[string]int, m.Len())
-	for k := range m.KeysFromOldest() {
-		spellings[strings.ToLower(k.Value)]++
-	}
-	renamed := false
-	for k := range m.KeysFromOldest() {
-		if lower := strings.ToLower(k.Value); lower != k.Value && spellings[lower] == 1 {
-			renamed = true
-			break
-		}
-	}
-	if !renamed {
-		return AppendMapHashes(a, m)
-	}
-	folded := orderedmap.New[KeyReference[string], ValueReference[v]]()
-	for k, val := range m.FromOldest() {
-		if lower := strings.ToLower(k.Value); spellings[lower] == 1 {
-			k.Value = lower
-		}
-		folded.Set(k, val)
-	}
-	return AppendMapHashes(a, folded)
-}
-
 func ValueToString(v any) string {
 	if n, ok := v.(*yaml.Node); ok {
 		// For simple scalar nodes, return the value directly

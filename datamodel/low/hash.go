@@ -145,3 +145,57 @@ func HashMap[V any](h *maphash.Hash, label string, m *orderedmap.Map[KeyReferenc
 		write(e.key, e.value)
 	}
 }
+
+// HashHeaders writes a map of headers as the name and value hash of every entry, in name order. Header names are
+// case-insensitive, so a name is written in lower case, unless the map spells it in more than one way.
+func HashHeaders[V any](h *maphash.Hash, m *orderedmap.Map[KeyReference[string], ValueReference[V]]) {
+	if m == nil || m.Len() == 0 {
+		return
+	}
+
+	type entry struct {
+		name  string
+		value V
+	}
+	entries := make([]entry, 0, m.Len())
+	for k, v := range m.FromOldest() {
+		entries = append(entries, entry{name: k.Value, value: v.Value})
+	}
+	slices.SortFunc(entries, func(a, b entry) int {
+		if c := compareFold(a.name, b.name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.name, b.name)
+	})
+
+	for i, e := range entries {
+		if i > 0 && strings.EqualFold(entries[i-1].name, e.name) ||
+			i < len(entries)-1 && strings.EqualFold(entries[i+1].name, e.name) {
+			h.WriteString(e.name)
+		} else {
+			for j := range len(e.name) {
+				h.WriteByte(lowerASCII(e.name[j]))
+			}
+		}
+		h.WriteByte('-')
+		h.WriteString(GenerateHashString(e.value))
+		h.WriteByte(HASH_PIPE)
+	}
+}
+
+// compareFold compares two header names, which are ASCII, ignoring case and without allocating.
+func compareFold(a, b string) int {
+	for i := range min(len(a), len(b)) {
+		if x, y := lowerASCII(a[i]), lowerASCII(b[i]); x != y {
+			return int(x) - int(y)
+		}
+	}
+	return len(a) - len(b)
+}
+
+func lowerASCII(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		c += 'a' - 'A'
+	}
+	return c
+}
