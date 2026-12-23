@@ -208,8 +208,15 @@ func removeNode(idx parentIndex, node *yaml.Node) {
 		if child == node {
 			switch parent.Kind {
 			case yaml.MappingNode:
-				// JSONPath returns value nodes (odd indices), so remove both key and value
-				parent.Content = append(parent.Content[:i-1], parent.Content[i+1:]...)
+				// JSONPath normally returns value nodes (odd indices), but the
+				// property-name extension (~) returns key nodes (even indices).
+				if i%2 == 0 {
+					if i+1 < len(parent.Content) {
+						parent.Content = append(parent.Content[:i], parent.Content[i+2:]...)
+					}
+				} else {
+					parent.Content = append(parent.Content[:i-1], parent.Content[i+1:]...)
+				}
 				return
 			case yaml.SequenceNode:
 				parent.Content = append(parent.Content[:i], parent.Content[i+1:]...)

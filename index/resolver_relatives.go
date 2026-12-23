@@ -61,10 +61,7 @@ func (resolver *Resolver) extractRelativesWithState(
 	state relativeWalkState,
 	walkPath []string,
 ) []*Reference {
-	if underOpenAPIExamplePayloadPath(walkPath) {
-		return nil
-	}
-	if isDirectOpenAPIExampleValuePath(walkPath) && !isDirectOpenAPIExampleRefNode(node) {
+	if skipExamplePayload(node, walkPath) {
 		return nil
 	}
 	// Guard against stack overflow from deeply nested or circular specs.
@@ -76,7 +73,7 @@ func (resolver *Resolver) extractRelativesWithState(
 		return resolver.handleRelativeDepthLimit(ref, state)
 	}
 
-	state = state.withNodeBase(resolver, node)
+	state = state.withNodeBase(resolver, ref, node)
 	var found []*Reference
 
 	if node != nil && len(node.Content) > 0 {
@@ -181,7 +178,8 @@ func (resolver *Resolver) extractRelativeReference(
 		return nil, true, true
 	}
 
-	definition, fullDef := resolver.buildRelativeLookupDefinitions(ref, value, state.schemaIDBase)
+	base := resolver.baseReferenceForNode(ref, node.Content[keyIndex+1])
+	definition, fullDef := resolver.buildRelativeLookupDefinitions(base, value, state.schemaIDBase)
 	searchRef := &Reference{
 		Definition:     definition,
 		FullDefinition: fullDef,

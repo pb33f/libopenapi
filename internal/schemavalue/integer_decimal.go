@@ -1,4 +1,7 @@
-package low
+// Copyright 2026 Princess Beef Heavy Industries, LLC / Dave Shanley
+// SPDX-License-Identifier: MIT
+
+package schemavalue
 
 import (
 	"math"
@@ -6,9 +9,10 @@ import (
 	"strings"
 )
 
-// parseDecimalInt64 converts a syntactically valid decimal without rounding.
+// ParseDecimalInt64 converts a syntactically valid decimal without rounding.
+// It rejects fractions and saturates integers outside the int64 range.
 // It scans the mantissa once and retains at most 19 digits, regardless of exponent.
-func parseDecimalInt64(value string) (int64, bool) {
+func ParseDecimalInt64(value string) (int64, bool) {
 	value = strings.ReplaceAll(value, "_", "")
 	negative := strings.HasPrefix(value, "-")
 	value = strings.TrimLeft(value, "+-")

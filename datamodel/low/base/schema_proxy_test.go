@@ -217,6 +217,58 @@ func TestSchemaProxy_Build_HashFail(t *testing.T) {
 	v := sp.Hash()
 	// Now returns uint64(0) instead of [32]byte{} for empty/error cases
 	assert.Equal(t, uint64(0), v)
+	require.Error(t, sp.GetBuildError())
+}
+
+func TestInlineHashPreservesLazySchemaAndSourceNodes(t *testing.T) {
+	const spec = `type: object
+required: [zone]
+properties:
+  zone: {enum: [true, "true", 9007199254740993]}
+example: {zone: true}`
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(spec), &doc))
+	root := doc.Content[0]
+	for _, mode := range []string{"ordinary", "quick", "merge"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := index.CreateOpenAPIIndexConfig()
+			cfg.UseSchemaQuickHash = mode == "quick"
+			cfg.MergeReferencedProperties = mode == "merge"
+			idx := index.NewSpecIndexWithConfig(root, cfg)
+			idx.SetRolodex(index.NewRolodex(cfg))
+			var p SchemaProxy
+			require.NoError(t, p.Build(context.Background(), nil, root, idx))
+			p.AddNode(22, root)
+			p.NodeMap.Nodes.Store(23, root.Content[0])
+			hash := p.HashForComparison()
+			require.Equal(t, mode == "ordinary", p.rendered.Load() == nil)
+			s := p.Schema()
+			require.NotNil(t, s)
+			require.Equal(t, hash, s.Hash())
+			require.Same(t, s, p.Schema())
+			require.Same(t, &p, s.ParentProxy)
+			require.True(t, s.ContainsLine(22))
+			require.True(t, s.ContainsLine(23))
+			require.True(t, s.ContainsLine(2))
+			require.Equal(t, 4, s.FindProperty("zone").Value.Schema().RootNode.Line)
+		})
+	}
+}
+
+func TestSchemaProxyHashResolvesAndRetainsSchema(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("type: string"), &doc))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+	hash := p.Hash()
+	require.NotNil(t, p.rendered.Load())
+	p.GetValueNode().Content[1].Value = "integer"
+	require.Equal(t, "string", p.Schema().Type.Value.A)
+	require.Equal(t, hash, p.Schema().Hash())
+	first, second := &yaml.Node{Line: 42, Value: "first"}, &yaml.Node{Line: 42, Value: "second"}
+	p.AddNode(42, first)
+	p.AddNode(42, second)
+	require.Equal(t, []*yaml.Node{first, second}, p.Schema().GetNodes()[42])
 }
 
 func TestSchemaProxy_AddNodePassthrough(t *testing.T) {
@@ -1013,4 +1065,128 @@ func TestSchemaProxy_CachedQuickHash_Declines(t *testing.T) {
 	SchemaQuickHashMap.Store(quickHashKeyOf(sp.idx, sp.idx, sp.vn), "not a hash")
 	_, ok = sp.cachedQuickHash()
 	assert.False(t, ok)
+}
+
+func TestComparisonHashMatchesResolvedSchema(t *testing.T) {
+	for _, input := range []string{
+		`{type: string, format: uuid}`,
+		`{format: uuid, type: string}`,
+		`{description: 'left | right', type: string}`,
+		`{type: string, description: ''}`,
+		`{type: string, description: 12}`,
+		`{type: string, minLength: 0}`,
+		`{maxLength: 9007199254740993, type: string}`,
+		`{type: string, maxLength: 9223372036854775808}`,
+		`{type: string, maxLength: 2.0}`,
+		`{type: string, maxLength: '2'}`,
+		`{type: string, description: [a]}`,
+		`{description: example, format: text}`,
+		`{type: [string], format: uuid}`,
+		`{type: string, type: number}`,
+		`{type: string}`,
+		`{type: 'null'}`,
+		`{type: [string]}`,
+		`{type: integer}`,
+		`{type: ''}`,
+		`{type: boolean, x-flag: true}`,
+		`{type: [string, 'null'], title: T, description: test, format: uri, pattern: "^a", minLength: 1, maxLength: 4, nullable: true, default: abc, const: abc, enum: [true, "true"]}`,
+		`{type: number, minimum: 1.0000000000000001, maximum: 9007199254740993, multipleOf: 1, readOnly: true, writeOnly: false, deprecated: true}`,
+		`{type: object, required: [id], minProperties: 1, maxProperties: 2}`,
+		`{type: array, minItems: 1, maxItems: 2, uniqueItems: true}`,
+		`{type: object, x-origin: [a, b], properties: {child: {allOf: [{type: string}, {maxLength: 4}]}}}`,
+		`{type: object, properties: {child: {type: string, x-custom: 42}}}`,
+		`false`,
+	} {
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(input), &doc))
+		var p SchemaProxy
+		require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+		h := p.HashForComparison()
+		require.Nil(t, p.rendered.Load())
+		require.Equal(t, p.Hash(), h, input)
+		require.Equal(t, h, p.HashForComparison())
+	}
+}
+
+func TestComparisonHashDoesNotCacheTemporaryValues(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("type: string"), &doc))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+	before := p.HashForComparison()
+	p.GetValueNode().Content[1].Value = "integer"
+	after := p.HashForComparison()
+	require.NotEqual(t, before, after)
+	require.NotNil(t, p.rendered.Load(), "the second scan should retain the model")
+	require.Equal(t, after, p.Schema().Hash())
+}
+
+func TestComparisonHashWithAliasKey(t *testing.T) {
+	for _, label := range []string{"example", "items", "x-type"} {
+		var doc yaml.Node
+		input := "x-key: &" + label + " type\nschema:\n  *" + label + " : string\n"
+		require.NoError(t, yaml.Unmarshal([]byte(input), &doc))
+		var p SchemaProxy
+		require.NoError(t, p.Build(context.Background(), nil, doc.Content[0].Content[3], nil))
+		h := p.HashForComparison()
+		require.Equal(t, p.Hash(), h, label)
+		resolved, ok := p.ResolvedHash()
+		require.Equal(t, p.Schema() != nil, ok)
+		require.Equal(t, h, resolved)
+	}
+}
+
+func TestComparisonHashHonorsFailedBuild(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("items: bad"), &doc))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+	require.Nil(t, p.Schema())
+	require.Error(t, p.GetBuildError())
+	p.GetValueNode().Content[0].Value = "description"
+	require.Zero(t, p.HashForComparison())
+	_, ok := p.ResolvedHash()
+	require.False(t, ok)
+}
+
+func TestPendingNodesSurviveComparisonHash(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("type: integer"), &doc))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+	first, second := &yaml.Node{Value: "first"}, &yaml.Node{Value: "second"}
+	p.AddNode(42, first)
+	hash := p.HashForComparison()
+	p.AddNode(42, second)
+	require.Equal(t, []*yaml.Node{first, second}, p.Schema().GetNodes()[42])
+	require.Equal(t, hash, p.Hash())
+}
+
+func TestResolvedHashMatchesUnbuiltInlineTarget(t *testing.T) {
+	var spec yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("type: string\nmaxLength: 5"), &spec))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, spec.Content[0], index.NewSpecIndex(spec.Content[0])))
+	hash, ok := p.ResolvedHash()
+	require.True(t, ok)
+	require.Nil(t, p.rendered.Load())
+	require.Equal(t, hash, p.Schema().Hash())
+}
+
+func TestCompositionHashKeepsInlineMembersLazy(t *testing.T) {
+	const input = `oneOf: [{type: number, minimum: 0.1}]
+allOf: [{type: object, properties: {code: {type: string}}}]
+anyOf: [{type: array, items: {type: integer}}]`
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(input), &doc))
+	var p SchemaProxy
+	require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+	s := p.Schema()
+	require.NotNil(t, s)
+	h := s.Hash()
+	for _, member := range []*SchemaProxy{s.OneOf.Value[0].Value, s.AllOf.Value[0].Value, s.AnyOf.Value[0].Value} {
+		require.Nil(t, member.rendered.Load())
+		require.NotNil(t, member.Schema())
+	}
+	require.Equal(t, h, s.Hash())
 }

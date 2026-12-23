@@ -190,3 +190,13 @@ func TestNumbersBeyondExactLimitsAreNotExpanded(t *testing.T) {
 	require.Equal(t, 200, changes.TotalChanges())
 	require.Equal(t, 200, changes.TotalBreakingChanges())
 }
+
+func TestAnonymousStandaloneResourceIdentity(t *testing.T) {
+	for _, prefix := range []string{"", `"$id":"named.json",`} {
+		report, err := Compare(loadTest(t, "{"+prefix+`"minimum":1}`), loadTest(t, "{"+prefix+`"minimum":2}`), nil)
+		require.NoError(t, err)
+		ch := report.GetAllChanges()[0]
+		require.NotEmpty(t, ch.SchemaResource)
+		require.Equal(t, prefix == "", ch.ImplicitSchemaResource)
+	}
+}

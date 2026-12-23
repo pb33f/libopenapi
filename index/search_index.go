@@ -368,19 +368,11 @@ func (index *SpecIndex) SearchIndexForReferenceByReferenceWithContext(ctx contex
 					return r, i, context.WithValue(ctx, CurrentPathKey, r.RemoteLocation)
 				}
 
-				// build a collection of all the inline schemas and search them
-				// for the reference.
-				var d []*Reference
-				d = append(d, idx.allInlineSchemaDefinitions...)
-				d = append(d, idx.allRefSchemaDefinitions...)
-				d = append(d, idx.allInlineSchemaObjectDefinitions...)
-				for _, s := range d {
-					if s.FullDefinition == ref {
-						i := index.extractIndex(s)
-						idx.cache.Store(ref, s)
-						index.cache.Store(ref, s)
-						return s, i, context.WithValue(ctx, CurrentPathKey, s.RemoteLocation)
-					}
+				if s := idx.findSchemaDefinition(ref); s != nil {
+					i := index.extractIndex(s)
+					idx.cache.Store(ref, s)
+					index.cache.Store(ref, s)
+					return s, i, context.WithValue(ctx, CurrentPathKey, s.RemoteLocation)
 				}
 
 				// does component exist in the root?
@@ -480,4 +472,21 @@ func (index *SpecIndex) extractIndex(r *Reference) *SpecIndex {
 		}
 	}
 	return idx
+}
+
+// findSchemaDefinition preserves first-match order without copying the external
+// document's schema lists on every lookup.
+func (index *SpecIndex) findSchemaDefinition(ref string) *Reference {
+	for _, definitions := range [][]*Reference{
+		index.allInlineSchemaDefinitions,
+		index.allRefSchemaDefinitions,
+		index.allInlineSchemaObjectDefinitions,
+	} {
+		for _, definition := range definitions {
+			if definition.FullDefinition == ref {
+				return definition
+			}
+		}
+	}
+	return nil
 }

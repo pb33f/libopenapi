@@ -17,6 +17,8 @@ import (
 // ParameterChanges represents changes found between Swagger or OpenAPI Parameter objects.
 type ParameterChanges struct {
 	*PropertyChanges
+	// In and Name identify the matched parameter on its path or operation.
+	In               string            `json:"in,omitempty" yaml:"in,omitempty"`
 	Name             string            `json:"name,omitempty" yaml:"name,omitempty"`
 	SchemaChanges    *SchemaChanges    `json:"schemas,omitempty" yaml:"schemas,omitempty"`
 	ExtensionChanges *ExtensionChanges `json:"extensions,omitempty" yaml:"extensions,omitempty"`
@@ -93,7 +95,7 @@ func (p *ParameterChanges) TotalBreakingChanges() int {
 	for i := range p.ContentChanges {
 		c += p.ContentChanges[i].TotalBreakingChanges()
 	}
-	return c
+	return c + p.ExtensionChanges.TotalBreakingChanges()
 }
 
 func addPropertyCheck(props *[]*PropertyCheck,
@@ -267,7 +269,7 @@ func (d documentComparison) compareParameters(l, r any) *ParameterChanges {
 	if reflect.TypeOf(&v2.Parameter{}) == reflect.TypeOf(l) && reflect.TypeOf(&v2.Parameter{}) == reflect.TypeOf(r) {
 		lParam := l.(*v2.Parameter)
 		rParam := r.(*v2.Parameter)
-		pc.Name = lParam.Name.Value
+		pc.Name, pc.In = lParam.Name.Value, lParam.In.Value
 
 		// perform hash check to avoid further processing
 		if low.AreEqual(lParam, rParam) {
@@ -315,7 +317,7 @@ func (d documentComparison) compareParameters(l, r any) *ParameterChanges {
 
 		lParam := l.(*v3.Parameter)
 		rParam := r.(*v3.Parameter)
-		pc.Name = lParam.Name.Value
+		pc.Name, pc.In = lParam.Name.Value, lParam.In.Value
 
 		// perform hash check to avoid further processing
 		if low.AreEqual(lParam, rParam) {
@@ -337,8 +339,8 @@ func (d documentComparison) compareParameters(l, r any) *ParameterChanges {
 		checkParameterExample(lParam.Example, rParam.Example, changes)
 
 		// examples
-		pc.ExamplesChanges = CheckExampleMapForChangesWithRules(lParam.Examples.Value, rParam.Examples.Value,
-			&changes, v3.ExamplesLabel, CompParameter, PropExamples)
+		pc.ExamplesChanges = CheckMapForChangesWithRules(lParam.Examples.Value, rParam.Examples.Value,
+			&changes, v3.ExamplesLabel, d.compareExample(CompParameter), CompParameter, PropExamples)
 
 		// content
 		pc.ContentChanges = CheckMapForChanges(lParam.Content.Value, rParam.Content.Value,
@@ -363,6 +365,9 @@ func (d documentComparison) compareParameters(l, r any) *ParameterChanges {
 
 	pc.PropertyChanges = NewPropertyChanges(changes)
 	pc.ExtensionChanges = CompareExtensions(lext, rext)
+	if d.emptyDelegated(pc) {
+		return nil
+	}
 	return pc
 }
 
@@ -374,4 +379,40 @@ func checkParameterExample(expLeft, expRight low.NodeReference[*yaml.Node], chan
 	CheckForModificationWithEncoding(expLeft.ValueNode, expRight.ValueNode,
 		v3.ExampleLabel, &changes, BreakingModified(CompParameter, PropExample),
 		expLeft.Value, expRight.Value)
+}
+
+// Preserve a change of location as an edit for unique names. When the same
+// name occurs in multiple locations, pair each parameter by (in, name) on
+// both sides, including when one of the locations is added or removed.
+func parameterIndexes[T low.SharedParameters](left, right []low.ValueReference[T]) (map[string]*low.ValueReference[T], map[string]*low.ValueReference[T]) {
+	var ambiguous map[string]bool
+	index := func(params []low.ValueReference[T]) map[string]*low.ValueReference[T] {
+		m := make(map[string]*low.ValueReference[T], len(params))
+		for i := range params {
+			name := params[i].Value.GetName().Value
+			if m[name] != nil {
+				if ambiguous == nil {
+					ambiguous = make(map[string]bool)
+				}
+				ambiguous[name] = true
+			}
+			m[name] = &params[i]
+		}
+		return m
+	}
+	l, r := index(left), index(right)
+	if len(ambiguous) > 0 {
+		qualify := func(m map[string]*low.ValueReference[T], params []low.ValueReference[T]) {
+			for i := range params {
+				name := params[i].Value.GetName().Value
+				if ambiguous[name] {
+					delete(m, name)
+					m[params[i].Value.GetIn().Value+"\x00"+name] = &params[i]
+				}
+			}
+		}
+		qualify(l, left)
+		qualify(r, right)
+	}
+	return l, r
 }

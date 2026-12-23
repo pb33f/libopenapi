@@ -288,3 +288,23 @@ schema:
 	assert.Equal(t, 1, orderedmap.Cast[low.KeyReference[string], low.ValueReference[*base.Example]](n.GetExamples().Value).Len())
 	assert.Equal(t, 1, orderedmap.Cast[low.KeyReference[string], low.ValueReference[*MediaType]](n.GetContent().Value).Len())
 }
+
+func TestHeader_Hash_ExplodeAbsentVsFalse(t *testing.T) {
+	build := func(yml string) *Header {
+		var idxNode yaml.Node
+		_ = yaml.Unmarshal([]byte(yml), &idxNode)
+		idx := index.NewSpecIndex(&idxNode)
+		var n Header
+		_ = low.BuildModel(idxNode.Content[0], &n)
+		_ = n.Build(context.Background(), nil, idxNode.Content[0], idx)
+		return &n
+	}
+	absent := build("description: h\nstyle: simple")
+	explodeFalse := build("description: h\nstyle: simple\nexplode: false")
+	explodeTrue := build("description: h\nstyle: simple\nexplode: true")
+
+	assert.NotEqual(t, absent.Hash(), explodeFalse.Hash())
+	assert.NotEqual(t, absent.Hash(), explodeTrue.Hash())
+	assert.NotEqual(t, explodeFalse.Hash(), explodeTrue.Hash())
+	assert.Equal(t, absent.Hash(), build("description: h\nstyle: simple").Hash())
+}

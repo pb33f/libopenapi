@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
-	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -87,6 +86,9 @@ func FindItemInOrderedMapWithKey[T any](item string, collection *orderedmap.Map[
 func HashExtensions(ext *orderedmap.Map[KeyReference[string], ValueReference[*yaml.Node]]) []string {
 	if ext == nil {
 		return nil
+	}
+	if ext.Len() == 0 {
+		return []string{}
 	}
 
 	// Collect key-value entries and sort by key, avoiding a full map copy via SortAlpha.
@@ -1369,15 +1371,18 @@ func scalarTagAndValueForHash(n *yaml.Node, normalizeNumericScalars bool) (strin
 	if n.Kind != yaml.ScalarNode {
 		return n.Tag, n.Value
 	}
-	if !normalizeNumericScalars {
-		return n.Tag, n.Value
+	// Out-of-range JSON numbers have a constructible string tag in the
+	// public tree. Their hash must still distinguish them from quoted text.
+	tag := n.Tag
+	if tag == "!!str" && utils.IsNodeFloatValue(n) {
+		tag = "!!float"
 	}
-	if n.Tag != "!!int" && n.Tag != "!!float" {
-		return n.Tag, n.Value
+	if !normalizeNumericScalars || tag != "!!int" && tag != "!!float" {
+		return tag, n.Value
 	}
-	rat, ok := new(big.Rat).SetString(n.Value)
+	rat, ok := utils.ParseBoundedRat(n.Value)
 	if !ok {
-		return n.Tag, n.Value
+		return tag, n.Value
 	}
 	return "!!number", rat.RatString()
 }
@@ -1450,6 +1455,15 @@ func HashYAMLNodeSlice(nodes []*yaml.Node) string {
 // Optimized to avoid creating sorted copies on every call.
 func AppendMapHashes[v any](a []string, m *orderedmap.Map[KeyReference[string], ValueReference[v]]) []string {
 	if m == nil {
+		return a
+	}
+
+	// An operation often has only one status or content type. There
+	// is no need to build a second slice to sort a single entry.
+	if m.Len() <= 1 {
+		for k, v := range m.FromOldest() {
+			a = append(a, k.Value+"-"+GenerateHashString(v.Value))
+		}
 		return a
 	}
 

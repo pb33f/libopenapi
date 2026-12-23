@@ -48,6 +48,7 @@ x-toot: poot`
 
 	extChanges := CompareResponse(&lDoc, &rDoc)
 	assert.Nil(t, extChanges)
+	assert.Nil(t, CompareResponseV2(&lDoc, &rDoc))
 }
 
 func TestCompareResponse_V2_Modify(t *testing.T) {

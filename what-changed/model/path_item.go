@@ -165,7 +165,7 @@ func (p *PathItemChanges) TotalBreakingChanges() int {
 	for i := range p.ParameterChanges {
 		c += p.ParameterChanges[i].TotalBreakingChanges()
 	}
-	return c
+	return c + p.ExtensionChanges.TotalBreakingChanges()
 }
 
 type opCheck struct {
@@ -232,6 +232,9 @@ func (d documentComparison) comparePathItems(l, r any) *PathItemChanges {
 
 	CheckProperties(props)
 	pc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(pc) {
+		return nil
+	}
 	return pc
 }
 
@@ -436,27 +439,12 @@ func extractV3ParametersIntoInterface(l, r []low.ValueReference[*v3.Parameter]) 
 }
 
 func (d documentComparison) checkParameters(lParams, rParams []low.ValueReference[low.SharedParameters], changes *[]*Change, pc *PathItemChanges) {
-	lv := make(map[string]low.SharedParameters, len(lParams))
-	rv := make(map[string]low.SharedParameters, len(rParams))
-	lRefs := make(map[string]*low.ValueReference[low.SharedParameters], len(lParams))
-	rRefs := make(map[string]*low.ValueReference[low.SharedParameters], len(rParams))
-
-	for i := range lParams {
-		s := lParams[i].Value.GetName().Value
-		lv[s] = lParams[i].Value
-		lRefs[s] = &lParams[i] // Keep the reference wrapper
-	}
-	for i := range rParams {
-		s := rParams[i].Value.GetName().Value
-		rv[s] = rParams[i].Value
-		rRefs[s] = &rParams[i] // Keep the reference wrapper
-	}
-
+	lRefs, rRefs := parameterIndexes(lParams, rParams)
 	var paramChanges []*ParameterChanges
-	for n := range lv {
-		if _, ok := rv[n]; ok {
-			if !low.AreEqual(lv[n], rv[n]) {
-				ch := d.compareParameters(lv[n], rv[n])
+	for n := range lRefs {
+		if _, ok := rRefs[n]; ok {
+			if !low.AreEqual(lRefs[n].Value, rRefs[n].Value) {
+				ch := d.compareParameters(lRefs[n].Value, rRefs[n].Value)
 				if ch != nil {
 					// Preserve reference information if this parameter is a $ref
 					PreserveParameterReference(lRefs, rRefs, n, ch)
@@ -466,15 +454,15 @@ func (d documentComparison) checkParameters(lParams, rParams []low.ValueReferenc
 			continue
 		}
 		CreateChange(changes, ObjectRemoved, v3.ParametersLabel,
-			lv[n].GetName().ValueNode, nil, true, lv[n],
+			lRefs[n].Value.GetName().ValueNode, nil, true, lRefs[n].Value,
 			nil)
 
 	}
-	for n := range rv {
-		if _, ok := lv[n]; !ok {
+	for n := range rRefs {
+		if _, ok := lRefs[n]; !ok {
 			CreateChange(changes, ObjectAdded, v3.ParametersLabel,
-				nil, rv[n].GetName().ValueNode, rv[n].GetRequired().Value, nil,
-				rv[n])
+				nil, rRefs[n].Value.GetName().ValueNode, rRefs[n].Value.GetRequired().Value, nil,
+				rRefs[n].Value)
 		}
 	}
 	pc.ParameterChanges = paramChanges

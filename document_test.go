@@ -22,6 +22,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel"
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 	v3high "github.com/pb33f/libopenapi/datamodel/high/v3"
+	lowbase "github.com/pb33f/libopenapi/datamodel/low/base"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
 	"github.com/pb33f/libopenapi/what-changed/model"
@@ -2853,4 +2854,37 @@ paths:
 		require.NotNil(t, pi.Get, path)
 		assert.Equal(t, "ok", pi.Get.Responses.Codes.GetOrZero("200").Description, path)
 	}
+}
+
+func TestSwaggerSchemaExtensionPolicyReachesDefinitionsAndOperations(t *testing.T) {
+	const spec = `swagger: "2.0"
+info: {title: Stock, version: '1'}
+paths:
+  /stock:
+    post:
+      parameters:
+        - {name: item, in: body, schema: {type: object, x-custom: old}}
+      responses:
+        '200': {description: OK, schema: {type: string, x-custom: old}}
+        default: {description: error, schema: {type: integer, x-custom: old}}
+definitions:
+  Stock: {type: object, x-custom: old}
+`
+	load := func(source string) Document {
+		d, err := NewDocument([]byte(source))
+		require.NoError(t, err)
+		t.Cleanup(d.Release)
+		return d
+	}
+	left, right := load(spec), load(strings.ReplaceAll(spec, "x-custom: old", "x-custom: new"))
+	opts := model.ComparisonOptions{SchemaExtensionBreaking: func(_, _ *lowbase.Schema, edit *model.Change) bool {
+		return edit.Property == "x-custom"
+	}}
+	doc, err := CompareDocumentsWithOptions(left, right, opts)
+	require.NoError(t, err)
+	require.Equal(t, 4, doc.TotalChanges())
+	require.Equal(t, 4, doc.TotalBreakingChanges())
+	plain, err := CompareDocuments(left, right)
+	require.NoError(t, err)
+	require.Zero(t, plain.TotalBreakingChanges())
 }

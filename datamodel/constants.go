@@ -44,6 +44,9 @@ var OpenAPI3SchemaData string // embedded OAS3 schema
 //go:embed schemas/oas31-schema.json
 var OpenAPI31SchemaData string // embedded OAS31 schema
 
+// OpenAPI32SchemaData includes the OAI fix for path parameters that use content
+// (OpenAPI-Specification commit 1cdfbda15ad2) on top of the 2026-11-12 schema.
+//
 //go:embed schemas/oas32-schema.json
 var OpenAPI32SchemaData string // embedded OAS32 schema
 

@@ -203,6 +203,62 @@ func TestResolveSchemaId(t *testing.T) {
 	}
 }
 
+func TestRelativeSchemaIDPreservesEscapedDirectory(t *testing.T) {
+	const root = "/Café/My Specs/"
+	for _, dir := range []string{"a%23b", "a%3Fb", "a%25b", "a%2Fb", "Zoë/a%2Fb"} {
+		base, err := ResolveSchemaId(dir+"/record.json", root+"openapi.yaml")
+		assert.NoError(t, err)
+		assert.Equal(t, root+dir+"/record.json", base)
+		target, err := ResolveRefAgainstSchemaId("policy.json#/properties/plan", NewSchemaIdScope(base))
+		assert.NoError(t, err)
+		assert.Equal(t, root+dir+"/policy.json#/properties/plan", target)
+	}
+}
+
+func TestRelativeSchemaIDMixedEscapes(t *testing.T) {
+	for _, dir := range []string{"/specs/", `C:\specs\`, `\\host\share\specs\`} {
+		base, err := ResolveSchemaId("caf%C3%A9%20menu%2Fv1.json", dir+"openapi.yaml")
+		assert.NoError(t, err)
+		assert.Equal(t, dir+"café menu%2Fv1.json", base)
+		target, err := ResolveRefAgainstSchemaId("th%c3%a9%23v2.json?rev=a%2Fb#/items", NewSchemaIdScope(base))
+		assert.NoError(t, err)
+		assert.Equal(t, dir+"thé%23v2.json?rev=a%2Fb#/items", target)
+	}
+}
+
+func TestRelativeSchemaIDKeepsQueryEscapes(t *testing.T) {
+	scope := NewSchemaIdScope("/My Specs/record.json?rev=a%2Fb")
+	target, err := ResolveRefAgainstSchemaId("#/properties/name", scope)
+	assert.NoError(t, err)
+	assert.Equal(t, "/My Specs/record.json?rev=a%2Fb#/properties/name", target)
+}
+
+func TestRelativeSchemaIDRegistryWithNativePaths(t *testing.T) {
+	for _, dir := range []string{"/Café/", `C:\Café\`, `\\host\share\Café\`} {
+		var root yaml.Node
+		err := yaml.Unmarshal([]byte("openapi: 3.1.0\ncomponents:\n  schemas:\n    Record:\n      $id: record.json\n      type: string\n"), &root)
+		assert.NoError(t, err)
+		cfg := CreateClosedAPIIndexConfig()
+		cfg.SpecAbsolutePath = dir + "openapi.yaml"
+		idx := NewSpecIndexWithConfig(&root, cfg)
+		assert.NotNil(t, idx.ResolveRefViaSchemaId(dir+"record.json"), dir)
+	}
+}
+
+func TestRelativeSchemaIDOnWindows(t *testing.T) {
+	for _, root := range []string{`C:\Café\My Specs\`, `\\host\share\Café\`} {
+		base, err := ResolveSchemaId("models/record.json", root+"openapi.yaml")
+		assert.NoError(t, err)
+		assert.Equal(t, root+`models\record.json`, base)
+		target, err := ResolveRefAgainstSchemaId("policy.json#/properties/plan", NewSchemaIdScope(base))
+		assert.NoError(t, err)
+		assert.Equal(t, root+`models\policy.json#/properties/plan`, target)
+	}
+	network, err := ResolveSchemaId("//host/share/record.json", `C:\specs\openapi.yaml`)
+	assert.NoError(t, err)
+	assert.Equal(t, `\\host\share\record.json`, network)
+}
+
 func TestResolveRefAgainstSchemaId(t *testing.T) {
 	tests := []struct {
 		name     string

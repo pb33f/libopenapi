@@ -6,7 +6,8 @@ package low
 import (
 	"encoding/binary"
 	"hash/maphash"
-	"sort"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/pb33f/go-yaml"
@@ -116,6 +117,21 @@ func HashMap[V any](h *maphash.Hash, label string, m *orderedmap.Map[KeyReferenc
 		return
 	}
 
+	HashLabel(h, label)
+	HashInt64(h, int64(m.Len()))
+	write := func(key string, value V) {
+		HashInt64(h, int64(len(key)))
+		h.WriteString(key)
+		h.WriteString(GenerateHashString(value))
+		h.WriteByte(HASH_PIPE)
+	}
+	if m.Len() == 1 {
+		for k, v := range m.FromOldest() {
+			write(k.Value, v.Value)
+		}
+		return
+	}
+
 	type entry struct {
 		key   string
 		value V
@@ -124,16 +140,8 @@ func HashMap[V any](h *maphash.Hash, label string, m *orderedmap.Map[KeyReferenc
 	for k, v := range m.FromOldest() {
 		entries = append(entries, entry{key: k.Value, value: v.Value})
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].key < entries[j].key
-	})
-
-	HashLabel(h, label)
-	HashInt64(h, int64(len(entries)))
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.key, b.key) })
 	for _, e := range entries {
-		HashInt64(h, int64(len(e.key)))
-		h.WriteString(e.key)
-		h.WriteString(GenerateHashString(e.value))
-		h.WriteByte(HASH_PIPE)
+		write(e.key, e.value)
 	}
 }

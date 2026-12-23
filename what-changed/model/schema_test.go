@@ -8010,3 +8010,252 @@ components:
 	// inline schemas are not references
 	assert.False(t, base.CheckSchemaProxyForCircularRefs(doc.Components.Value.FindSchema("Owner").Value))
 }
+
+func TestSchemaChangesCompositionIndex(t *testing.T) {
+	for _, keyword := range []string{"anyOf", "oneOf", "allOf", "prefixItems"} {
+		t.Run(keyword, func(t *testing.T) {
+			const original = "{type: array, items: {type: string, enum: [card, bank]}}"
+			const revised = "{type: array, items: {type: string, enum: [card]}}"
+			const other = "{type: string}"
+			wrap := func(first, second string) string {
+				return wrapDocument(keyword + ": [" + first + ", " + second + "]")
+			}
+			old := wrap(original, other)
+			if keyword == "prefixItems" {
+				old = wrap(other, original)
+			}
+			l, r := test_BuildDoc(old, wrap(other, revised))
+			diff := CompareSchemas(l.Components.Value.FindSchema("Entry").Value, r.Components.Value.FindSchema("Entry").Value)
+			require.NotNil(t, diff)
+			_, ok := diff.CompositionIndex()
+			require.False(t, ok)
+			branches := map[string][]*SchemaChanges{
+				"allOf": diff.AllOfChanges, "oneOf": diff.OneOfChanges,
+				"anyOf": diff.AnyOfChanges, "prefixItems": diff.PrefixItemsChanges,
+			}[keyword]
+			require.Len(t, branches, 1)
+			i, ok := branches[0].CompositionIndex()
+			require.True(t, ok)
+			require.Equal(t, 1, i)
+			require.NotNil(t, branches[0].ItemsChanges)
+			_, ok = branches[0].ItemsChanges.CompositionIndex()
+			require.False(t, ok)
+			require.Equal(t, "bank", branches[0].ItemsChanges.Changes[0].Original)
+		})
+	}
+	var empty *SchemaChanges
+	_, ok := empty.CompositionIndex()
+	require.False(t, ok)
+}
+
+func TestKubernetesListTopologyRemoval(t *testing.T) {
+	const extension = "x-kubernetes-list-type"
+	for _, tc := range []struct {
+		name, shape, extension string
+		breaking               bool
+	}{
+		{"status details", "allOf: [{$ref: '#/components/schemas/StatusDetails'}]", extension, false},
+		{"object", "type: object", extension, false},
+		{"nested", "allOf: [{description: detail}, {allOf: [{type: object}]}]", extension, false},
+		{"nullable", "type: [object, 'null']", extension, false},
+		{"list", "type: array, items: {type: string}", extension, true},
+		{"list reference", "allOf: [{$ref: '#/components/schemas/Causes'}]", extension, true},
+		{"mixed types", "type: [object, array]", extension, true},
+		{"alternative", "anyOf: [{type: object}, {type: array}]", extension, true},
+		{"missing type", "description: untyped", extension, true},
+		{"other annotation", "type: object", "x-kubernetes-map-type", true},
+		{"other spelling", "type: object", "x-Kubernetes-list-type", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := func(extra string) string {
+				return usageSpec(usageResponseOnly, `    Widget:
+      type: object
+      properties:
+        details: {`+tc.shape+extra+`}
+    StatusDetails:
+      type: object
+      properties:
+        causes: {$ref: '#/components/schemas/Causes'}
+    Causes:
+      type: array
+      items: {type: string}`)
+			}
+			left, right := build(", "+tc.extension+": atomic"), build("")
+			diff := compareUsageDocuments(t, left, right)
+			require.NotNil(t, diff)
+			edits := diff.GetAllChanges()
+			require.Len(t, edits, 1)
+			change := edits[0]
+			require.Equal(t, ObjectRemoved, change.ChangeType)
+			require.Equal(t, strings.ToLower(tc.extension), change.Property)
+			require.Equal(t, "atomic", change.Original)
+			require.NotNil(t, change.Context.OriginalColumn)
+			require.Equal(t, tc.breaking, change.Breaking)
+			reverse := compareUsageDocuments(t, right, left)
+			require.False(t, reverse.GetAllChanges()[0].Breaking)
+			require.Nil(t, compareUsageDocuments(t, left, left))
+		})
+	}
+}
+
+func TestArrayExclusionNeedsProof(t *testing.T) {
+	require.False(t, excludesArrays(nil, nil))
+	schema := &base.Schema{RootNode: &yaml.Node{}}
+	require.False(t, excludesArrays(schema, map[*yaml.Node]bool{schema.RootNode: true}))
+}
+
+func TestComparePropertySets_RetainedInlineSchema(t *testing.T) {
+	makeProps := func(extra bool) ([]string, map[string]*base.SchemaProxy) {
+		t.Helper()
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte("type: string\nmaxLength: 128"), &doc))
+		shared := new(base.SchemaProxy)
+		require.NoError(t, shared.Build(context.Background(), nil, doc.Content[0], nil))
+		keys := []string{"name"}
+		props := map[string]*base.SchemaProxy{"name": shared}
+		if extra {
+			keys = append(keys, "note")
+			props["note"] = new(base.SchemaProxy)
+		}
+		return keys, props
+	}
+	for _, adding := range []bool{true, false} {
+		lk, left := makeProps(!adding)
+		rk, right := makeProps(adding)
+		var changes []*Change
+		result := make(map[string]*SchemaChanges)
+		new(schemaComparison).buildProperty(lk, rk, left, right, result, &changes, nil, nil)
+		require.Empty(t, result)
+		require.Len(t, changes, 1)
+		require.Equal(t, adding, changes[0].ChangeType == ObjectAdded)
+		for _, p := range []*base.SchemaProxy{left["name"], right["name"]} {
+			// The first comparison must leave the retained property lazy.
+			p.GetValueNode().Content[3].Value = "256"
+			require.Equal(t, int64(256), p.Schema().MaxLength.Value)
+		}
+	}
+}
+
+func TestComparePropertySetsKeepsRecordedChange(t *testing.T) {
+	proxy := func(kind string) *base.SchemaProxy {
+		t.Helper()
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte("type: "+kind), &doc))
+		p := new(base.SchemaProxy)
+		require.NoError(t, p.Build(context.Background(), nil, doc.Content[0], nil))
+		return p
+	}
+	keys := []string{"id"}
+	left := map[string]*base.SchemaProxy{"id": proxy("integer")}
+	right := map[string]*base.SchemaProxy{"id": proxy("string")}
+	recorded := new(SchemaChanges)
+	changes := map[string]*SchemaChanges{"id": recorded}
+	var edits []*Change
+	new(schemaComparison).buildProperty(keys, keys, left, right, changes, &edits, nil, nil)
+	require.Same(t, recorded, changes["id"])
+	require.Empty(t, edits)
+}
+
+func TestComparePropertySets_NilProxy(t *testing.T) {
+	// Programmatically constructed maps can keep a key with a nil value.
+	// The authored field change and the proxy change must both survive.
+	for _, reverse := range []bool{false, true} {
+		large := map[string]*base.SchemaProxy{"id": {}, "other": {}}
+		small := map[string]*base.SchemaProxy{"id": nil}
+		lk, rk := []string{"id", "other"}, []string{"id"}
+		if reverse {
+			lk, rk, large, small = rk, lk, small, large
+		}
+		var changes []*Change
+		result := make(map[string]*SchemaChanges)
+		new(schemaComparison).buildProperty(lk, rk, large, small, result, &changes, nil, nil)
+		require.Len(t, changes, 2)
+		require.Len(t, result, 1)
+		require.Equal(t, 1, result["id"].TotalChanges())
+	}
+}
+
+func TestEqualTupleMembersKeepSlotsAndPositions(t *testing.T) {
+	const item = "{type: integer}"
+	a, b := test_BuildDoc(wrapDocument("prefixItems: [{type: string}]"), wrapDocument("prefixItems: [{type: string}, "+item+", "+item+"]"))
+	l, r := a.Components.Value.FindSchema("Entry").Value, b.Components.Value.FindSchema("Entry").Value
+	for _, removed := range []bool{false, true} {
+		if removed {
+			l, r = r, l
+		}
+		changes := CompareSchemas(l, r).GetAllChanges()
+		require.Len(t, changes, 2)
+		var prior int
+		for j, change := range changes {
+			require.NotNil(t, change.TupleIndex)
+			require.Equal(t, j+1, *change.TupleIndex)
+			column, encoded := change.Context.NewColumn, change.NewEncoded
+			if removed {
+				column, encoded = change.Context.OriginalColumn, change.OriginalEncoded
+			}
+			require.Greater(t, *column, prior)
+			require.JSONEq(t, `{"type":"integer"}`, encoded)
+			prior = *column
+		}
+	}
+}
+
+func TestTupleReferencePositionsBelongToAuthoredSlots(t *testing.T) {
+	list := "    Pair: {type: array, prefixItems: [{type: string}%s]}\n    Price: {type: integer}"
+	build := func(items string) *base.SchemaProxy {
+		return buildUsageDocument(t, usageSpec(usageUnused, fmt.Sprintf(list, items))).Components.Value.FindSchema("Pair").Value
+	}
+	const ref = ", {$ref: '#/components/schemas/Price'}"
+	changes := CompareSchemas(build(""), build(ref+ref)).GetAllChanges()
+	require.Len(t, changes, 2)
+	require.Equal(t, *changes[0].Context.NewLine, *changes[1].Context.NewLine)
+	require.Less(t, *changes[0].Context.NewColumn, *changes[1].Context.NewColumn)
+}
+
+func TestTupleRetargetUsesAuthoredReferences(t *testing.T) {
+	for _, target := range []string{"false", "{}", "{type: string}"} {
+		build := func(name string) *base.SchemaProxy {
+			item := "{$ref: '#/components/schemas/" + name + "'}"
+			list := "    Pair: {type: array, prefixItems: [" + item + ", " + item + "]}\n    TypeA: " + target + "\n    TypeB: {type: integer}"
+			return buildUsageDocument(t, usageSpec(usageUnused, list)).Components.Value.FindSchema("Pair").Value
+		}
+		for _, pair := range [][2]string{{"TypeA", "TypeB"}, {"TypeB", "TypeA"}} {
+			var columns []int
+			for _, ch := range CompareSchemas(build(pair[0]), build(pair[1])).GetAllChanges() {
+				if ch.Property != v3.RefLabel {
+					continue
+				}
+				require.Equal(t, "#/components/schemas/"+pair[0], ch.Original)
+				require.Equal(t, "#/components/schemas/"+pair[1], ch.New)
+				require.Equal(t, *ch.Context.OriginalColumn, *ch.Context.NewColumn)
+				columns = append(columns, *ch.Context.NewColumn)
+			}
+			require.Len(t, columns, 2)
+			require.NotEqual(t, columns[0], columns[1])
+		}
+	}
+}
+
+func TestTupleSourceKeepsUnbuiltSlot(t *testing.T) {
+	value := contractNode(t, "false")
+	require.Same(t, value, tupleSource(low.ValueReference[*base.SchemaProxy]{ValueNode: value}))
+}
+
+func TestPairingWithUnknownDialectKeepsStandaloneVerdict(t *testing.T) {
+	before := usageSpec(usageResponseOnly, "    Widget: {type: integer, minimum: 1}")
+	// The walker may encounter the dialect after it has already indexed paths.
+	before += "\njsonSchemaDialect: https://example.com/custom"
+	left := buildUsageDocument(t, before)
+	right := buildUsageDocument(t, strings.Replace(before, "minimum: 1", "minimum: 4", 1))
+	d := newDocumentComparison(left, right)
+	defer d.release()
+	d.omitUses = true
+	c := schemaComparison{documentComparison: d}
+	a, b := d.indexes.left.schemas()["Widget"], d.indexes.right.schemas()["Widget"]
+	require.NotNil(t, a)
+	require.NotNil(t, b)
+	actual := c.score(a, b)
+	standalone := CompareSchemas(a, b)
+	require.Equal(t, standalone.TotalChanges(), actual.total)
+	require.Equal(t, standalone.TotalBreakingChanges(), actual.breaking)
+}

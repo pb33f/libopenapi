@@ -885,19 +885,20 @@ func TestResolver_ResolveSchemaIdBase(t *testing.T) {
 	idx := NewSpecIndexWithConfig(&rootNode, cfg)
 	resolver := NewResolver(idx)
 
-	assert.Equal(t, "base", resolver.resolveSchemaIdBase("base", nil))
+	assert.Equal(t, "base", resolver.resolveSchemaIdBase("base", nil, nil))
 
 	var noIdNode yaml.Node
 	_ = yaml.Unmarshal([]byte("type: string"), &noIdNode)
-	assert.Equal(t, "base", resolver.resolveSchemaIdBase("base", noIdNode.Content[0]))
+	assert.Equal(t, "base", resolver.resolveSchemaIdBase("base", noIdNode.Content[0], nil))
 
 	var relNode yaml.Node
 	_ = yaml.Unmarshal([]byte(`$id: "schemas/pet.json"`), &relNode)
-	assert.Equal(t, "https://example.com/schemas/pet.json", resolver.resolveSchemaIdBase("", relNode.Content[0]))
+	assert.Equal(t, "https://example.com/schemas/pet.json", resolver.resolveSchemaIdBase("", relNode.Content[0], nil))
 
 	var badNode yaml.Node
 	_ = yaml.Unmarshal([]byte(`$id: "http://[::1"`), &badNode)
-	assert.Equal(t, "http://[::1", resolver.resolveSchemaIdBase("", badNode.Content[0]))
+	assert.Equal(t, "http://[::1", resolver.resolveSchemaIdBase("", badNode.Content[0], nil))
+	assert.Equal(t, "schemas/pet.json", resolver.resolveSchemaIdBase("http://[::1", relNode.Content[0], nil))
 }
 
 func TestResolver_ExtractRelatives_HttpFullDefinition(t *testing.T) {

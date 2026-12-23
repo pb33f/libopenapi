@@ -150,6 +150,10 @@ type HeaderRules struct {
 
 // SchemaRules defines breaking rules for the Schema object properties.
 type SchemaRules struct {
+	// Extensions overrides the default verdict for schema extension edits.
+	// By default, removing x-kubernetes-list-type is compatible when neither
+	// schema permits an array. Other extension removals are breaking.
+	Extensions            *BreakingChangeRule `json:"extensions,omitempty" yaml:"extensions,omitempty"`
 	Anchor                *BreakingChangeRule `json:"$anchor,omitempty" yaml:"$anchor,omitempty"`
 	Defs                  *BreakingChangeRule `json:"$defs,omitempty" yaml:"$defs,omitempty"`
 	PatternProperties     *BreakingChangeRule `json:"patternProperties,omitempty" yaml:"patternProperties,omitempty"`

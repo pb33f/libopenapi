@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/libopenapi/internal/schemavalue"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
 )
@@ -566,7 +567,7 @@ func parseInt64Node(value string) (int64, bool) {
 		}
 		return int64(f), true
 	}
-	return parseDecimalInt64(value)
+	return schemavalue.ParseDecimalInt64(value)
 }
 
 // parseIntNode is parseInt64Node for an int field. Where int is 32 bits, strconv.Atoi clamps the

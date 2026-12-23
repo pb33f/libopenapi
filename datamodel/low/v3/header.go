@@ -98,8 +98,11 @@ func (h *Header) Hash() uint64 {
 			hsh.WriteString(h.Style.Value)
 			hsh.WriteByte(low.HASH_PIPE)
 		}
-		low.HashBool(hsh, h.Explode.Value)
-		hsh.WriteByte(low.HASH_PIPE)
+		// explode's default depends on style, so an explicit value is hashed apart from an absent one.
+		if !h.Explode.IsEmpty() {
+			low.HashBool(hsh, h.Explode.Value)
+			hsh.WriteByte(low.HASH_PIPE)
+		}
 		low.HashBool(hsh, h.AllowReserved.Value)
 		hsh.WriteByte(low.HASH_PIPE)
 		if h.Schema.Value != nil {
@@ -165,7 +168,7 @@ func (h *Header) Build(ctx context.Context, keyNode, root *yaml.Node, idx *index
 	}
 
 	// handle examples if set.
-	exps, expsL, expsN, eErr := low.ExtractMap[*base.Example](ctx, base.ExamplesLabel, root, idx)
+	exps, expsL, expsN, eErr := extractNamedExamples(ctx, root, idx)
 	if eErr != nil {
 		return eErr
 	}

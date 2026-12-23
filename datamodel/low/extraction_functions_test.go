@@ -4650,3 +4650,11 @@ map:
 		assert.Equal(t, "you", v.Value.Value)
 	}
 }
+
+func TestCompareYAMLNodesOverflowingExponent(t *testing.T) {
+	var doc yaml.Node
+	assert.NoError(t, yaml.Unmarshal([]byte(`[1e400, 10e399, "1e400"]`), &doc))
+	values := doc.Content[0].Content
+	assert.True(t, CompareYAMLNodes(values[0], values[1]))
+	assert.False(t, CompareYAMLNodes(values[0], values[2]))
+}

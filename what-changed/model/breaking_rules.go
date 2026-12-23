@@ -42,12 +42,34 @@ func ResetActiveBreakingRulesConfig() {
 	activeConfig = nil
 }
 
+// directionalRules reads the mutable fields directly. Merge must keep the
+// public lookup cache lazy until the caller has finished editing the rules.
+func (c *BreakingRulesConfig) directionalRules() map[string]*BreakingChangeRule {
+	rules := make(map[string]*BreakingChangeRule)
+	if c.Schema != nil {
+		addRulesToCache(rules, CompSchema, reflect.ValueOf(c.Schema).Elem())
+	}
+	if c.Encoding != nil {
+		addRulesToCache(rules, CompEncoding, reflect.ValueOf(c.Encoding).Elem())
+	}
+	return rules
+}
+
 // GenerateDefaultBreakingRules returns the default breaking change rules for OpenAPI 3.x.
 // These rules match the currently hardcoded behavior in the comparison functions.
 // The returned config is cached and reused for performance.
 func GenerateDefaultBreakingRules() *BreakingRulesConfig {
 	defaultRulesOnce.Do(func() {
-		defaultRulesCache = buildDefaultRules()
+		defaults := buildDefaultRules()
+		// Snapshot before any caller can merge, replace, or dereference a flag.
+		rules := defaults.directionalRules()
+		defaults.inherited = make(map[string]defaultActions, len(rules))
+		for name, r := range rules {
+			if r != nil {
+				defaults.inherited[name] = defaultActions{*r, *r.Added, *r.Modified, *r.Removed}
+			}
+		}
+		defaultRulesCache = defaults
 	})
 	return defaultRulesCache
 }
@@ -293,6 +315,7 @@ func buildDefaultRules() *BreakingRulesConfig {
 		Servers: rule(false, false, true),
 
 		Schema: &SchemaRules{
+			Extensions:            rule(false, false, true),
 			Ref:                   rule(false, false, false),
 			Type:                  rule(false, true, false),
 			Title:                 rule(false, false, false),

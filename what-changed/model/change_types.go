@@ -72,10 +72,71 @@ func (c *ChangeContext) HasChanged() bool {
 	return false
 }
 
+// UseDetail controls JSON output. It never changes classification or GetUses.
+type UseDetail string
+
+const (
+	// UsesAll includes every known use. This is also the zero-value behavior.
+	UsesAll UseDetail = "all"
+	// UsesSummary reports counts by provider direction and effect.
+	UsesSummary UseDetail = "summary"
+	// UsesNone omits use evidence from JSON.
+	UsesNone UseDetail = "none"
+)
+
+type directionSummary struct {
+	Total    int            `json:"total"`
+	Breaking int            `json:"breaking"`
+	Effects  map[string]int `json:"effects"`
+}
+
+func summarizeUses(uses []ChangeUse) map[string]*directionSummary {
+	summary := make(map[string]*directionSummary, 2)
+	for i := range uses {
+		u := &uses[i]
+		s := summary[u.Flow]
+		if s == nil {
+			s = &directionSummary{Effects: make(map[string]int)}
+			summary[u.Flow] = s
+		}
+		s.Total++
+		if u.Breaking {
+			s.Breaking++
+		}
+		s.Effects[u.Effect]++
+	}
+	return summary
+}
+
 // Change represents a change between two different elements inside an OpenAPI specification.
 type Change struct {
-	// SchemaResource identifies the defining resource for a standalone JSON Schema edit.
+	// Occurrences counts identical located observations when a report coalesces
+	// them. Zero denotes a single observation. Uses describe affected sites.
+	Occurrences int `json:"occurrences,omitempty" yaml:"occurrences,omitempty"`
+	// Uses describes the contract effect at each known provider input or output.
+	// The pointer keeps Change comparable. Prefer GetUses for nil-safe reads.
+	// Explicit rule overrides affect Breaking on the change, independent of this evidence.
+	Uses *[]ChangeUse `json:"uses,omitempty" yaml:"uses,omitempty"`
+
+	// UseDetail sets the JSON representation of the collected uses.
+	UseDetail UseDetail `json:"-" yaml:"-"`
+
+	// SecurityRequirementIndex identifies the paired revised requirement
+	// for scope changes, including removals with no new source position.
+	// A removed whole requirement uses its original index.
+	SecurityRequirementIndex *int `json:"-" yaml:"-"`
+	// ParameterIn distinguishes additions and removals of same-name
+	// parameters at different locations on one operation or path.
+	ParameterIn string `json:"parameterIn,omitempty" yaml:"parameterIn,omitempty"`
+	// TupleIndex is the zero-based prefixItems slot for an addition or
+	// removal. Equal members at different positions are separate edits.
+	TupleIndex *int `json:"tupleIndex,omitempty" yaml:"tupleIndex,omitempty"`
+
+	// SchemaResource identifies the defining resource for an external or standalone schema edit.
 	SchemaResource string `json:"schemaResource,omitempty" yaml:"schemaResource,omitempty"`
+	// ImplicitSchemaResource marks an anonymous standalone root. Its file
+	// name locates the source but is not part of the contract identity.
+	ImplicitSchemaResource bool `json:"-" yaml:"-"`
 	// Context represents the lines and column numbers of the original and new values
 	// It's worth noting that these values may frequently be different and are not used to calculate
 	// a change. If the positions change, but values do not, then no change is recorded.
@@ -93,12 +154,13 @@ type Change struct {
 	// New is the new value represented as a string.
 	New string `json:"new,omitempty" yaml:"new,omitempty"`
 
-	// OriginalEncoded is the original value serialized to YAML (for complex types like extensions).
-	// Only populated for specific use cases (e.g., extension values that are objects/arrays).
+	// OriginalEncoded holds the original typed schema literal in JSON,
+	// including quotes for strings. Object keys are sorted. Extension values,
+	// example.value and singular example fields on schemas, media types and
+	// parameters can use YAML. Empty means no encoding is available.
 	OriginalEncoded string `json:"originalEncoded,omitempty" yaml:"originalEncoded,omitempty"`
 
-	// NewEncoded is the new value serialized to YAML (for complex types like extensions).
-	// Only populated for specific use cases (e.g., extension values that are objects/arrays).
+	// NewEncoded follows OriginalEncoded for the updated value.
 	NewEncoded string `json:"newEncoded,omitempty" yaml:"newEncoded,omitempty"`
 
 	// Breaking determines if the change is a breaking one or not.
@@ -118,6 +180,18 @@ type Change struct {
 
 	// Reference is populated when the change is related to a $ref change.
 	Reference string `json:"reference,omitempty"`
+}
+
+// GetUses returns the retained provider uses of this edit in stable order.
+// A nil result does not prove the declaration is unused. It can also mean
+// a standalone comparison, OmitUses, no matching use across revisions, or a
+// keyword without per-use classification, such as pattern or multipleOf.
+// Use Breaking for the final decision, including configured overrides.
+func (c *Change) GetUses() []ChangeUse {
+	if c == nil || c.Uses == nil {
+		return nil
+	}
+	return *c.Uses
 }
 
 // MarshalJSON is a custom JSON marshaller for the Change object.
@@ -142,6 +216,22 @@ func (c *Change) MarshalJSON() ([]byte, error) {
 		"breaking":   c.Breaking,
 	}
 
+	if c.ParameterIn != "" {
+		data["parameterIn"] = c.ParameterIn
+	}
+	if c.TupleIndex != nil {
+		data["tupleIndex"] = *c.TupleIndex
+	}
+	if c.Occurrences > 1 {
+		data["occurrences"] = c.Occurrences
+	}
+	if c.Uses != nil && c.UseDetail != UsesNone {
+		if c.UseDetail == UsesSummary {
+			data["useSummary"] = summarizeUses(c.GetUses())
+		} else {
+			data["uses"] = c.Uses
+		}
+	}
 	if c.Original != "" {
 		data["original"] = c.Original
 	}
@@ -198,6 +288,9 @@ func (p *PropertyChanges) TotalChanges() int {
 
 // TotalBreakingChanges returns the total number of property breaking changes made.
 func (p *PropertyChanges) TotalBreakingChanges() int {
+	if p == nil {
+		return 0
+	}
 	return CountBreakingChanges(p.Changes)
 }
 

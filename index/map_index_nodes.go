@@ -97,13 +97,60 @@ func (index *SpecIndex) MapNodes(rootNode *yaml.Node) {
 		sizeHint = index.config.SpecInfo.NumLines
 	}
 	// lines are 1-based; +1 so line NumLines is directly addressable.
-	lines := make([][]nodeLineEntry, sizeHint+1)
-	lines = mapNodesRecursive(rootNode, lines)
-	sortNodeLines(lines)
+	var lines [][]nodeLineEntry
+	if sizeHint <= 2 {
+		// Minified JSON may have a trailing newline or no size hint.
+		lines = compactNodeLines(rootNode)
+	}
+	if lines == nil {
+		lines = make([][]nodeLineEntry, sizeHint+1)
+		lines = mapNodesRecursive(rootNode, lines)
+		sortNodeLines(lines)
+	}
 	index.nodeMapLock.Lock()
 	index.nodeLines = lines
 	index.nodeMapLock.Unlock()
 	close(index.nodeMapCompleted)
+}
+
+// On one line, a strictly increasing preorder is already the complete
+// column index. Count before allocating to avoid growing a single large
+// slice. Ties and reordered nodes need the regular postorder collision rule.
+func compactNodeLines(root *yaml.Node) [][]nodeLineEntry {
+	if root.Kind == yaml.DocumentNode {
+		root = root.Content[0]
+	}
+	var last int32
+	count := orderedLineSize(root, &last)
+	if count == 0 {
+		return nil
+	}
+	return [][]nodeLineEntry{nil, appendOrderedLine(root, make([]nodeLineEntry, 0, count))}
+}
+
+func orderedLineSize(n *yaml.Node, last *int32) int {
+	column := int32(n.Column)
+	if n.Line != 1 || column <= *last || n.Kind == yaml.DocumentNode {
+		return 0
+	}
+	*last = column
+	size := 1
+	for _, child := range n.Content {
+		count := orderedLineSize(child, last)
+		if count == 0 {
+			return 0
+		}
+		size += count
+	}
+	return size
+}
+
+func appendOrderedLine(n *yaml.Node, dst []nodeLineEntry) []nodeLineEntry {
+	dst = append(dst, nodeLineEntry{column: int32(n.Column), node: n})
+	for _, child := range n.Content {
+		dst = appendOrderedLine(child, dst)
+	}
+	return dst
 }
 
 func mapNodesRecursive(node *yaml.Node, lines [][]nodeLineEntry) [][]nodeLineEntry {

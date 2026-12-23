@@ -88,7 +88,7 @@ func (h *HeaderChanges) TotalBreakingChanges() int {
 	if h.SchemaChanges != nil {
 		c += h.SchemaChanges.TotalBreakingChanges()
 	}
-	return c
+	return c + h.ExtensionChanges.TotalBreakingChanges()
 }
 
 // shared header properties
@@ -293,8 +293,8 @@ func (d documentComparison) compareHeaders(l, r any) *HeaderChanges {
 		}
 
 		// examples
-		hc.ExamplesChanges = CheckExampleMapForChangesWithRules(lHeader.Examples.Value, rHeader.Examples.Value,
-			&changes, v3.ExamplesLabel, CompHeader, PropExamples)
+		hc.ExamplesChanges = CheckMapForChangesWithRules(lHeader.Examples.Value, rHeader.Examples.Value,
+			&changes, v3.ExamplesLabel, d.compareExample(CompHeader), CompHeader, PropExamples)
 
 		// content
 		hc.ContentChanges = CheckMapForChanges(lHeader.Content.Value, rHeader.Content.Value,
@@ -305,5 +305,8 @@ func (d documentComparison) compareHeaders(l, r any) *HeaderChanges {
 	}
 	CheckProperties(props)
 	hc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(hc) {
+		return nil
+	}
 	return hc
 }

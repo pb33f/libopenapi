@@ -77,6 +77,35 @@ func (resolver *Resolver) buildDefPath(ref *Reference, l string) string {
 	return def
 }
 
+// baseReferenceForNode returns the reference that a relative $ref read from valueNode resolves against. In-place
+// resolution copies a resolved target's content into the referring node, so a walk of one file can reach a $ref that
+// another file wrote. That $ref is relative to the file that wrote it. When another index holds valueNode, its file is
+// the base, whether it is a local path or a URL; otherwise ref is unchanged.
+func (resolver *Resolver) baseReferenceForNode(ref *Reference, valueNode *yaml.Node) *Reference {
+	if ref == nil || valueNode == nil || resolver.specIndex == nil {
+		return ref
+	}
+	file, _, _ := strings.Cut(ref.FullDefinition, "#/")
+	if file == "" {
+		return ref
+	}
+	base := resolver.nodeBaseFile(valueNode, file)
+	if base == file {
+		return ref
+	}
+	return &Reference{FullDefinition: base}
+}
+
+// Copied content retains the scalar nodes from the file that declared the $ref or $id.
+func (resolver *Resolver) nodeBaseFile(value *yaml.Node, fallback string) string {
+	if rolodex := resolver.specIndex.GetRolodex(); rolodex != nil {
+		if owner := rolodex.indexHoldingNode(value, fallback); owner != nil && owner.specAbsolutePath != "" {
+			return owner.specAbsolutePath
+		}
+	}
+	return fallback
+}
+
 func (resolver *Resolver) resolveLocalRefPath(base, ref string) string {
 	if resolver != nil && resolver.specIndex != nil {
 		return resolver.specIndex.ResolveRelativeFilePath(base, ref)
@@ -95,21 +124,27 @@ func (resolver *Resolver) buildDefPathWithSchemaBase(ref *Reference, l string, s
 	return resolver.buildDefPath(ref, l)
 }
 
-func (resolver *Resolver) resolveSchemaIdBase(parentBase string, node *yaml.Node) string {
-	if node == nil {
+func (resolver *Resolver) resolveSchemaIdBase(parentBase string, node *yaml.Node, ref *Reference) string {
+	if node == nil || node.Kind != yaml.MappingNode {
 		return parentBase
 	}
-	idValue := FindSchemaIdInNode(node)
-	if idValue == "" {
+	id := schemaIDValueNode(node)
+	if id == nil || id.Value == "" {
 		return parentBase
 	}
-	base := parentBase
-	if base == "" && resolver.specIndex != nil {
-		base = resolver.specIndex.specAbsolutePath
-	}
-	resolved, err := ResolveSchemaId(idValue, base)
+	resolved, err := resolveSchemaID(id.Value, func() string {
+		if parentBase != "" || resolver.specIndex == nil {
+			return parentBase
+		}
+		// Most walks already have the declaring index. Copied content can
+		// belong to another file, so verify the pointer before using it.
+		if ref != nil && ref.Index != nil && ref.Index.specAbsolutePath != "" && ref.Index.holdsNode(id) {
+			return ref.Index.specAbsolutePath
+		}
+		return resolver.nodeBaseFile(id, resolver.specIndex.specAbsolutePath)
+	})
 	if err != nil || resolved == "" {
-		return idValue
+		return id.Value
 	}
 	return resolved
 }
