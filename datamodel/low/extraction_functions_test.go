@@ -3319,35 +3319,6 @@ func TestAppendMapHashes_NilMap(t *testing.T) {
 	assert.Equal(t, initial, result)
 }
 
-func TestAppendHeaderHashes(t *testing.T) {
-	headers := func(names ...string) *orderedmap.Map[KeyReference[string], ValueReference[string]] {
-		m := orderedmap.New[KeyReference[string], ValueReference[string]]()
-		for _, name := range names {
-			m.Set(KeyReference[string]{Value: name}, ValueReference[string]{Value: "v"})
-		}
-		return m
-	}
-	tests := []struct {
-		name     string
-		in, want []string
-	}{
-		{"lower case", []string{"x-foo"}, []string{"x-foo"}},
-		{"unique name folds", []string{"X-Foo"}, []string{"x-foo"}},
-		{"two spellings kept", []string{"X-Foo", "x-foo", "X-Bar"}, []string{"X-Foo", "x-bar", "x-foo"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var got []string
-			for _, h := range AppendHeaderHashes(nil, headers(tt.in...)) {
-				got = append(got, h[:strings.LastIndex(h, "-")])
-			}
-			assert.Equal(t, tt.want, got)
-		})
-	}
-	initial := []string{"existing"}
-	assert.Equal(t, initial, AppendHeaderHashes(initial, (*orderedmap.Map[KeyReference[string], ValueReference[string]])(nil)))
-}
-
 func TestAppendMapHashes_SmallMap_InsertionSort(t *testing.T) {
 	// Test with <= 10 entries to trigger insertion sort
 	m := orderedmap.New[KeyReference[string], ValueReference[string]]()

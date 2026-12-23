@@ -199,3 +199,28 @@ func TestHashMap(t *testing.T) {
 	assert.NotEqual(t, ab, hashMap("mapping", build("a", "2", "b", "1")), "moving a value to another key should count")
 	assert.NotEqual(t, ab, hashMap("scopes", build("a", "1", "b", "2")), "the label should count")
 }
+
+func TestHashHeaders(t *testing.T) {
+	hashHeaders := func(entries ...string) uint64 {
+		m := orderedmap.New[KeyReference[string], ValueReference[string]]()
+		for i := 0; i < len(entries); i += 2 {
+			m.Set(KeyReference[string]{Value: entries[i]}, ValueReference[string]{Value: entries[i+1]})
+		}
+		return hashWith(func(h *maphash.Hash) { HashHeaders(h, m) })
+	}
+
+	empty := hashWith(func(h *maphash.Hash) {})
+	assert.Equal(t, empty, hashWith(func(h *maphash.Hash) { HashHeaders[string](h, nil) }))
+	assert.Equal(t, empty, hashHeaders())
+
+	unique := hashHeaders("X-Zone", "1", "x-zone-age", "2")
+	assert.Equal(t, unique, hashHeaders("X-ZONE-Age", "2", "x-zone", "1"), "case and declaration order should not count")
+	assert.NotEqual(t, unique, hashHeaders("X-Zone", "1", "x-zone-id", "2"), "renaming a header should count")
+	assert.NotEqual(t, unique, hashHeaders("X-Zone", "2", "x-zone-age", "1"), "moving a value to another header should count")
+
+	spellings := hashHeaders("X-Foo", "1", "x-FOO", "2", "X-Bar", "3")
+	assert.Equal(t, spellings, hashHeaders("x-bar", "3", "x-FOO", "2", "X-Foo", "1"), "declaration order should not count")
+	assert.NotEqual(t, spellings, hashHeaders("X-Foo", "1", "x-foo", "2", "X-Bar", "3"), "a second spelling should count")
+	assert.NotEqual(t, spellings, hashHeaders("X-FOO", "1", "x-FOO", "2", "X-Bar", "3"), "a second spelling should count")
+	assert.NotEqual(t, spellings, hashHeaders("X-Foo", "2", "x-FOO", "1", "X-Bar", "3"), "two spellings should stay apart")
+}

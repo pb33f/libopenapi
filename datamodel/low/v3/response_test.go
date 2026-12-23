@@ -5,6 +5,7 @@ package v3
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -570,4 +571,39 @@ responses:
 	}
 	assert.Equal(t, []string{"200"}, codes)
 	assert.Equal(t, "local", n.FindResponseByCode("200").Value.Description.Value)
+}
+
+func BenchmarkResponse_Hash(b *testing.B) {
+	names := []string{"X-Rate-Limit", "X-Rate-Limit-Remaining", "X-Rate-Limit-Reset", "ETag", "Location", "Retry-After"}
+	headers := "headers:\n"
+	for _, name := range names {
+		headers += "  " + name + ":\n    schema:\n      type: string\n"
+	}
+
+	for _, bm := range []struct{ name, yml string }{
+		{"mixed case headers", headers},
+		{"lower case headers", strings.ToLower(headers)},
+		{"no headers", "description: ok"},
+	} {
+		b.Run(bm.name, func(b *testing.B) {
+			var rootNode yaml.Node
+			if err := yaml.Unmarshal([]byte(bm.yml), &rootNode); err != nil {
+				b.Fatal(err)
+			}
+			root := rootNode.Content[0]
+			var r Response
+			if err := low.BuildModel(root, &r); err != nil {
+				b.Fatal(err)
+			}
+			if err := r.Build(context.Background(), nil, root, index.NewSpecIndex(&rootNode)); err != nil {
+				b.Fatal(err)
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				_ = r.Hash()
+			}
+		})
+	}
 }
