@@ -397,3 +397,132 @@ func TestMockRenderContext_CompositionBudgets(t *testing.T) {
 		})
 	}
 }
+
+func TestMockGenerator_DependentSchemasMergeWithPlainExamples(t *testing.T) {
+	mg := NewMockGenerator(JSON)
+	mg.DisableRequiredCheck()
+
+	// an example with an alias is decoded by yaml into a plain map; a dependent schema still adds to it.
+	mock, err := mg.GenerateMock(getSchema([]byte(`type: object
+properties:
+  card:
+    type: object
+    example:
+      base: &b
+        z: 1
+      copy: *b
+dependentSchemas:
+  card:
+    type: object
+    properties:
+      billing:
+        type: string
+        example: b`)), "")
+	require.NoError(t, err)
+	assert.Equal(t, `{"card":{"base":{"z":1},"copy":{"z":1},"billing":"b"}}`, string(mock))
+
+	// and a dependent schema whose own example is a plain map adds what it holds.
+	mock, err = mg.GenerateMock(getSchema([]byte(`type: object
+properties:
+  card:
+    type: object
+    properties:
+      number:
+        type: string
+        example: "4111"
+dependentSchemas:
+  card:
+    type: object
+    example:
+      base: &b
+        z: 1
+      copy: *b`)), "")
+	require.NoError(t, err)
+	assert.Equal(t, `{"card":{"number":"4111","base":{"z":1},"copy":{"z":1}}}`, string(mock))
+}
+
+func TestMockYAMLNode(t *testing.T) {
+	// every kind of value a mock holds, written exactly as the ordered map's own encoding writes it.
+	inner := newMockObject()
+	inner.Set("y", "2020-01-01")
+	inner.Set("no", "no")
+	inner.Set("", "")
+	inner.Set("lines", "one\ntwo\n")
+	inner.Set(" lead: #x", " lead: #x")
+	object := newMockObject()
+	object.Set("zulu", "123")
+	object.Set("200", 200)
+	object.Set("float", 1.0)
+	object.Set("big", 1e21)
+	object.Set("truth", true)
+	object.Set("nothing", nil)
+	object.Set("none", mockObject(nil))
+	object.Set("empty", newMockObject())
+	object.Set("emptyList", []any{})
+	object.Set("list", []any{inner, []any{"a", 1}, []any{}, nil, newMockObject()})
+	object.Set("plain", map[string]any{"z": 1, "a": []any{"x"}})
+	object.Set("constString", mockConstString("1.50"))
+	object.Set("constNumber", mockConstNumber("1.50"))
+	object.Set("alpha", inner)
+
+	node, ok := mockYAMLNode(object)
+	require.True(t, ok)
+	got, err := yaml.Marshal(node)
+	require.NoError(t, err)
+	want, err := yaml.Marshal(object)
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(got))
+	assert.Equal(t, string(want), string(NewMockGenerator(YAML).renderMockYAML(object)))
+
+	// a list of objects at the root.
+	node, ok = mockYAMLNode([]any{inner, "text"})
+	require.True(t, ok)
+	got, err = yaml.Marshal(node)
+	require.NoError(t, err)
+	want, err = yaml.Marshal([]any{inner, "text"})
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(got))
+
+	// an empty object.
+	node, ok = mockYAMLNode(newMockObject())
+	require.True(t, ok)
+	got, err = yaml.Marshal(node)
+	require.NoError(t, err)
+	assert.Equal(t, "{}\n", string(got))
+
+	// a value with no ordered object in it is left to yaml.
+	for _, value := range []any{"text", 1, nil, []any{"a", "b"}, map[string]any{"a": 1}, mockObject(nil)} {
+		_, ok = mockYAMLNode(value)
+		assert.False(t, ok)
+	}
+
+	// so is one yaml cannot encode.
+	broken := newMockObject()
+	broken.Set("fn", func() {})
+	_, ok = mockYAMLNode(broken)
+	assert.False(t, ok)
+	assert.Empty(t, NewMockGenerator(YAML).renderMockYAML(broken))
+}
+
+func TestMockGenerator_YAMLListOfObjectsKeepsOrder(t *testing.T) {
+	yg := NewMockGenerator(YAML)
+	yg.DisableRequiredCheck()
+	mock, err := yg.GenerateMock(getSchema([]byte(`type: array
+items:
+  type: object
+  properties:
+    zebra:
+      type: string
+      example: z
+    apple:
+      type: object
+      properties:
+        two:
+          type: integer
+          example: 2
+        one:
+          type: string
+          example: "1"`)), "")
+	require.NoError(t, err)
+	assert.Equal(t, "- zebra: z\n  apple:\n    two: 2\n    one: \"1\"\n", string(mock))
+}

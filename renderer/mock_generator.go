@@ -282,6 +282,11 @@ func (mg *MockGenerator) renderMockYAML(v any) []byte {
 	if v == nil {
 		return []byte("null\n")
 	}
+	// a mock made from a schema is written from nodes, so each object keeps its order.
+	if node, ok := mockYAMLNode(v); ok {
+		data, _ := yaml.Marshal(node)
+		return data
+	}
 	if _, ok := v.(yaml.Marshaler); ok {
 		data, _ := yaml.Marshal(v)
 		return data

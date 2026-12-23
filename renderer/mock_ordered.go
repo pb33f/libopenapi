@@ -105,6 +105,84 @@ func plainMockValue(value any) any {
 	return value
 }
 
+// asMockObject gives an object in a mock value as an ordered one. A plain map, which is what yaml decodes an
+// example it alone can read into, is given as a new ordered object with its names sorted. Anything else is not
+// an object.
+func asMockObject(value any) (mockObject, bool) {
+	switch object := value.(type) {
+	case mockObject:
+		return object, object != nil
+	case map[string]any:
+		ordered := newMockObject()
+		for _, name := range sortedMockKeys(object) {
+			ordered.Set(name, object[name])
+		}
+		return ordered, true
+	}
+	return nil, false
+}
+
+// mockYAMLNode gives a mock value that holds ordered objects as a yaml node, each object's names in their order.
+//
+// yaml has no ordered map of its own, and the ordered map encodes every name and value separately, to text and
+// back, again at every depth. Here the objects and lists are built as nodes directly, and all that they hold is
+// encoded by yaml once, together, so the text is the same and the work is done one time.
+//
+// A value with no ordered object in it, or one yaml cannot encode, is left for yaml to write as it always has.
+func mockYAMLNode(value any) (*yaml.Node, bool) {
+	var builder mockYAMLBuilder
+	node := builder.node(value)
+	if !builder.ordered {
+		return nil, false
+	}
+	var encoded yaml.Node
+	if err := encoded.Encode(builder.values); err != nil || len(encoded.Content) != len(builder.holes) {
+		return nil, false
+	}
+	for i, hole := range builder.holes {
+		*hole = *encoded.Content[i]
+	}
+	return node, true
+}
+
+// mockYAMLBuilder builds the nodes of objects and lists, and leaves a hole for each value yaml is to encode.
+type mockYAMLBuilder struct {
+	values  []any
+	holes   []*yaml.Node
+	ordered bool
+}
+
+func (b *mockYAMLBuilder) node(value any) *yaml.Node {
+	switch v := value.(type) {
+	case mockObject:
+		if v != nil {
+			b.ordered = true
+			node := &yaml.Node{Kind: yaml.MappingNode}
+			for name, child := range v.FromOldest() {
+				node.Content = append(node.Content, b.hole(name), b.node(child))
+			}
+			return node
+		}
+	case []any:
+		// an empty list is left to yaml, which writes it as [].
+		if len(v) > 0 {
+			node := &yaml.Node{Kind: yaml.SequenceNode}
+			for _, child := range v {
+				node.Content = append(node.Content, b.node(child))
+			}
+			return node
+		}
+	}
+	return b.hole(value)
+}
+
+func (b *mockYAMLBuilder) hole(value any) *yaml.Node {
+	hole := &yaml.Node{}
+	b.values = append(b.values, value)
+	b.holes = append(b.holes, hole)
+	return hole
+}
+
 func sortedMockKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for key := range m {

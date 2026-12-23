@@ -158,25 +158,17 @@ func (ctx *mockRenderContext) renderNumber(schema *base.Schema, key string, stru
 // properties are added in their own order, after those already there; a property named twice keeps its first
 // place and takes the later value. Anything that is not an object is reported back as not merged.
 func (ctx *mockRenderContext) mergeComposition(into mockObject, value any) (merged bool, ok bool) {
-	switch object := value.(type) {
-	case mockObject:
-		for name, child := range object.FromOldest() {
-			if !ctx.noteProperty(name) {
-				return true, false
-			}
-			into.Set(name, child)
-		}
-		return true, true
-	case map[string]any:
-		for _, name := range sortedMockKeys(object) {
-			if !ctx.noteProperty(name) {
-				return true, false
-			}
-			into.Set(name, object[name])
-		}
-		return true, true
+	object, isObject := asMockObject(value)
+	if !isObject {
+		return false, true
 	}
-	return false, true
+	for name, child := range object.FromOldest() {
+		if !ctx.noteProperty(name) {
+			return true, false
+		}
+		into.Set(name, child)
+	}
+	return true, true
 }
 
 func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, structure mockObject, depth int) bool {
@@ -273,12 +265,14 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 			if !ctx.diveIntoSchema(dependentSchemaCompiled, k, dependentSchemasMap, depth+1) {
 				return false
 			}
-			target, isObject := propertyMap.GetOrZero(k).(mockObject)
-			dependent, hasObject := dependentSchemasMap.GetOrZero(k).(mockObject)
+			target, isObject := asMockObject(propertyMap.GetOrZero(k))
+			dependent, hasObject := asMockObject(dependentSchemasMap.GetOrZero(k))
 			if isObject && hasObject {
 				for i, v := range dependent.FromOldest() {
 					target.Set(i, v)
 				}
+				// a plain map was given as a new ordered object, so the property takes it.
+				propertyMap.Set(k, target)
 			}
 		}
 	}
