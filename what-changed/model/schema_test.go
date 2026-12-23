@@ -1717,6 +1717,87 @@ components:
 	assert.Equal(t, v3.UnevaluatedItemsLabel, changes.Changes[0].Property)
 }
 
+func TestCompareSchemas_ContainsBounds(t *testing.T) {
+	const spec = `openapi: 3.1
+components:
+  schemas:
+    OK:
+      type: array
+      contains:
+        type: string`
+
+	tests := []struct {
+		name, left, right string
+		property          string
+		changeType        int
+		original, new     string
+		breaking          int
+	}{
+		{"minContains modified", "minContains: 1", "minContains: 2", v3.MinContainsLabel, Modified, "1", "2", 1},
+		{"minContains added", "", "minContains: 2", v3.MinContainsLabel, PropertyAdded, "", "2", 0},
+		{"minContains removed", "minContains: 2", "", v3.MinContainsLabel, PropertyRemoved, "2", "", 0},
+		{"minContains modified to zero", "minContains: 1", "minContains: 0", v3.MinContainsLabel, Modified, "1", "0", 1},
+		{"maxContains modified", "maxContains: 3", "maxContains: 2", v3.MaxContainsLabel, Modified, "3", "2", 1},
+		{"maxContains added", "", "maxContains: 2", v3.MaxContainsLabel, PropertyAdded, "", "2", 0},
+		{"maxContains removed", "maxContains: 2", "", v3.MaxContainsLabel, PropertyRemoved, "2", "", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Clear hash cache to ensure deterministic results in concurrent test environments
+			low.ClearHashCache()
+			leftDoc, rightDoc := test_BuildDoc(spec+"\n      "+tt.left, spec+"\n      "+tt.right)
+
+			changes := CompareSchemas(leftDoc.Components.Value.FindSchema("OK").Value,
+				rightDoc.Components.Value.FindSchema("OK").Value)
+			require.NotNil(t, changes)
+			require.Len(t, changes.GetAllChanges(), 1)
+			assert.Equal(t, tt.breaking, changes.TotalBreakingChanges())
+
+			change := changes.GetAllChanges()[0]
+			assert.Equal(t, tt.property, change.Property)
+			assert.Equal(t, tt.changeType, change.ChangeType)
+			assert.Equal(t, tt.original, change.Original)
+			assert.Equal(t, tt.new, change.New)
+		})
+	}
+}
+
+func TestCompareSchemas_ContainsBounds_CustomRule(t *testing.T) {
+	low.ClearHashCache()
+	ResetActiveBreakingRulesConfig()
+	defer ResetActiveBreakingRulesConfig()
+
+	left := `openapi: 3.1
+components:
+  schemas:
+    OK:
+      minContains: 1
+      maxContains: 3`
+
+	right := `openapi: 3.1
+components:
+  schemas:
+    OK:
+      minContains: 2
+      maxContains: 2`
+
+	SetActiveBreakingRulesConfig(&BreakingRulesConfig{
+		Schema: &SchemaRules{
+			MinContains: rule(false, false, false),
+			MaxContains: rule(false, true, false),
+		},
+	})
+
+	leftDoc, rightDoc := test_BuildDoc(left, right)
+	changes := CompareSchemas(leftDoc.Components.Value.FindSchema("OK").Value,
+		rightDoc.Components.Value.FindSchema("OK").Value)
+	require.NotNil(t, changes)
+	require.Len(t, changes.GetAllChanges(), 2)
+	for _, change := range changes.GetAllChanges() {
+		assert.Equal(t, change.Property == v3.MaxContainsLabel, change.Breaking, change.Property)
+	}
+}
+
 func TestCompareSchemas_ItemsBoolean(t *testing.T) {
 	// Clear hash cache to ensure deterministic results in concurrent test environments
 	low.ClearHashCache()

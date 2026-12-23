@@ -1097,6 +1097,28 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 	lnv = nil
 	rnv = nil
 
+	if lSchema != nil && lSchema.MaxContains.ValueNode != nil {
+		lnv = lSchema.MaxContains.ValueNode
+	}
+	if rSchema != nil && rSchema.MaxContains.ValueNode != nil {
+		rnv = rSchema.MaxContains.ValueNode
+	}
+	// MaxContains
+	addCheck(lnv, rnv, v3.MaxContainsLabel, PropMaxContains)
+	lnv = nil
+	rnv = nil
+
+	if lSchema != nil && lSchema.MinContains.ValueNode != nil {
+		lnv = lSchema.MinContains.ValueNode
+	}
+	if rSchema != nil && rSchema.MinContains.ValueNode != nil {
+		rnv = rSchema.MinContains.ValueNode
+	}
+	// MinContains
+	addCheck(lnv, rnv, v3.MinContainsLabel, PropMinContains)
+	lnv = nil
+	rnv = nil
+
 	if lSchema != nil && lSchema.MaxProperties.ValueNode != nil {
 		lnv = lSchema.MaxProperties.ValueNode
 	}
