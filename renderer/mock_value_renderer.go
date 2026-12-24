@@ -6,6 +6,8 @@ package renderer
 import (
 	"encoding/base64"
 	"fmt"
+	"math"
+	"slices"
 	"time"
 
 	"github.com/pb33f/libopenapi/datamodel/high/base"
@@ -122,14 +124,7 @@ func (wr *SchemaRenderer) renderMockNumberValue(schema *base.Schema) any {
 		return example
 	}
 
-	var minimum int64 = 1
-	var maximum int64 = 100
-	if schema.Minimum != nil {
-		minimum = int64(*schema.Minimum)
-	}
-	if schema.Maximum != nil {
-		maximum = int64(*schema.Maximum)
-	}
+	minVal, maxVal, hasBounds := mockNumberBounds(schema)
 
 	if schema.Examples != nil && len(schema.Examples) > 0 {
 		var renderedExample any
@@ -141,18 +136,73 @@ func (wr *SchemaRenderer) renderMockNumberValue(schema *base.Schema) any {
 		return renderedExample
 	}
 
+	minInt := int64(math.Ceil(minVal))
+	maxInt := int64(math.Floor(maxVal))
+
 	switch schema.Format {
 	case floatType:
-		return wr.rand.Float32()
+		if !hasBounds {
+			return wr.rand.Float32()
+		}
+		return float32(wr.randomFloatInRange(minVal, maxVal))
 	case doubleType:
-		return wr.rand.Float64()
+		if !hasBounds {
+			return wr.rand.Float64()
+		}
+		return wr.randomFloatInRange(minVal, maxVal)
 	case int32Type:
-		return int(wr.RandomInt(minimum, maximum))
+		return int(wr.RandomInt(minInt, maxInt))
 	case bigIntType:
-		return wr.RandomInt(minimum, maximum)
+		return wr.RandomInt(minInt, maxInt)
 	case decimalType:
-		return wr.RandomFloat64()
+		if !hasBounds {
+			return wr.RandomFloat64()
+		}
+		return wr.randomFloatInRange(minVal, maxVal)
 	default:
-		return wr.RandomInt(minimum, maximum)
+		if !slices.Contains(schema.Type, integerType) && hasFractionalNumberBounds(schema) {
+			return wr.randomFloatInRange(minVal, maxVal)
+		}
+		return wr.RandomInt(minInt, maxInt)
 	}
+}
+
+func mockNumberBounds(schema *base.Schema) (float64, float64, bool) {
+	hasMin := schema.Minimum != nil
+	hasMax := schema.Maximum != nil
+	if !hasMin && !hasMax {
+		return 1, 100, false
+	}
+	minVal := 1.0
+	maxVal := 100.0
+	if hasMin {
+		minVal = *schema.Minimum
+	}
+	if hasMax {
+		maxVal = *schema.Maximum
+	}
+	if hasMin && !hasMax && minVal >= maxVal {
+		maxVal = minVal + 100
+	}
+	if hasMax && !hasMin && maxVal <= minVal {
+		minVal = maxVal - 100
+	}
+	return minVal, maxVal, true
+}
+
+func hasFractionalNumberBounds(schema *base.Schema) bool {
+	if schema.Minimum != nil && math.Trunc(*schema.Minimum) != *schema.Minimum {
+		return true
+	}
+	if schema.Maximum != nil && math.Trunc(*schema.Maximum) != *schema.Maximum {
+		return true
+	}
+	return false
+}
+
+func (wr *SchemaRenderer) randomFloatInRange(minVal, maxVal float64) float64 {
+	if maxVal <= minVal {
+		return minVal
+	}
+	return minVal + wr.rand.Float64()*(maxVal-minVal)
 }
