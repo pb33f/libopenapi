@@ -450,11 +450,25 @@ func schemaRefTarget(proxy *base.SchemaProxy) (ref string, hasSiblings bool, ok 
 	return "", false, false
 }
 
-func siblingOverlayProxy(proxy *base.SchemaProxy, hasSiblings bool) *base.SchemaProxy {
-	var node *yaml.Node
-	if hasSiblings {
-		node = proxy.GetTransformedRefSiblingSchema()
+// compareAddedSiblings compares an unchanged $ref that has sibling keywords on one side only. The bare side is
+// treated as having no keywords, and both copies are bound to their authored nodes so each change keeps its uses.
+func (c *schemaComparison) compareAddedSiblings(l, r *base.SchemaProxy) *SchemaChanges {
+	left, right := siblingOverlayProxy(l), siblingOverlayProxy(r)
+	prior := c.authored
+	if c.indexes != nil {
+		sources := make(map[*yaml.Node]*yaml.Node)
+		c.bindSiblings(sources, l, left.GetValueNode())
+		c.bindSiblings(sources, r, right.GetValueNode())
+		c.authored = sources
 	}
+	changes := c.compareSchemas(left, right)
+	c.authored = prior
+	return changes
+}
+
+// siblingOverlayProxy builds a schema from only the keywords beside a $ref, which is empty for a bare $ref.
+func siblingOverlayProxy(proxy *base.SchemaProxy) *base.SchemaProxy {
+	node := proxy.GetTransformedRefSiblingSchema()
 	if node == nil {
 		node = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	}
@@ -497,11 +511,8 @@ func (c *schemaComparison) compareSchemaPair(l, r *base.SchemaProxy, distinct bo
 
 	if l != nil && r != nil {
 		if lRef, lSiblings, lOK := schemaRefTarget(l); lOK {
-			if rRef, rSiblings, rOK := schemaRefTarget(r); rOK && (lSiblings || rSiblings) && lRef == rRef {
-				return c.compareSchemas(
-					siblingOverlayProxy(l, lSiblings),
-					siblingOverlayProxy(r, rSiblings),
-				)
+			if rRef, rSiblings, rOK := schemaRefTarget(r); rOK && lSiblings != rSiblings && lRef == rRef {
+				return c.compareAddedSiblings(l, r)
 			}
 		}
 

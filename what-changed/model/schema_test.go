@@ -7816,9 +7816,10 @@ components:
 	require.NotNil(t, changes)
 	assert.Equal(t, 1, changes.TotalChanges())
 	assert.Equal(t, 1, changes.TotalBreakingChanges())
-	assert.Equal(t, v3.RequiredLabel, changes.Changes[0].Property)
-	assert.Equal(t, PropertyAdded, changes.Changes[0].ChangeType)
-	assert.True(t, changes.Changes[0].Breaking)
+	change := changes.GetAllChanges()[0]
+	assert.Equal(t, v3.RequiredLabel, change.Property)
+	assert.Equal(t, PropertyAdded, change.ChangeType)
+	assert.True(t, change.Breaking)
 }
 
 func TestCompareSchemas_RefWithSiblings_DifferentRefStopsAtRef(t *testing.T) {
