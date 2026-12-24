@@ -785,7 +785,7 @@ func IsNodeStringValue(node *yaml.Node) bool {
 		return false
 	}
 	n := NodeAlias(node)
-	return n.Tag == "!!str"
+	return n != nil && n.Tag == "!!str" && !overflowNumber(n)
 }
 
 // IsNodeIntValue will check if a node is an int value
@@ -803,7 +803,17 @@ func IsNodeFloatValue(node *yaml.Node) bool {
 		return false
 	}
 	n := NodeAlias(node)
-	return n.Tag == "!!float"
+	return n.Tag == "!!float" || overflowNumber(n)
+}
+
+// the YAML resolver can only construct a string for an out-of-range
+// exponent. Quoted strings and explicit tags are never numeric tokens.
+func overflowNumber(n *yaml.Node) bool {
+	if n.Tag != "!!str" || n.Style != 0 || len(n.Value) < 5 || (n.Value[0] != '-' && (n.Value[0] < '0' || n.Value[0] > '9')) {
+		return false
+	}
+	f, _ := strconv.ParseFloat(n.Value, 64)
+	return math.IsInf(f, 0) && json.Valid([]byte(n.Value))
 }
 
 // IsNodeNumberValue will check if a node can be parsed as a float value.

@@ -180,7 +180,6 @@ func TestRequiredNeedsExclusiveUseInBothDocuments(t *testing.T) {
 		{"new shared", usageResponseOnly, usageShared},
 		{"old unused", usageUnused, usageResponseOnly},
 		{"new unused", usageResponseOnly, usageUnused},
-		{"callback", usageCallback, usageCallback},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requireEntryBreaking(t, usageSpec(tc.left, usageWidget("name")), usageSpec(tc.right, usageWidget("name, id")), true)
@@ -212,9 +211,16 @@ func TestRequiredConservativeSchemaContexts(t *testing.T) {
 	}
 }
 
-func TestRequiredDocumentFallbacks(t *testing.T) {
+func TestRequiredProviderInitiatedRequests(t *testing.T) {
 	const webhook = "\nwebhooks:\n  incoming:\n    post:\n" + usageRequestOnly
-	requireEntryBreaking(t, usageSpec(usageResponseOnly, usageWidget("name"))+webhook, usageSpec(usageResponseOnly, usageWidget("name, id"))+webhook, true)
+	for _, spec := range []string{usageSpec(usageResponseOnly, usageWidget("name")) + webhook, usageSpec(usageCallback, usageWidget("name"))} {
+		next := strings.Replace(spec, "required: [name]", "required: [name, id]", 1)
+		requireEntryBreaking(t, spec, next, false)
+		requireEntryBreaking(t, next, spec, true)
+	}
+}
+
+func TestRequiredDocumentFallbacks(t *testing.T) {
 	l := buildSchemaProxyFromYAML(t, "type: object\nrequired: [name]")
 	r := buildSchemaProxyFromYAML(t, "type: object\nrequired: [name, id]")
 	assert.Equal(t, 1, CompareSchemas(l, r).TotalBreakingChanges())
@@ -382,4 +388,172 @@ func TestRequiredNewPatternInClosedResponse(t *testing.T) {
 	old := usageSpec(usageResponseOnly, `    Widget: {type: object, additionalProperties: false, properties: {name: {type: string}}, required: [name]}`)
 	next := strings.Replace(old, "required: [name]", "patternProperties: {'^id$': {type: string}}, required: [name, id]", 1)
 	requireEntryBreaking(t, old, next, true)
+}
+
+func TestSameNameParametersKeepTheirLocations(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info: {title: ledger, version: '1'}
+paths:
+  /ledger:
+    %s
+    post:
+      %s
+      responses: {'200': {description: OK}}`
+	const query = `{name: amount, in: query, schema: {type: integer, maximum: 10}}`
+	const header = `{name: amount, in: header, schema: {type: integer, maximum: 12}}`
+	for _, pathLevel := range []bool{false, true} {
+		doc := func(params ...string) string {
+			list := "parameters: [" + strings.Join(params, ", ") + "]"
+			if pathLevel {
+				return fmt.Sprintf(spec, list, "")
+			}
+			return fmt.Sprintf(spec, "", list)
+		}
+		left := doc(query, header)
+		require.Nil(t, compareUsageDocuments(t, left, doc(header, query)))
+		changed := compareUsageDocuments(t, left, doc(header, strings.Replace(query, "10", "9", 1)))
+		require.NotNil(t, changed)
+		require.Equal(t, 1, changed.TotalChanges())
+		require.Equal(t, 1, changed.TotalBreakingChanges())
+		u := changed.GetAllChanges()[0].GetUses()
+		require.Len(t, u, 1)
+		require.Contains(t, u[0].Identity, "/parameters/query=amount/")
+		both := compareUsageDocuments(t, left, strings.NewReplacer("10", "9", "12", "9").Replace(left))
+		require.Equal(t, 2, both.TotalChanges())
+		require.Equal(t, 2, both.TotalBreakingChanges())
+		require.Equal(t, 1, compareUsageDocuments(t, left, doc(header)).TotalChanges())
+		require.Equal(t, 1, compareUsageDocuments(t, doc(query), left).TotalChanges())
+	}
+}
+
+// buildSchemaUsage isolates the legacy direction walk from graph construction.
+func buildSchemaUsage(idx *index.SpecIndex) schemaUsage { return walkSchemaUsage(idx, nil) }
+
+func TestRequiredDiscriminatorScope(t *testing.T) {
+	pet := "\n    Pet: {type: object, discriminator: {propertyName: kind}, properties: {kind: {type: string}}}"
+	paths := usageResponseOnly + "\n  /pets:\n    post:\n" + strings.ReplaceAll(usageResponseOnly, "Widget", "Pet")
+	a := usageSpec(paths, usageWidget("name")+pet)
+	b := usageSpec(paths, usageWidget("name, id")+pet)
+	require.Empty(t, buildSchemaUsage(buildUsageDocument(t, a).Index), "the direction-only walk cannot prove discriminator scope")
+	change := compareUsageDocuments(t, a, b).GetAllChanges()[0]
+	require.False(t, change.Breaking)
+	require.Equal(t, EffectNarrowed, change.GetUses()[0].Effect)
+}
+
+func TestScopeRemovalKeepsRevisedRequirementIndex(t *testing.T) {
+	const doc = "openapi: 3.1.0\ninfo: {title: api, version: '1'}\npaths: {}\nsecurity: "
+	for _, tail := range []string{"", ", apiKey: []"} {
+		admin := "{oauth: [admin]" + tail + "}"
+		left := doc + "[{oauth: [read, write]}, " + admin + "]"
+		right := doc + "[" + admin + ", {oauth: [read]}]"
+		changes := compareUsageDocuments(t, left, right).GetAllChanges()
+		require.Len(t, changes, 1)
+		require.Equal(t, "write", changes[0].Original)
+		require.Equal(t, new(1), changes[0].SecurityRequirementIndex)
+	}
+}
+
+func TestRepeatedSecurityAlternativesKeepRemovalSlots(t *testing.T) {
+	const doc = "openapi: 3.1.0\ninfo: {title: api, version: '1'}\npaths: {}\nsecurity: "
+	changes := compareUsageDocuments(t, doc+"[{oauth: [read]}, {key: []}, {oauth: [write]}]", doc+"[{key: []}]").GetAllChanges()
+	require.Len(t, changes, 2)
+	require.Equal(t, new(0), changes[0].SecurityRequirementIndex)
+	require.Equal(t, new(2), changes[1].SecurityRequirementIndex)
+}
+
+func TestUnrelatedResourceCannotChangeRequiredDirection(t *testing.T) {
+	for _, schema := range []string{
+		"{$id: 'https://example.com/other'}", "{$dynamicRef: '#other'}", "{$recursiveRef: '#'}",
+		"{$dynamicRef: '#missing%'}", "{$dynamicRef: 'bad%'}", "{$dynamicRef: '#/components/schemas/Missing'}",
+		"{$id: 'urn:catalog', $dynamicRef: '#/components/schemas/Widget'}",
+		"{<<: &other {type: object}}", "{$ref: './other.yaml'}",
+	} {
+		other := strings.Replace(usageResponseOnly, "{$ref: '#/components/schemas/Widget'}", schema, 1)
+		for _, first := range []bool{false, true} {
+			a, b := usageResponseOnly, other
+			if first {
+				a, b = b, a
+			}
+			doc := func(required string) *v3.Document {
+				api := usageSpec(a+"\n  /other:\n    post:\n"+b, usageWidget(required))
+				return namedContractDocument(t, api, map[string]string{"other.yaml": "type: object"})
+			}
+			ch := CompareDocuments(doc("name"), doc("name, id")).GetAllChanges()[0]
+			require.False(t, ch.Breaking, schema)
+			require.Equal(t, narrower, ch.GetUses()[0].Effect)
+		}
+	}
+}
+
+func TestDroppedUnionReplayIgnoresUnrelatedDiscriminator(t *testing.T) {
+	const ref = "{$ref: '#/components/schemas/Widget'}"
+	sibling := strings.Replace(usageResponseOnly, ref, "{$ref: '#/components/schemas/Dummy', properties: {x: {oneOf: ["+ref+", {type: integer}]}}}", 1)
+	other := strings.Replace(usageResponseOnly, ref, "{<<: &base {type: object}, discriminator: {propertyName: kind}}", 1)
+	for _, first := range []bool{false, true} {
+		if first {
+			sibling, other = other, sibling
+		}
+		cfg := datamodel.NewDocumentConfiguration()
+		cfg.TransformSiblingRefs = false
+		doc := namedContractDocumentWithConfig(t, usageSpec(sibling+"\n  /other:\n    post:\n"+other, usageWidget("name")+"\n    Dummy: {type: object}"), nil, cfg)
+		g := indexContract(doc.Index)
+		require.Equal(t, sharedSchema, g.direction(doc.Components.Value.FindSchema("Widget").Value))
+		g.release()
+	}
+}
+
+func TestRequiredDynamicFallbackCannotProveResponseOnly(t *testing.T) {
+	for _, tc := range []struct{ keyword, target, anchor string }{
+		{"$dynamicRef", "#/components/schemas/Widget", ""},
+		{"$recursiveRef", "#/components/schemas/Widget", ""},
+		{"$dynamicRef", "#Widget", "\n      $dynamicAnchor: Widget"},
+		{"$dynamicRef", "#%57idget", "\n      $anchor: Widget"},
+		{"$dynamicRef", "https://example.test/Widget", "\n      $id: https://example.test/Widget"},
+		{"$dynamicRef", "#Widget", "\n      $anchor: Widget"},
+	} {
+		op := strings.Replace(usageShared, "$ref: '#/components/schemas/Widget'", tc.keyword+": '"+tc.target+"'", 1)
+		before := usageSpec(op, usageWidget("name")+tc.anchor)
+		ch := compareUsageDocuments(t, before, strings.Replace(before, "required: [name]", "required: [name, id]", 1)).GetAllChanges()[0]
+		require.True(t, ch.Breaking, tc.target)
+		uses := ch.GetUses()
+		require.Len(t, uses, 2)
+		require.Equal(t, FlowInput, uses[0].Flow)
+		require.Equal(t, unknownEffect, uses[0].Effect)
+		require.Equal(t, FlowOutput, uses[1].Flow)
+	}
+}
+
+func TestDynamicFallbackRespectsResourceBoundaries(t *testing.T) {
+	const other = "    Other: {$id: 'https://example.test/other', $dynamicAnchor: Widget}"
+	widget := usageWidget("name") + "\n      $dynamicAnchor: Widget"
+	op := strings.Replace(usageShared, "$ref: '#/components/schemas/Widget'", "$dynamicRef: '#Widget'", 1)
+	for _, schemas := range []string{widget + "\n" + other, other + "\n" + widget} {
+		before := usageSpec(op, schemas)
+		ch := compareUsageDocuments(t, before, strings.Replace(before, "required: [name]", "required: [name, id]", 1)).GetAllChanges()[0]
+		require.True(t, ch.Breaking)
+		require.Len(t, ch.GetUses(), 2)
+	}
+}
+
+func TestDuplicateSecurityAlternativesAreIdempotent(t *testing.T) {
+	for _, prefix := range []string{
+		"openapi: 3.1.0\ninfo: {title: api, version: '1'}\npaths: {}\nsecurity: ",
+		"openapi: 3.1.0\ninfo: {title: api, version: '1'}\npaths:\n  /pets:\n    get:\n      responses: {}\n      security: ",
+	} {
+		single := prefix + "[{oauth: [read, write]}]"
+		repeat := prefix + "[{oauth: [read, write]}, {oauth: [write, read]}]"
+		require.Nil(t, compareUsageDocuments(t, single, repeat))
+		require.Nil(t, compareUsageDocuments(t, repeat, single))
+		joined := prefix + "[{oauth: [read, write]}, {oauth: ['read|write']}]"
+		removed := compareUsageDocuments(t, joined, single)
+		require.NotNil(t, removed)
+		require.Equal(t, 1, removed.TotalBreakingChanges())
+		require.Equal(t, new(1), removed.GetAllChanges()[0].SecurityRequirementIndex)
+		require.Equal(t, 1, compareUsageDocuments(t, single, joined).TotalChanges())
+		mixed := repeat[:len(repeat)-1] + ", {oauth: [admin]}, {oauth: [admin]}]"
+		for _, changes := range []*DocumentChanges{compareUsageDocuments(t, single, mixed), compareUsageDocuments(t, mixed, single)} {
+			require.Equal(t, 1, changes.TotalChanges())
+			require.Equal(t, new(2), changes.GetAllChanges()[0].SecurityRequirementIndex)
+		}
+	}
 }

@@ -51,6 +51,9 @@ type BreakingRulesConfig struct {
 	Link                *LinkRules                `json:"link,omitempty" yaml:"link,omitempty"`
 	Example             *ExampleRules             `json:"example,omitempty" yaml:"example,omitempty"`
 
+	// The public defaults are mutable. Preserve the original action pointers
+	// and values for rules whose verdict depends on the point of use.
+	inherited map[string]defaultActions
 	ruleCache map[string]*BreakingChangeRule
 	cacheOnce sync.Once
 }
@@ -94,6 +97,32 @@ func (c *BreakingRulesConfig) Merge(override *BreakingRulesConfig) {
 	}
 
 	c.invalidateCache()
+	// Keep the origin of each inherited action with this configuration.
+	// A later reset of the package defaults must not turn it into an override.
+	if len(override.inherited) == 0 {
+		return
+	}
+	rules := c.directionalRules()
+	for name, incoming := range override.inherited {
+		rule := rules[name]
+		if rule == nil {
+			continue
+		}
+		if c.inherited == nil {
+			c.inherited = make(map[string]defaultActions, len(override.inherited))
+		}
+		base := c.inherited[name]
+		if rule.Added == incoming.rule.Added && rule.Added != nil {
+			base.rule.Added, base.added = rule.Added, incoming.added
+		}
+		if rule.Removed == incoming.rule.Removed && rule.Removed != nil {
+			base.rule.Removed, base.removed = rule.Removed, incoming.removed
+		}
+		if rule.Modified == incoming.rule.Modified && rule.Modified != nil {
+			base.rule.Modified, base.modified = rule.Modified, incoming.modified
+		}
+		c.inherited[name] = base
+	}
 }
 
 // IsBreaking looks up whether a change is breaking based on the component, property, and change type.

@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
 	v2 "github.com/pb33f/libopenapi/datamodel/low/v2"
@@ -122,7 +121,7 @@ func (o *OperationChanges) TotalBreakingChanges() int {
 	for k := range o.ServerChanges {
 		c += o.ServerChanges[k].TotalBreakingChanges()
 	}
-	return c
+	return c + o.ExtensionChanges.TotalBreakingChanges()
 }
 
 // check for properties shared between operations objects.
@@ -230,27 +229,12 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 			lParams := lParamsUntyped.Value.([]low.ValueReference[*v2.Parameter])
 			rParams := rParamsUntyped.Value.([]low.ValueReference[*v2.Parameter])
 
-			lv := make(map[string]*v2.Parameter, len(lParams))
-			rv := make(map[string]*v2.Parameter, len(rParams))
-			lRefs := make(map[string]*low.ValueReference[*v2.Parameter], len(lParams))
-			rRefs := make(map[string]*low.ValueReference[*v2.Parameter], len(rParams))
-
-			for i := range lParams {
-				s := lParams[i].Value.Name.Value
-				lv[s] = lParams[i].Value
-				lRefs[s] = &lParams[i] // Keep the reference wrapper
-			}
-			for i := range rParams {
-				s := rParams[i].Value.Name.Value
-				rv[s] = rParams[i].Value
-				rRefs[s] = &rParams[i] // Keep the reference wrapper
-			}
-
+			lRefs, rRefs := parameterIndexes(lParams, rParams)
 			var paramChanges []*ParameterChanges
-			for n := range lv {
-				if _, ok := rv[n]; ok {
-					if !low.AreEqual(lv[n], rv[n]) {
-						ch := d.compareParameters(lv[n], rv[n])
+			for n := range lRefs {
+				if _, ok := rRefs[n]; ok {
+					if !low.AreEqual(lRefs[n].Value, rRefs[n].Value) {
+						ch := d.compareParameters(lRefs[n].Value, rRefs[n].Value)
 						if ch != nil {
 							// Preserve reference information if this parameter is a $ref
 							PreserveParameterReference(lRefs, rRefs, n, ch)
@@ -260,15 +244,15 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 					continue
 				}
 				CreateChange(&changes, ObjectRemoved, v3.ParametersLabel,
-					lv[n].Name.ValueNode, nil, BreakingRemoved(CompOperation, PropParameters), lv[n],
+					lRefs[n].Value.Name.ValueNode, nil, BreakingRemoved(CompOperation, PropParameters), lRefs[n].Value,
 					nil)
 
 			}
-			for n := range rv {
-				if _, ok := lv[n]; !ok {
+			for n := range rRefs {
+				if _, ok := lRefs[n]; !ok {
 					CreateChange(&changes, ObjectAdded, v3.ParametersLabel,
-						nil, rv[n].Name.ValueNode, rv[n].Required.Value, nil,
-						rv[n])
+						nil, rRefs[n].Value.Name.ValueNode, rRefs[n].Value.Required.Value, nil,
+						rRefs[n].Value)
 				}
 			}
 			oc.ParameterChanges = paramChanges
@@ -339,27 +323,12 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 			lParams := lParamsUntyped.Value.([]low.ValueReference[*v3.Parameter])
 			rParams := rParamsUntyped.Value.([]low.ValueReference[*v3.Parameter])
 
-			lv := make(map[string]*v3.Parameter, len(lParams))
-			rv := make(map[string]*v3.Parameter, len(rParams))
-			lRefs := make(map[string]*low.ValueReference[*v3.Parameter], len(lParams))
-			rRefs := make(map[string]*low.ValueReference[*v3.Parameter], len(rParams))
-
-			for i := range lParams {
-				s := lParams[i].Value.Name.Value
-				lv[s] = lParams[i].Value
-				lRefs[s] = &lParams[i] // Keep the reference wrapper
-			}
-			for i := range rParams {
-				s := rParams[i].Value.Name.Value
-				rv[s] = rParams[i].Value
-				rRefs[s] = &rParams[i] // Keep the reference wrapper
-			}
-
+			lRefs, rRefs := parameterIndexes(lParams, rParams)
 			var paramChanges []*ParameterChanges
-			for n := range lv {
-				if _, ok := rv[n]; ok {
-					if !low.AreEqual(lv[n], rv[n]) {
-						ch := d.compareParameters(lv[n], rv[n])
+			for n := range lRefs {
+				if _, ok := rRefs[n]; ok {
+					if !low.AreEqual(lRefs[n].Value, rRefs[n].Value) {
+						ch := d.compareParameters(lRefs[n].Value, rRefs[n].Value)
 						if ch != nil {
 							// Preserve reference information if this parameter is a $ref
 							PreserveParameterReference(lRefs, rRefs, n, ch)
@@ -369,21 +338,21 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 					continue
 				}
 				CreateChange(&changes, ObjectRemoved, v3.ParametersLabel,
-					lv[n].Name.ValueNode, nil, BreakingRemoved(CompOperation, PropParameters), lv[n],
+					lRefs[n].Value.Name.ValueNode, nil, BreakingRemoved(CompOperation, PropParameters), lRefs[n].Value,
 					nil)
 
 			}
-			for n := range rv {
-				if _, ok := lv[n]; !ok {
+			for n := range rRefs {
+				if _, ok := lRefs[n]; !ok {
 					// Check configurable breaking rules first
 					breaking := BreakingAdded(CompOperation, PropParameters)
 					// If config doesn't say breaking, fall back to semantic check (required parameter)
 					if !breaking {
-						breaking = rv[n].Required.Value
+						breaking = rRefs[n].Value.Required.Value
 					}
 					CreateChange(&changes, ObjectAdded, v3.ParametersLabel,
-						nil, rv[n].Name.ValueNode, breaking, nil,
-						rv[n])
+						nil, rRefs[n].Value.Name.ValueNode, breaking, nil,
+						rRefs[n].Value)
 				}
 			}
 			oc.ParameterChanges = paramChanges
@@ -436,7 +405,7 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 		// callbacks - use CheckMapForChangesWithNilSupport to properly populate CallbackChanges
 		// for added/removed callbacks, enabling proper tree hierarchy rendering
 		oc.CallbackChanges = CheckMapForChangesWithNilSupport(lOperation.Callbacks.Value, rOperation.Callbacks.Value,
-			&changes, v3.CallbacksLabel, CompareCallback)
+			&changes, v3.CallbacksLabel, d.compareCallback)
 
 		// servers
 		oc.ServerChanges = checkServers(lOperation.Servers, rOperation.Servers, CompOperation, PropServers)
@@ -445,6 +414,9 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 	}
 	CheckProperties(props)
 	oc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(oc) {
+		return nil
+	}
 	return oc
 }
 
@@ -536,25 +508,48 @@ func checkServers(lServers, rServers low.NodeReference[[]low.ValueReference[*v3.
 func checkSecurity(lSecurity, rSecurity low.NodeReference[[]low.ValueReference[*base.SecurityRequirement]],
 	changes *[]*Change, oc any,
 ) {
-	lv := make(map[string]*base.SecurityRequirement, len(lSecurity.Value))
-	rv := make(map[string]*base.SecurityRequirement, len(rSecurity.Value))
-	lvn := make(map[string]*yaml.Node, len(lSecurity.Value))
-	rvn := make(map[string]*yaml.Node, len(rSecurity.Value))
-
-	for i := range lSecurity.Value {
-		keys := lSecurity.Value[i].Value.GetKeys()
-		sort.Strings(keys)
-		s := strings.Join(keys, "|")
-		lv[s] = lSecurity.Value[i].Value
-		lvn[s] = lSecurity.Value[i].ValueNode
-
+	// alternatives are ORed. Keep the first authored index of each distinct
+	// alternative, including those with the same schemes but different scopes.
+	key := func(r *base.SecurityRequirement) string {
+		names := r.GetKeys()
+		sort.Strings(names)
+		return strings.Join(names, "|")
 	}
-	for i := range rSecurity.Value {
-		keys := rSecurity.Value[i].Value.GetKeys()
-		sort.Strings(keys)
-		s := strings.Join(keys, "|")
-		rv[s] = rSecurity.Value[i].Value
-		rvn[s] = rSecurity.Value[i].ValueNode
+	type alternative struct {
+		schemes string
+		hash    uint64
+	}
+	exact := make(map[alternative]int, len(rSecurity.Value))
+	matched := make([]bool, len(rSecurity.Value))
+	for i, entry := range rSecurity.Value {
+		id := alternative{key(entry.Value), entry.Value.Hash()}
+		if _, duplicate := exact[id]; duplicate {
+			matched[i] = true
+			continue
+		}
+		exact[id] = i
+	}
+	var unmatched []int
+	for i, entry := range lSecurity.Value {
+		id := alternative{key(entry.Value), entry.Value.Hash()}
+		if j, seen := exact[id]; seen {
+			if j >= 0 {
+				matched[j] = true
+			}
+			continue
+		}
+		exact[id] = -1 // only on the left
+		unmatched = append(unmatched, i)
+	}
+	// pair edited alternatives in source order after reserving exact matches.
+	indices := make(map[string][]int)
+	if len(unmatched) > 0 {
+		for i, entry := range rSecurity.Value {
+			if !matched[i] {
+				name := key(entry.Value)
+				indices[name] = append(indices[name], i)
+			}
+		}
 	}
 
 	// Determine breaking rules based on type (zero allocations using type switch)
@@ -569,40 +564,36 @@ func checkSecurity(lSecurity, rSecurity low.NodeReference[[]low.ValueReference[*
 	}
 
 	var secChanges []*SecurityRequirementChanges
-	for n := range lv {
-		if _, ok := rv[n]; ok {
-			if !low.AreEqual(lv[n], rv[n]) {
-				ch := CompareSecurityRequirement(lv[n], rv[n])
-				if ch != nil {
-					secChanges = append(secChanges, ch)
+	for _, i := range unmatched {
+		entry := lSecurity.Value[i]
+		name := key(entry.Value)
+		if candidates := indices[name]; len(candidates) > 0 {
+			j := candidates[0]
+			indices[name] = candidates[1:]
+			matched[j] = true
+			if ch := CompareSecurityRequirement(entry.Value, rSecurity.Value[j].Value); ch != nil {
+				for _, change := range ch.GetAllChanges() {
+					change.SecurityRequirementIndex = &j
 				}
+				secChanges = append(secChanges, ch)
 			}
 			continue
 		}
-		// Whole security requirement was removed - create SecurityRequirementChanges
-		// so it appears under "Security Requirements" section
-		schemeNames := strings.Join(lv[n].GetKeys(), ", ")
-
-		var reqChanges []*Change
-		CreateChange(&reqChanges, ObjectRemoved, schemeNames,
-			lvn[n], nil, removedBreaking, lv[n], nil)
-		secChanges = append(secChanges, &SecurityRequirementChanges{
-			PropertyChanges: NewPropertyChanges(reqChanges),
-		})
+		var edits []*Change
+		CreateChange(&edits, ObjectRemoved, strings.Join(entry.Value.GetKeys(), ", "), entry.ValueNode, nil, removedBreaking, entry.Value, nil)
+		edits[0].SecurityRequirementIndex = &i
+		secChanges = append(secChanges, &SecurityRequirementChanges{PropertyChanges: NewPropertyChanges(edits)})
 	}
-	for n := range rv {
-		if _, ok := lv[n]; !ok {
-			// Whole security requirement was added - create SecurityRequirementChanges
-			// so it appears under "Security Requirements" section
-			schemeNames := strings.Join(rv[n].GetKeys(), ", ")
-
-			var reqChanges []*Change
-			CreateChange(&reqChanges, ObjectAdded, schemeNames,
-				nil, rvn[n], addedBreaking, nil, rv[n])
-			secChanges = append(secChanges, &SecurityRequirementChanges{
-				PropertyChanges: NewPropertyChanges(reqChanges),
-			})
+	for j, entry := range rSecurity.Value {
+		if matched[j] {
+			continue
 		}
+		var edits []*Change
+		CreateChange(&edits, ObjectAdded, strings.Join(entry.Value.GetKeys(), ", "), nil, entry.ValueNode, addedBreaking, nil, entry.Value)
+		for _, change := range edits {
+			change.SecurityRequirementIndex = &j
+		}
+		secChanges = append(secChanges, &SecurityRequirementChanges{PropertyChanges: NewPropertyChanges(edits)})
 	}
 
 	// Assign to correct type using type switch (zero allocations)

@@ -162,3 +162,20 @@ func TestCheckEnumForDuplicates_SharedAliases(t *testing.T) {
 	require.Len(t, duplicates, 1)
 	require.Same(t, alias, duplicates[0])
 }
+
+func TestJSONValueIDsOverflowingExponent(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(`[1e400, 10e399, "1e400", 1e9999999, !!str 1e400, 01e400]`), &doc))
+	values := doc.Content[0].Content
+	ids := JSONValueIDs(values)
+	require.NotZero(t, ids[0])
+	require.Equal(t, ids[0], ids[1])
+	require.NotEqual(t, ids[0], ids[2])
+	require.Zero(t, ids[3])
+	require.Equal(t, ids[2], ids[4])
+	require.False(t, IsNodeStringValue(values[0]))
+	require.True(t, IsNodeNumberValue(values[0]))
+	require.True(t, IsNodeStringValue(values[2]))
+	require.True(t, IsNodeStringValue(values[4]))
+	require.False(t, IsNodeFloatValue(values[5]), "invalid JSON numbers must stay text")
+}

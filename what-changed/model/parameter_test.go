@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"github.com/pb33f/testify/require"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -1105,5 +1107,18 @@ func TestCompareParameters_V3_ExplodePresence(t *testing.T) {
 				assert.Equal(t, tc.changeType, changes.GetAllChanges()[0].ChangeType)
 			}
 		})
+	}
+}
+
+func TestParameterEditsRetainLocation(t *testing.T) {
+	base := usageSpec(usageRequestOnly, "    Widget: {type: string}")
+	doc := func(params string) string {
+		return strings.Replace(base, "      responses:", "      parameters: [{in: query, name: offset, schema: {type: integer}}"+params+"]\n      responses:", 1)
+	}
+	const siblings = ", {in: query, name: amount, schema: {type: integer}}, {in: header, name: amount, schema: {type: integer}}"
+	for _, sides := range [][2]string{{doc(""), doc(siblings)}, {doc(siblings), doc("")}} {
+		rows := compareUsageDocuments(t, sides[0], sides[1]).GetAllChanges()
+		require.Len(t, rows, 2)
+		require.ElementsMatch(t, []string{"header", "query"}, []string{rows[0].ParameterIn, rows[1].ParameterIn})
 	}
 }

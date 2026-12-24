@@ -5,6 +5,7 @@ package base
 
 import (
 	"hash/maphash"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/index"
 	"github.com/pb33f/libopenapi/orderedmap"
+	"github.com/pb33f/libopenapi/utils"
 )
 
 // Hash will generate a stable hash of the SchemaDynamicValue
@@ -99,13 +101,13 @@ func (s *Schema) hashProperties(h *maphash.Hash) {
 		low.HashString(h, "title", s.Title.Value)
 	}
 	if !s.MultipleOf.IsEmpty() {
-		hashSchemaFloat(h, "multipleOf", s.MultipleOf.Value)
+		hashSchemaNumber(h, "multipleOf", s.MultipleOf.Value, s.MultipleOf.ValueNode)
 	}
 	if !s.Maximum.IsEmpty() {
-		hashSchemaFloat(h, "maximum", s.Maximum.Value)
+		hashSchemaNumber(h, "maximum", s.Maximum.Value, s.Maximum.ValueNode)
 	}
 	if !s.Minimum.IsEmpty() {
-		hashSchemaFloat(h, "minimum", s.Minimum.Value)
+		hashSchemaNumber(h, "minimum", s.Minimum.Value, s.Minimum.ValueNode)
 	}
 	if !s.MaxLength.IsEmpty() {
 		hashSchemaInt(h, "maxLength", s.MaxLength.Value)
@@ -168,13 +170,13 @@ func (s *Schema) hashProperties(h *maphash.Hash) {
 		hashSchemaBool(h, "exclusiveMaximum", s.ExclusiveMaximum.Value.A)
 	}
 	if !s.ExclusiveMaximum.IsEmpty() && s.ExclusiveMaximum.Value.IsB() {
-		hashSchemaFloat(h, "exclusiveMaximum", s.ExclusiveMaximum.Value.B)
+		hashSchemaNumber(h, "exclusiveMaximum", s.ExclusiveMaximum.Value.B, s.ExclusiveMaximum.ValueNode)
 	}
 	if !s.ExclusiveMinimum.IsEmpty() && s.ExclusiveMinimum.Value.IsA() {
 		hashSchemaBool(h, "exclusiveMinimum", s.ExclusiveMinimum.Value.A)
 	}
 	if !s.ExclusiveMinimum.IsEmpty() && s.ExclusiveMinimum.Value.IsB() {
-		hashSchemaFloat(h, "exclusiveMinimum", s.ExclusiveMinimum.Value.B)
+		hashSchemaNumber(h, "exclusiveMinimum", s.ExclusiveMinimum.Value.B, s.ExclusiveMinimum.ValueNode)
 	}
 	// a single type is written as a one entry list, as it means the same as a type array holding only that type.
 	if !s.Type.IsEmpty() && s.Type.Value.IsA() {
@@ -217,28 +219,25 @@ func (s *Schema) hashProperties(h *maphash.Hash) {
 		low.HashString(h, "discriminator", low.GenerateHashString(s.Discriminator.Value))
 	}
 
-	if len(s.OneOf.Value) > 0 {
-		scratch = resizeSchemaHashScratch(scratch, len(s.OneOf.Value))
-		for i := range s.OneOf.Value {
-			scratch[i] = low.GenerateHashString(s.OneOf.Value[i].Value)
+	// A wide composition may be unrelated to the edit. Keep its members
+	// lazy on the first pass, and keep the same sorted hash representation.
+	for _, group := range []struct {
+		label   string
+		members []low.ValueReference[*SchemaProxy]
+	}{{"oneOf", s.OneOf.Value}, {"allOf", s.AllOf.Value}, {"anyOf", s.AnyOf.Value}} {
+		if len(group.members) == 0 {
+			continue
 		}
-		hashSchemaList(h, "oneOf", scratch, true)
-	}
-
-	if len(s.AllOf.Value) > 0 {
-		scratch = resizeSchemaHashScratch(scratch, len(s.AllOf.Value))
-		for i := range s.AllOf.Value {
-			scratch[i] = low.GenerateHashString(s.AllOf.Value[i].Value)
+		scratch = resizeSchemaHashScratch(scratch, len(group.members))
+		for i := range group.members {
+			member := group.members[i].Value
+			if member == nil {
+				scratch[i] = ""
+				continue
+			}
+			scratch[i] = strconv.FormatUint(member.HashForComparison(), 16)
 		}
-		hashSchemaList(h, "allOf", scratch, true)
-	}
-
-	if len(s.AnyOf.Value) > 0 {
-		scratch = resizeSchemaHashScratch(scratch, len(s.AnyOf.Value))
-		for i := range s.AnyOf.Value {
-			scratch[i] = low.GenerateHashString(s.AnyOf.Value[i].Value)
-		}
-		hashSchemaList(h, "anyOf", scratch, true)
+		hashSchemaList(h, group.label, scratch, true)
 	}
 
 	if !s.Not.IsEmpty() {
@@ -340,6 +339,55 @@ func hashSchemaBool(h *maphash.Hash, label string, value bool) {
 func hashSchemaInt(h *maphash.Hash, label string, value int64) {
 	var buf [20]byte
 	hashSchemaText(h, label, strconv.AppendInt(buf[:0], value, 10))
+}
+
+// Keep the original precision of parsed bounds. Programmatically constructed
+// and edited values may have no matching source token.
+func hashSchemaNumber(h *maphash.Hash, label string, value float64, node *yaml.Node) {
+	if value == 0 {
+		value = 0 // Normalize negative zero before formatting.
+	}
+	if node == nil {
+		hashSchemaFloat(h, label, value)
+		return
+	}
+	var buf [32]byte
+	short := strconv.AppendFloat(buf[:0], value, 'g', -1, 64)
+	raw := utils.NodeAlias(node).Value
+	// remove only fractional padding. Leading zeros can carry YAML
+	// octal semantics. Exponents and rounded decimals need the exact path.
+	if raw != string(short) && len(raw) <= 32 && strings.IndexByte(raw, '.') >= 0 && !strings.ContainsAny(raw, "eE_") {
+		raw = strings.TrimSuffix(strings.TrimRight(raw, "0"), ".")
+	}
+	if raw != string(short) {
+		if parsed, err := strconv.ParseFloat(raw, 64); parsed == value && (err == nil || math.IsInf(parsed, 0)) {
+			// a plain decimal integer is already a canonical rational.
+			// Shortest float formatting switches to exponent notation at
+			// one million. Check that spelling before distinguishing an
+			// integer that only rounded to the same model value.
+			if digits := strings.TrimPrefix(raw, "-"); len(digits) > 0 && len(digits) <= 20 && digits[0] != '0' && !strings.ContainsAny(digits, ".eExX_+") {
+				var fixed [32]byte
+				if raw == string(strconv.AppendFloat(fixed[:0], value, 'f', -1, 64)) {
+					hashSchemaText(h, label, short)
+				} else {
+					low.HashString(h, label, raw)
+				}
+				return
+			}
+			// Preserve precision when two distinct literals round to one float.
+			// Alternate spellings of the model value use its normal float hash.
+			n, exact := utils.ParseBoundedRat(raw)
+			if !exact {
+				low.HashString(h, label, raw)
+				return
+			}
+			if canonical, ok := utils.ParseBoundedRat(string(short)); !ok || n.Cmp(canonical) != 0 {
+				low.HashString(h, label, n.RatString())
+				return
+			}
+		}
+	}
+	hashSchemaText(h, label, short)
 }
 
 func hashSchemaFloat(h *maphash.Hash, label string, value float64) {

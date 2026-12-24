@@ -46,8 +46,12 @@ func buildHashTestSchemas(t *testing.T, snippets ...string) []*Schema {
 		// Widget is the first key and value, so snippet i starts at index 2+2i.
 		proxy := new(SchemaProxy)
 		require.NoError(t, proxy.Build(context.Background(), schemas.Content[2+2*i], schemas.Content[3+2*i], idx))
+		hash := proxy.HashForComparison()
 		built[i] = proxy.Schema()
 		require.NotNil(t, built[i], "snippet %d did not build: %v", i, proxy.GetBuildError())
+		if !proxy.IsReference() {
+			require.Equal(t, built[i].Hash(), hash, "lazy hash differs for %s", snippets[i])
+		}
 	}
 	return built
 }
@@ -485,4 +489,13 @@ func TestSchemaDynamicValue_HashSeparatesSides(t *testing.T) {
 	b := &SchemaDynamicValue[string, string]{N: 1, B: "same"}
 	assert.NotEqual(t, a.Hash(), b.Hash())
 	assert.Equal(t, a.Hash(), (&SchemaDynamicValue[string, string]{N: 0, A: "same"}).Hash())
+}
+
+func TestSchemaHashExactBounds(t *testing.T) {
+	for _, key := range []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"} {
+		t.Run(key, func(t *testing.T) {
+			assertSchemaHashesDiffer(t, key+": 18014398509481984", key+": 18014398509481985")
+			assertSchemaHashesMatch(t, key+": 100", key+": 1.0e+2")
+		})
+	}
 }

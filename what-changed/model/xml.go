@@ -41,7 +41,7 @@ func (x *XMLChanges) TotalChanges() int {
 
 // TotalBreakingChanges returns the number of breaking changes made by the XML object.
 func (x *XMLChanges) TotalBreakingChanges() int {
-	return x.PropertyChanges.TotalBreakingChanges()
+	return x.PropertyChanges.TotalBreakingChanges() + x.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareXML will compare a left (original) and a right (new) XML instance, and check for

@@ -60,6 +60,33 @@ func checkParse(t testing.TB, data []byte) bool {
 	return true
 }
 
+func TestSmallDocumentCapacity(t *testing.T) {
+	// Indentation and long text have no effect on the number of tree nodes.
+	data := []byte(`{"array": [1, {"name": "` + strings.Repeat(" ", 1900) + `"}]}`)
+	require.Equal(t, 7, nodeCapacity(data))
+	require.True(t, checkParse(t, data))
+
+	// Empty containers and punctuation inside a string only overestimate.
+	data = []byte(`{"a": [], "b": {}, "c": "` + strings.Repeat("[{,:", 90) + `"}`)
+	require.Equal(t, 8+len(data)/12, nodeCapacity(data))
+	require.True(t, checkParse(t, data))
+	require.Equal(t, nodeSlabSize, nodeCapacity(make([]byte, nodeSlabSize*12)))
+}
+
+func TestParseDenseSmallDocument(t *testing.T) {
+	// Force both slabs to refill, including a collection larger than a slab.
+	data := []byte(`{"a":[` + strings.Repeat("1,", 100) + `0],"b":[1,2],"c":[3,4]}`)
+	require.True(t, checkParse(t, data))
+	doc, ok := ParseJSON(data)
+	require.True(t, ok)
+	fields := doc.Content[0].Content
+	for _, i := range []int{1, 3, 5} {
+		require.Equal(t, len(fields[i].Content), cap(fields[i].Content))
+	}
+	fields[3].Content = append(fields[3].Content, &yaml.Node{})
+	require.Equal(t, "3", fields[5].Content[0].Value)
+}
+
 func TestParse_MatchesYAML(t *testing.T) {
 	accepted := []string{
 		`{}`,
@@ -226,4 +253,21 @@ func FuzzParse(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		checkParse(t, data)
 	})
+}
+
+func TestParseDocumentConstructibleNumericTokens(t *testing.T) {
+	input := `[-0,18446744073709551615,1e20,1e400,"1e400"]`
+	root, ok := ParseDocument([]byte(input))
+	require.True(t, ok)
+	nodes := root.Content[0].Content
+	require.Len(t, nodes, 5)
+	for i, expected := range []string{"!!float", "!!int", "!!float", "!!str", "!!str"} {
+		n := nodes[i]
+		require.Equal(t, expected, n.Tag)
+		var value any
+		require.NoError(t, n.Decode(&value))
+		require.Equal(t, []string{"-0", "18446744073709551615", "1e20", "1e400", "1e400"}[i], n.Value)
+	}
+	require.Zero(t, nodes[3].Style)
+	require.Equal(t, yaml.DoubleQuotedStyle, nodes[4].Style)
 }

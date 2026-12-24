@@ -11,7 +11,8 @@ import (
 	"sync"
 
 	"github.com/pb33f/libopenapi/datamodel/low/base"
-
+	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/libopenapi/internal/schemavalue"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
 
@@ -118,6 +119,17 @@ func checkLocation(ctx *ChangeContext, hs base.HasIndex) bool {
 	return false
 }
 
+func compositionValue(obj any) string {
+	p, ok := obj.(*base.SchemaProxy)
+	if !ok || p == nil {
+		return ""
+	}
+	if p.IsReference() && p.GetReferenceNode() != nil {
+		return schemavalue.Encode(p.GetReferenceNode())
+	}
+	return schemavalue.Encode(p.GetValueNode())
+}
+
 // CreateChange is a generic function that will create a Change of type T, populate all properties if set and then
 // add a pointer to Change[T] in the slice of Change pointers provided
 func CreateChange(changes *[]*Change, changeType int, property string, leftValueNode, rightValueNode *yaml.Node,
@@ -164,6 +176,25 @@ func CreateChange(changes *[]*Change, changeType int, property string, leftValue
 		if str, ok := newObject.(string); ok {
 			c.New = str
 		}
+	}
+
+	if property == v3.ParametersLabel && (changeType == ObjectAdded || changeType == ObjectRemoved) {
+		param := originalObject
+		if changeType == ObjectAdded {
+			param = newObject
+		}
+		if p, ok := param.(low.SharedParameters); ok && (reflect.ValueOf(p).Kind() != reflect.Ptr || !reflect.ValueOf(p).IsNil()) {
+			if in := p.GetIn(); in != nil {
+				c.ParameterIn = in.Value
+			}
+		}
+	}
+
+	// Composition members share the parent's path. Keep the authored branch
+	// (including its reference) so position-independent reports can tell them apart.
+	if (changeType == ObjectAdded || changeType == ObjectRemoved) && (isOrderInsensitiveSchemaCompositionLabel(property) || property == v3.PrefixItemsLabel) {
+		c.OriginalEncoded = compositionValue(originalObject)
+		c.NewEncoded = compositionValue(newObject)
 	}
 
 	// original and new objects
@@ -587,100 +618,7 @@ func checkMapForChangesWithNilSupportInternal[T any, R any](expLeft, expRight *o
 	changes *[]*Change, label string, compareFunc func(l, r T) R,
 	breakingAdded, breakingRemoved bool,
 ) map[string]R {
-	var chLock sync.Mutex
-
-	lHashes := make(map[string]string)
-	rHashes := make(map[string]string)
-	lValues := make(map[string]low.ValueReference[T])
-	rValues := make(map[string]low.ValueReference[T])
-
-	if expLeft != nil {
-		for k, v := range expLeft.FromOldest() {
-			lHashes[k.Value] = low.GenerateHashString(v.Value)
-			lValues[k.Value] = v
-		}
-	}
-
-	if expRight != nil {
-		for k, v := range expRight.FromOldest() {
-			rHashes[k.Value] = low.GenerateHashString(v.Value)
-			rValues[k.Value] = v
-		}
-	}
-
-	expChanges := make(map[string]R)
-
-	checkLeft := func(k string, doneChan chan struct{}, f, g map[string]string, p, h map[string]low.ValueReference[T]) {
-		rhash := g[k]
-		if rhash == EMPTY_STR {
-			// Item was removed - call compareFunc with nil/zero right side
-			chLock.Lock()
-			var zero T
-			ch := compareFunc(p[k].Value, zero)
-			if !reflect.ValueOf(&ch).Elem().IsZero() {
-				expChanges[k] = ch
-				var cr any = ch
-				pVal := p[k]
-				SetReferenceIfExists(&pVal, cr)
-			}
-			chLock.Unlock()
-			doneChan <- struct{}{}
-			return
-		}
-		if f[k] == g[k] {
-			doneChan <- struct{}{}
-			return
-		}
-		// Item was modified
-		chLock.Lock()
-		ch := compareFunc(p[k].Value, h[k].Value)
-		if !reflect.ValueOf(&ch).Elem().IsZero() {
-			expChanges[k] = ch
-			var cr any = ch
-			pVal := p[k]
-			SetReferenceIfExists(&pVal, cr)
-		}
-		chLock.Unlock()
-		doneChan <- struct{}{}
-	}
-
-	checkRight := func(k string, doneChan chan struct{}, f map[string]string, p map[string]low.ValueReference[T]) {
-		lhash := f[k]
-		if lhash == EMPTY_STR {
-			// Item was added - call compareFunc with nil/zero left side
-			chLock.Lock()
-			var zero T
-			ch := compareFunc(zero, p[k].Value)
-			if !reflect.ValueOf(&ch).Elem().IsZero() {
-				expChanges[k] = ch
-				var cr any = ch
-				pVal := p[k]
-				SetReferenceIfExists(&pVal, cr)
-			}
-			chLock.Unlock()
-		}
-		doneChan <- struct{}{}
-	}
-
-	doneChan := make(chan struct{})
-	count := 0
-
-	for k := range lHashes {
-		count++
-		go checkLeft(k, doneChan, lHashes, rHashes, lValues, rValues)
-	}
-
-	for k := range rHashes {
-		count++
-		go checkRight(k, doneChan, lHashes, rValues)
-	}
-
-	completed := 0
-	for completed < count {
-		<-doneChan
-		completed++
-	}
-	return expChanges
+	return compareMapEntries(expLeft, expRight, changes, label, compareFunc, true, true, breakingAdded, breakingRemoved)
 }
 
 // checkMapForChangesInternal is the core implementation that checks a left and right low level map for any
@@ -690,91 +628,64 @@ func checkMapForChangesInternal[T any, R any](expLeft, expRight *orderedmap.Map[
 	changes *[]*Change, label string, compareFunc func(l, r T) R, compare bool,
 	breakingAdded, breakingRemoved bool,
 ) map[string]R {
-	var chLock sync.Mutex
+	return compareMapEntries(expLeft, expRight, changes, label, compareFunc, compare, false, breakingAdded, breakingRemoved)
+}
 
-	lHashes := make(map[string]string)
-	rHashes := make(map[string]string)
-	lValues := make(map[string]low.ValueReference[T])
-	rValues := make(map[string]low.ValueReference[T])
-
-	if expLeft != nil {
-		for k, v := range expLeft.FromOldest() {
-			lHashes[k.Value] = low.GenerateHashString(v.Value)
-			lValues[k.Value] = v
+// Keep each value with its hash. The callbacks update a shared report and
+// have always run serially, so the merge needs no locks or worker per key.
+func compareMapEntries[T, R any](left, right *orderedmap.Map[low.KeyReference[string], low.ValueReference[T]],
+	changes *[]*Change, label string, compareFunc func(l, r T) R,
+	compare, passMissing, breakingAdded, breakingRemoved bool,
+) map[string]R {
+	type entry struct {
+		value low.ValueReference[T]
+		hash  string
+	}
+	result := make(map[string]R)
+	if orderedmap.Len(left) == 0 && orderedmap.Len(right) == 0 {
+		return result
+	}
+	old := make(map[string]entry, orderedmap.Len(left))
+	next := make(map[string]entry, orderedmap.Len(right))
+	for k, v := range left.FromOldest() {
+		old[k.Value] = entry{v, low.GenerateHashString(v.Value)}
+	}
+	for k, v := range right.FromOldest() {
+		next[k.Value] = entry{v, low.GenerateHashString(v.Value)}
+	}
+	record := func(name string, ref low.ValueReference[T], l, r T) {
+		change := compareFunc(l, r)
+		if !reflect.ValueOf(&change).Elem().IsZero() {
+			result[name] = change
+			SetReferenceIfExists(&ref, change)
 		}
 	}
-
-	if expRight != nil {
-		for k, v := range expRight.FromOldest() {
-			rHashes[k.Value] = low.GenerateHashString(v.Value)
-			rValues[k.Value] = v
-		}
-	}
-
-	expChanges := make(map[string]R)
-
-	checkLeft := func(k string, doneChan chan struct{}, f, g map[string]string, p, h map[string]low.ValueReference[T]) {
-		rhash := g[k]
-		if rhash == EMPTY_STR {
-			chLock.Lock()
-			CreateChange(changes, ObjectRemoved, label,
-				keyedValueNode(p[k].GetValueNode(), k), nil, breakingRemoved,
-				p[k].GetValue(), nil)
-			chLock.Unlock()
-			doneChan <- struct{}{}
-			return
-		}
-		if f[k] == g[k] {
-			doneChan <- struct{}{}
-			return
-		}
-		if compare {
-			chLock.Lock()
-			ch := compareFunc(p[k].Value, h[k].Value)
-			// incorrect map results were being generated causing panics.
-			// https://github.com/pb33f/libopenapi/issues/61
-			if !reflect.ValueOf(&ch).Elem().IsZero() {
-				expChanges[k] = ch
-				var cr any = ch
-				pVal := p[k]
-				SetReferenceIfExists(&pVal, cr)
+	var zero T
+	for name, a := range old {
+		b := next[name]
+		if b.hash == EMPTY_STR {
+			if passMissing {
+				record(name, a.value, a.value.Value, zero)
+			} else {
+				CreateChange(changes, ObjectRemoved, label, keyedValueNode(a.value.ValueNode, name),
+					nil, breakingRemoved, a.value.Value, nil)
 			}
-			chLock.Unlock()
+		} else if compare && a.hash != b.hash {
+			record(name, a.value, a.value.Value, b.value.Value)
 		}
-		doneChan <- struct{}{}
 	}
-
-	checkRight := func(k string, doneChan chan struct{}, f map[string]string, p map[string]low.ValueReference[T]) {
-		lhash := f[k]
-		if lhash == EMPTY_STR {
-			chLock.Lock()
-			CreateChange(changes, ObjectAdded, label,
-				nil, keyedValueNode(p[k].GetValueNode(), k), breakingAdded,
-				nil, p[k].GetValue())
-			chLock.Unlock()
+	for name, b := range next {
+		if old[name].hash != EMPTY_STR {
+			continue
 		}
-		doneChan <- struct{}{}
+		if passMissing {
+			record(name, b.value, zero, b.value.Value)
+		} else {
+			CreateChange(changes, ObjectAdded, label, nil, keyedValueNode(b.value.ValueNode, name),
+				breakingAdded, nil, b.value.Value)
+		}
 	}
-
-	doneChan := make(chan struct{})
-	count := 0
-
-	for k := range lHashes {
-		count++
-		go checkLeft(k, doneChan, lHashes, rHashes, lValues, rValues)
-	}
-
-	for k := range rHashes {
-		count++
-		go checkRight(k, doneChan, lHashes, rValues)
-	}
-
-	completed := 0
-	for completed < count {
-		<-doneChan
-		completed++
-	}
-	return expChanges
+	return result
 }
 
 // ExtractStringValueSliceChanges will compare two low level string slices for changes.

@@ -64,7 +64,7 @@ func (p *PathsChanges) TotalBreakingChanges() int {
 			c += p.PathItemsChanges[k].TotalBreakingChanges()
 		}
 	}
-	return c
+	return c + p.ExtensionChanges.TotalBreakingChanges()
 }
 
 // ComparePaths compares a left and right Swagger or OpenAPI Paths Object for changes. If found, returns a pointer
@@ -105,7 +105,9 @@ func (d documentComparison) comparePaths(l, r any) *PathsChanges {
 		compare := func(path string, _ map[string]*PathItemChanges, l, r *v2.PathItem, doneChan chan struct{}) {
 			if !low.AreEqual(l, r) {
 				mLock.Lock()
-				pathChanges[path] = d.comparePathItems(l, r)
+				if child := d.comparePathItems(l, r); child != nil {
+					pathChanges[path] = child
+				}
 				mLock.Unlock()
 			}
 			doneChan <- struct{}{}
@@ -179,7 +181,9 @@ func (d documentComparison) comparePaths(l, r any) *PathsChanges {
 		compare := func(path string, _ map[string]*PathItemChanges, l, r *v3.PathItem, doneChan chan struct{}) {
 			if !low.AreEqual(l, r) {
 				mLock.Lock()
-				pathChanges[path] = d.comparePathItems(l, r)
+				if child := d.comparePathItems(l, r); child != nil {
+					pathChanges[path] = child
+				}
 				mLock.Unlock()
 			}
 			doneChan <- struct{}{}
@@ -229,5 +233,14 @@ func (d documentComparison) comparePaths(l, r any) *PathsChanges {
 		pc.ExtensionChanges = CompareExtensions(lExt, rExt)
 	}
 	pc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(pc) {
+		return nil
+	}
 	return pc
+}
+
+// comparisons of references can leave all their edits with the declaration.
+// prune empty branches before storing them in a parent or sibling map.
+func (d documentComparison) emptyDelegated(c interface{ TotalChanges() int }) bool {
+	return d.indexes != nil && c.TotalChanges() == 0
 }

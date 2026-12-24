@@ -155,15 +155,11 @@ func (s *SecurityRequirement) Hash() uint64 {
 			}
 			sort.Strings(vals)
 
-			h.WriteString(k.Value)
-			h.WriteByte('-')
-			for i, val := range vals {
-				if i > 0 {
-					h.WriteByte(low.HASH_PIPE)
-				}
-				h.WriteString(val)
+			// a scope can itself contain the separator between two scopes.
+			low.HashString(h, "scheme", k.Value)
+			for _, val := range vals {
+				low.HashString(h, "scope", val)
 			}
-			h.WriteByte(low.HASH_PIPE)
 		}
 		return h.Sum64()
 	})

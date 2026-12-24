@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -61,6 +62,7 @@ type SchemaProxy struct {
 	vn             *yaml.Node
 	idx            *index.SpecIndex
 	schemaOnce     sync.Once              // guards lazy Schema() build
+	retainSchema   atomic.Bool            // repeated scans use the persistent build, including any error
 	rendered       atomic.Pointer[Schema] // atomic for safe reads from any goroutine
 	buildError     error                  // protected by schemaOnce (write-once)
 	ctx            context.Context
@@ -221,6 +223,7 @@ func applySchemaIdScope(ctx context.Context, node *yaml.Node, idx *index.SpecInd
 // be retrieved by using GetBuildError()
 func (sp *SchemaProxy) Schema() *Schema {
 	sp.schemaOnce.Do(func() {
+		sp.retainSchema.Store(true)
 		cfg := sp.getSpecConfig()
 
 		// if this proxy represents an unresolved external ref, return nil without error
@@ -249,18 +252,24 @@ func (sp *SchemaProxy) Schema() *Schema {
 		}
 		schema.ParentProxy = sp // https://github.com/pb33f/libopenapi/issues/29
 
-		// Store rendered FIRST — must happen before NodeMap copy.
-		// If AddNode() runs during the Range window, it sees rendered != nil
-		// and writes directly to the schema instead of NodeMap (where it would be missed).
-		sp.rendered.Store(schema)
-
-		// Copy accumulated nodes to the built schema
+		// Publish and transfer any pending source nodes under the same lock
+		// as AddNode so a write cannot land in the proxy after the transfer.
+		sp.hashMu.Lock()
+		defer sp.hashMu.Unlock()
 		if sp.NodeMap != nil {
 			sp.NodeMap.Nodes.Range(func(line int, value any) bool {
-				schema.AddNode(line, value.(*yaml.Node))
+				switch n := value.(type) {
+				case *yaml.Node:
+					schema.AddNode(line, n)
+				case []*yaml.Node:
+					for _, node := range n {
+						schema.AddNode(line, node)
+					}
+				}
 				return true
 			})
 		}
+		sp.rendered.Store(schema)
 	})
 	return sp.rendered.Load()
 }
@@ -326,6 +335,120 @@ func (sp *SchemaProxy) Hash() uint64 {
 	return hash
 }
 
+// Comparison scans visit many inline schemas that never need a public model.
+// Only child proxies built inside a temporary schema inherit this context.
+type comparisonHashContext struct{ context.Context }
+
+var hashSchemas = sync.Pool{New: func() any { return new(Schema) }}
+
+// HashForComparison returns the same hash as Hash. For an eligible, unresolved
+// inline schema the first comparison neither caches the hash nor retains the
+// model. Later comparisons use Hash, which caches both for inline schemas.
+// References and proxies that require normal resolution use Hash immediately.
+func (sp *SchemaProxy) HashForComparison() uint64 {
+	if h, ok := sp.tryInlineHash(); ok {
+		return h
+	}
+	return sp.Hash()
+}
+
+// ResolvedHash computes the hash of the target schema, following a reference
+// even when normal proxy hashing would use its name. The second result is
+// false when no schema can be built. Inline schemas share the one-time
+// comparison path with HashForComparison. A reference can build and retain
+// the target model. Use Hash for equality by reference name.
+func (sp *SchemaProxy) ResolvedHash() (uint64, bool) {
+	if h, ok := sp.tryInlineHash(); ok {
+		return h, true
+	}
+	if s := sp.Schema(); s != nil {
+		return s.Hash(), true
+	}
+	return 0, false
+}
+
+func (sp *SchemaProxy) tryInlineHash() (uint64, bool) {
+	// Repeated comparisons of the same model should pay for at most one
+	// transient pass. The next access gets the ordinary cached schema.
+	if sp.IsReference() || sp.ctx == nil || sp.rendered.Load() != nil || sp.retainSchema.Swap(true) {
+		return 0, false
+	}
+	if cfg := sp.getSpecConfig(); cfg != nil && cfg.UseSchemaQuickHash {
+		return 0, false
+	}
+	if cfg := sp.rolodexConfig(); cfg != nil && cfg.MergeReferencedProperties {
+		return 0, false
+	}
+	return sp.hashInline(comparisonHashContext{sp.ctx})
+}
+
+func (sp *SchemaProxy) hashInline(ctx comparisonHashContext) (uint64, bool) {
+	if n := sp.vn; n != nil && n.Kind == yaml.MappingNode && (len(n.Content) == 2 || len(n.Content) == 4) {
+		if h, ok := hashScalarSchema(n.Content); ok {
+			return h, true
+		}
+	}
+	s := hashSchemas.Get().(*Schema)
+	err := s.build(ctx, sp.vn, sp.idx, false)
+	var h uint64
+	if err == nil {
+		h = s.Hash()
+	}
+	*s = Schema{}
+	hashSchemas.Put(s)
+	return h, err == nil
+}
+
+// hashScalarSchema handles a type with at most one simple keyword. Match
+// Schema.hashProperties order even when the author put the type first.
+// Anything requiring YAML coercion or alias resolution uses the model.
+func hashScalarSchema(fields []*yaml.Node) (uint64, bool) {
+	typ := 0
+	var keyword, value string
+	var bound int64
+	if len(fields) == 4 {
+		if fields[0].Value != TypeLabel {
+			typ = 2
+		}
+		k, v := fields[2-typ], fields[3-typ]
+		if k.Kind != yaml.ScalarNode || v.Kind != yaml.ScalarNode {
+			return 0, false
+		}
+		keyword, value = k.Value, v.Value
+		switch keyword {
+		case "format", "description":
+			if v.Tag != "!!str" {
+				return 0, false
+			}
+		case "maxLength", "minLength":
+			if v.Tag != "!!int" {
+				return 0, false
+			}
+			var err error
+			bound, err = strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return 0, false
+			}
+		default:
+			return 0, false
+		}
+	}
+	k, v := fields[typ], fields[typ+1]
+	if k.Kind != yaml.ScalarNode || k.Value != TypeLabel || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
+		return 0, false
+	}
+	return low.WithHasher(func(h *maphash.Hash) uint64 {
+		switch keyword {
+		case "format", "description":
+			low.HashString(h, keyword, value)
+		case "maxLength", "minLength":
+			hashSchemaInt(h, keyword, bound)
+		}
+		hashSchemaList(h, TypeLabel, []string{v.Value}, true)
+		return h.Sum64()
+	}), true
+}
+
 // computeHash contains the actual hash computation logic, called outside the hash lock.
 func (sp *SchemaProxy) computeHash() uint64 {
 	// for unresolved references, hash the ref string without resolving the target schema
@@ -342,6 +465,11 @@ func (sp *SchemaProxy) computeHash() uint64 {
 	}
 
 	if !sp.IsReference() {
+		if ctx, transient := sp.ctx.(comparisonHashContext); transient {
+			if h, ok := sp.hashInline(ctx); ok {
+				return h
+			}
+		}
 		sch = sp.Schema()
 		if sch != nil {
 			useQuickHash := sp.getSpecConfig() != nil && sp.getSpecConfig().UseSchemaQuickHash
@@ -405,12 +533,11 @@ func (sp *SchemaProxy) AddNode(key int, node *yaml.Node) {
 	sp.hashMu.Lock()
 	sp.cachedHash = nil
 	sp.hashGen++
-	sp.hashMu.Unlock()
-
+	defer sp.hashMu.Unlock()
 	if sch := sp.rendered.Load(); sch != nil {
 		sch.AddNode(key, node)
 	} else {
-		sp.Nodes.Store(key, node)
+		sp.NodeMap.AddNode(key, node)
 	}
 }
 

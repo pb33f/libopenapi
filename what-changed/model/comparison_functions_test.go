@@ -1074,3 +1074,34 @@ func TestKeyedValueNode(t *testing.T) {
 	assert.Equal(t, 5, keyed.Column)
 	assert.Empty(t, mapping.Value)
 }
+
+func TestMapComparisonRetainsMissingSidesAndSuppressesEmptyChanges(t *testing.T) {
+	build := func(entries ...string) *orderedmap.Map[low.KeyReference[string], low.ValueReference[string]] {
+		m := orderedmap.New[low.KeyReference[string], low.ValueReference[string]]()
+		for i := 0; i < len(entries); i += 2 {
+			k, v := entries[i], entries[i+1]
+			m.Set(low.KeyReference[string]{Value: k, KeyNode: utils.CreateStringNode(k)},
+				low.ValueReference[string]{Value: v, ValueNode: utils.CreateStringNode(v)})
+		}
+		return m
+	}
+	l := build("same", "a", "updated", "b", "removed", "c", "ignored", "d")
+	r := build("same", "a", "updated", "x", "added", "y", "ignored", "z")
+	compare := func(a, b string) string {
+		if a == "d" {
+			return ""
+		}
+		return a + "/" + b
+	}
+	var changes []*Change
+	withMissing := CheckMapForChangesWithNilSupport(l, r, &changes, "callbacks", compare)
+	assert.Equal(t, map[string]string{"updated": "b/x", "removed": "c/", "added": "/y"}, withMissing)
+	assert.Empty(t, changes)
+	regular := CheckMapForChanges(l, r, &changes, "callbacks", compare)
+	assert.Equal(t, map[string]string{"updated": "b/x"}, regular)
+	if assert.Len(t, changes, 2) {
+		for _, ch := range changes {
+			assert.Equal(t, ch.ChangeType == ObjectRemoved, ch.Breaking)
+		}
+	}
+}

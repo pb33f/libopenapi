@@ -24,6 +24,20 @@ func TestNewSiblingRefTransformer(t *testing.T) {
 	assert.Equal(t, idx, transformer.index)
 }
 
+func TestSiblingRefDetectionDoesNotBuildSiblingMaps(t *testing.T) {
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(`- {type: string, maxLength: 64}
+- {$ref: first, $ref: second}
+- {description: before, $ref: first, $ref: second, description: after}`), &doc))
+	nodes := doc.Content[0].Content
+	require.Zero(t, testing.AllocsPerRun(100, func() { _ = siblingRefValue(nodes[0]) }))
+	require.Empty(t, siblingRefValue(nodes[1]))
+	siblings, ref := new(SiblingRefTransformer).ExtractSiblingProperties(nodes[2])
+	require.Equal(t, "second", ref)
+	require.Len(t, siblings, 1)
+	require.Equal(t, "after", siblings["description"].Value)
+}
+
 func TestSiblingRefTransformer_ExtractSiblingProperties(t *testing.T) {
 	config := index.CreateOpenAPIIndexConfig()
 	config.TransformSiblingRefs = true

@@ -15,6 +15,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel/low"
 	"github.com/pb33f/libopenapi/datamodel/low/base"
 	v3 "github.com/pb33f/libopenapi/datamodel/low/v3"
+	"github.com/pb33f/libopenapi/internal/schemavalue"
 	"github.com/pb33f/libopenapi/orderedmap"
 	"github.com/pb33f/libopenapi/utils"
 )
@@ -53,6 +54,28 @@ type SchemaChanges struct {
 	PatternPropertiesChanges     map[string]*SchemaChanges `json:"patternProperties,omitempty" yaml:"patternProperties,omitempty"`
 	ContentSchemaChanges         *SchemaChanges            `json:"contentSchema,omitempty" yaml:"contentSchema,omitempty"`
 	VocabularyChanges            []*Change                 `json:"$vocabulary,omitempty" yaml:"$vocabulary,omitempty"`
+	compositionSlot              int
+	externalTarget               *yaml.Node
+}
+
+// ExternalTarget returns the revised mapping of an external comparison
+// root. It lets graph consumers place child edits that carry scalar values
+// or no new value. It returns nil for an ordinary schema comparison.
+func (s *SchemaChanges) ExternalTarget() *yaml.Node {
+	if s == nil {
+		return nil
+	}
+	return s.externalTarget
+}
+
+// CompositionIndex returns the zero-based position of this branch in the revised
+// allOf, anyOf, oneOf or prefixItems list. Only changed branches appear in the
+// report, and their order can differ from the order in the source document.
+func (s *SchemaChanges) CompositionIndex() (int, bool) {
+	if s == nil || s.compositionSlot == 0 {
+		return 0, false
+	}
+	return s.compositionSlot - 1, true
 }
 
 func (s *SchemaChanges) GetPropertyChanges() []*Change {
@@ -90,7 +113,7 @@ func (s *SchemaChanges) GetPropertyChanges() []*Change {
 	return changes
 }
 
-// GetAllChanges returns a slice of all changes made between Responses objects
+// GetAllChanges returns the edits to this schema and all of its subschemas.
 func (s *SchemaChanges) GetAllChanges() []*Change {
 	if s == nil {
 		return nil
@@ -182,6 +205,10 @@ func (s *SchemaChanges) GetAllChanges() []*Change {
 			}
 		}
 	}
+	if s.ContentSchemaChanges != nil {
+		changes = append(changes, s.ContentSchemaChanges.GetAllChanges()...)
+	}
+	changes = append(changes, s.VocabularyChanges...)
 	if s.ExternalDocChanges != nil {
 		changes = append(changes, s.ExternalDocChanges.GetAllChanges()...)
 	}
@@ -381,6 +408,9 @@ func (s *SchemaChanges) TotalBreakingChanges() int {
 			}
 		}
 	}
+	if s.ExternalDocChanges != nil {
+		t += s.ExternalDocChanges.TotalBreakingChanges()
+	}
 	if s.XMLChanges != nil {
 		t += s.XMLChanges.TotalBreakingChanges()
 	}
@@ -389,7 +419,7 @@ func (s *SchemaChanges) TotalBreakingChanges() int {
 			t += s.SchemaPropertyChanges[n].TotalBreakingChanges()
 		}
 	}
-	return t
+	return t + s.ExtensionChanges.TotalBreakingChanges()
 }
 
 // canCompareBehindRefChange reports whether the schemas either side of a changed $ref can be compared like any
@@ -441,6 +471,13 @@ func CompareSchemas(l, r *base.SchemaProxy) *SchemaChanges {
 }
 
 func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges {
+	return c.compareSchemaPair(l, r, false)
+}
+
+// A different inline hash already proves the schema changed. Hashing the
+// whole model again would resolve all of its unchanged child schemas.
+// References and preserved branches still need a comparison of their targets.
+func (c *schemaComparison) compareSchemaPair(l, r *base.SchemaProxy, distinct bool) *SchemaChanges {
 	sc := new(SchemaChanges)
 	var changes []*Change
 
@@ -480,10 +517,18 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 					return nil
 				}
 
-				if r.GetIndex() != nil && r.GetIndex().GetSpecAbsolutePath() == "" ||
-					r.GetIndex().GetSpecAbsolutePath() == "root.yaml" {
-					// local reference doesn't need following
+				if idx := r.GetIndex(); idx != nil && (idx.GetSpecAbsolutePath() == "" || idx.GetSpecAbsolutePath() == "root.yaml") {
 					return nil
+				}
+				// A named root file also compares its own components. Following
+				// the same declaration here would repeat the edit and all its uses.
+				if c.indexes != nil {
+					if c.indexes.ownsExternal(l, r) {
+						return c.indexes.external.directChanges(r.GetReferenceNode())
+					}
+					if c.indexes.left.ownsSchema(l) && c.indexes.right.ownsSchema(r) {
+						return nil
+					}
 				}
 
 				// continue on because the external references are the same and we need to check things going forward.
@@ -491,10 +536,10 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 			} else {
 				// the reference points somewhere else: record that, then compare the schema it now points to.
 				CreateChange(&changes, Modified, v3.RefLabel,
-					l.GetValueNode().Content[1], r.GetValueNode().Content[1], BreakingModified(CompSchema, PropRef), l.GetReference(),
+					usageField(l.GetReferenceNode(), v3.RefLabel), usageField(r.GetReferenceNode(), v3.RefLabel), BreakingModified(CompSchema, PropRef), l.GetReference(),
 					r.GetReference())
 
-				if !canCompareBehindRefChange(l, r) || low.AreEqual(l.Schema(), r.Schema()) {
+				if c.indexes != nil && c.indexes.ownsExternal(l, r) || !canCompareBehindRefChange(l, r) || low.AreEqual(l.Schema(), r.Schema()) {
 					sc.PropertyChanges = NewPropertyChanges(changes)
 					return sc
 				}
@@ -509,7 +554,7 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 			rHash := r.Schema().Hash()
 			if lHash != rHash {
 				CreateChange(&changes, Modified, v3.RefLabel,
-					l.GetValueNode(), r.GetValueNode().Content[1], BreakingModified(CompSchema, PropRef), l, r.GetReference())
+					l.GetValueNode(), usageField(r.GetReferenceNode(), v3.RefLabel), BreakingModified(CompSchema, PropRef), l, r.GetReference())
 
 				if !canCompareBehindRefChange(l, r) {
 					sc.PropertyChanges = NewPropertyChanges(changes)
@@ -526,7 +571,7 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 			rHash := r.Schema().Hash()
 			if lHash != rHash {
 				CreateChange(&changes, Modified, v3.RefLabel,
-					l.GetValueNode().Content[1], r.GetValueNode(), BreakingModified(CompSchema, PropRef), l.GetReference(), r)
+					usageField(l.GetReferenceNode(), v3.RefLabel), r.GetValueNode(), BreakingModified(CompSchema, PropRef), l.GetReference(), r)
 
 				if !canCompareBehindRefChange(l, r) {
 					sc.PropertyChanges = NewPropertyChanges(changes)
@@ -542,6 +587,13 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 
 		lSchema := l.Schema()
 		rSchema := r.Schema()
+		// A chain of references can end at a separately owned fragment
+		// even when the immediate value node is another reference.
+		if c.indexes != nil && c.indexes.external != nil && lSchema != nil && rSchema != nil && len(changes) == 0 {
+			if owner := c.indexes.external.roots[schemaComparisonPair{lSchema.RootNode, rSchema.RootNode}]; owner != nil && owner != l {
+				return nil
+			}
+		}
 		if lSchema != nil && rSchema != nil && (!lSchema.BooleanSchema.IsEmpty() || !rSchema.BooleanSchema.IsEmpty()) {
 			if !low.AreEqual(lSchema, rSchema) {
 				left, right := lSchema.RootNode, rSchema.RootNode
@@ -570,8 +622,7 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 		comparisonLSchema := schemaComparisonViewForSimpleAllOfObject(l, lSchema)
 		comparisonRSchema := schemaComparisonViewForSimpleAllOfObject(r, rSchema)
 
-		if low.AreEqual(lSchema, rSchema) && len(changes) == 0 {
-			// there is no point going on, we know nothing changed!
+		if (!distinct || preserved != nil || l.IsReference() || r.IsReference()) && low.AreEqual(lSchema, rSchema) && len(changes) == 0 {
 			return nil
 		}
 
@@ -641,6 +692,15 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 		patterns := c.checkMappedSchemaOfASchema(lPattProp, rPattProp, &changes)
 		sc.PatternPropertiesChanges = patterns
 
+		prior := c.authored
+		if c.indexes != nil && len(lallOf) == 2 && len(rallOf) == 2 &&
+			l.IsTransformedRefWithSiblings() && r.IsTransformedRefWithSiblings() &&
+			l.GetTransformedRefReference() == r.GetTransformedRefReference() {
+			sources := make(map[*yaml.Node]*yaml.Node)
+			c.bindSiblings(sources, l, lallOf[0].Value.GetValueNode())
+			c.bindSiblings(sources, r, rallOf[0].Value.GetValueNode())
+			c.authored = sources
+		}
 		compositionCount := 0
 		for _, size := range [4]int{len(loneOf) + len(roneOf), len(lallOf) + len(rallOf), len(lanyOf) + len(ranyOf), len(lprefix) + len(rprefix)} {
 			if size > 0 {
@@ -661,6 +721,17 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 			}, &changes)
 		}
 
+		c.authored = prior
+		c.classifySchema(lSchema, rSchema, changes, l.IsReference() && r.IsReference() && l.GetReference() != r.GetReference())
+		// Enum members and required names do not store their owner in
+		// NewObject. Capture the source path while the schema is in scope.
+		if len(changes) > 0 && c.indexes != nil && c.indexes.external != nil && rSchema != nil {
+			if path := c.indexes.external.paths[rSchema.RootNode]; path != "" {
+				for _, ch := range changes {
+					ch.Path = path
+				}
+			}
+		}
 	}
 	// done
 	if changes != nil {
@@ -743,90 +814,133 @@ func (c *schemaComparison) buildProperty(lProps, rProps []string, lEntities, rEn
 		if _, compared := propChanges[key]; compared {
 			return
 		}
-		if low.AreEqual(lp, rp) {
+		if lp != nil && rp != nil && lp.HashForComparison() == rp.HashForComparison() {
 			return
 		}
 		if c.serial || min(len(lProps), len(rProps)) < 2 {
-			propChanges[key] = c.compareSchemas(lp, rp)
+			propChanges[key] = c.compareSchemaPair(lp, rp, true)
 			return
 		}
 		propChanges[key] = nil
 		tasks = append(tasks, propertyTask{key: key, left: lp, right: rp})
 	}
 
-	// left and right equal.
-	if len(lProps) == len(rProps) {
-		for w := range lProps {
-			lp := lEntities[lProps[w]]
-			rp := rEntities[rProps[w]]
-			if lProps[w] == rProps[w] && lp != nil && rp != nil {
-				checkProperty(lProps[w], lp, rp)
-			}
-			// Handle keys that do not match.
-			if lProps[w] != rProps[w] {
-				if !slices.Contains(lProps, rProps[w]) {
-					// new property added.
-					CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
-						nil, rKeyNodes[rProps[w]], BreakingAdded(CompSchema, PropProperties), nil, rEntities[rProps[w]])
-				}
-				if !slices.Contains(rProps, lProps[w]) {
-					CreateChange(changes, ObjectRemoved, v3.PropertiesLabel,
-						lKeyNodes[lProps[w]], nil, BreakingRemoved(CompSchema, PropProperties), lEntities[lProps[w]], nil)
-				}
-				if slices.Contains(lProps, rProps[w]) {
-					h := slices.Index(lProps, rProps[w])
-					lp = lEntities[lProps[h]]
-					rp = rEntities[rProps[w]]
-					checkProperty(lProps[h], lp, rp)
-				}
-			}
-		}
+	add := func(name string) {
+		CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
+			nil, rKeyNodes[name], BreakingAdded(CompSchema, PropProperties), nil, rEntities[name])
+	}
+	remove := func(name string) {
+		CreateChange(changes, ObjectRemoved, v3.PropertiesLabel,
+			lKeyNodes[name], nil, BreakingRemoved(CompSchema, PropProperties), lEntities[name], nil)
 	}
 
-	// things removed
-	if len(lProps) > len(rProps) {
-		for w := range lProps {
-			if rEntities[lProps[w]] != nil {
-				checkProperty(lProps[w], lEntities[lProps[w]], rEntities[lProps[w]])
-			} else {
-				CreateChange(changes, ObjectRemoved, v3.PropertiesLabel,
-					lKeyNodes[lProps[w]], nil, BreakingRemoved(CompSchema, PropProperties), lEntities[lProps[w]], nil)
+	// Keep the established order of additions and removals. Check a retained
+	// pair once, since a second hash can materialize its entire inline model.
+	switch {
+	case len(lProps) == len(rProps):
+		for i, name := range rProps {
+			left, found := lEntities[name]
+			if name == lProps[i] {
+				if left != nil && rEntities[name] != nil {
+					checkProperty(name, left, rEntities[name])
+				}
+				continue
+			}
+			if !found {
+				add(name)
+			}
+			if _, ok := rEntities[lProps[i]]; !ok {
+				remove(lProps[i])
+			}
+			if found {
+				checkProperty(name, left, rEntities[name])
 			}
 		}
-		for w := range rProps {
-			if lEntities[rProps[w]] != nil {
-				checkProperty(rProps[w], lEntities[rProps[w]], rEntities[rProps[w]])
+	case len(lProps) > len(rProps):
+		for _, name := range lProps {
+			if rEntities[name] == nil {
+				remove(name)
 			} else {
-				CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
-					nil, rKeyNodes[rProps[w]], BreakingAdded(CompSchema, PropProperties), nil, rEntities[rProps[w]])
+				checkProperty(name, lEntities[name], rEntities[name])
 			}
 		}
-	}
-
-	// stuff added
-	if len(rProps) > len(lProps) {
-		for _, propName := range rProps {
-			if lEntities[propName] != nil {
-				checkProperty(propName, lEntities[propName], rEntities[propName])
-			} else {
-				CreateChange(changes, ObjectAdded, v3.PropertiesLabel,
-					nil, rKeyNodes[propName], BreakingAdded(CompSchema, PropProperties), nil, rEntities[propName])
+		for _, name := range rProps {
+			if lEntities[name] == nil {
+				add(name)
+			} else if rEntities[name] == nil {
+				checkProperty(name, lEntities[name], nil)
 			}
 		}
-		for _, propName := range lProps {
-			if rEntities[propName] != nil {
-				checkProperty(propName, lEntities[propName], rEntities[propName])
+	default:
+		for _, name := range rProps {
+			if lEntities[name] == nil {
+				add(name)
 			} else {
-				CreateChange(changes, ObjectRemoved, v3.PropertiesLabel,
-					nil, lKeyNodes[propName], BreakingRemoved(CompSchema, PropProperties), lEntities[propName], nil)
+				checkProperty(name, lEntities[name], rEntities[name])
+			}
+		}
+		for _, name := range lProps {
+			if rEntities[name] == nil {
+				remove(name)
+			} else if lEntities[name] == nil {
+				checkProperty(name, nil, rEntities[name])
 			}
 		}
 	}
 	c.branch(len(tasks), func(i int, branch *schemaComparison) {
-		tasks[i].result = branch.compareSchemas(tasks[i].left, tasks[i].right)
+		tasks[i].result = branch.compareSchemaPair(tasks[i].left, tasks[i].right, true)
 	})
 	for _, task := range tasks {
 		propChanges[task.key] = task.result
+	}
+}
+
+// Intern both sides together so membership includes JSON type and nested
+// values. Emit in source order, retaining the legacy scalar and getter fields.
+func compareSchemaEnum(l, r *base.Schema, changes *[]*Change) {
+	var old, next []low.ValueReference[*yaml.Node]
+	if l != nil {
+		old = l.Enum.Value
+	}
+	if r != nil {
+		next = r.Enum.Value
+	}
+	if len(old)+len(next) == 0 {
+		return
+	}
+	nodes := make([]*yaml.Node, 0, len(old)+len(next))
+	for _, set := range [][]low.ValueReference[*yaml.Node]{old, next} {
+		for _, v := range set {
+			nodes = append(nodes, v.Value)
+		}
+	}
+	ids := schemavalue.IDs(nodes)
+	before, after := make(map[int]bool, len(old)), make(map[int]bool, len(next))
+	for _, id := range ids[:len(old)] {
+		before[id] = true
+	}
+	for _, id := range ids[len(old):] {
+		after[id] = true
+	}
+	for i, v := range next {
+		id := ids[len(old)+i]
+		if !before[id] {
+			CreateChange(changes, PropertyAdded, v3.EnumLabel, nil, v.GetValueNode(), BreakingAdded(CompSchema, PropEnum), nil, v.GetValue)
+			ch := (*changes)[len(*changes)-1]
+			ch.NewEncoded = schemavalue.Encode(v.Value)
+			checkLocation(ch.Context, r)
+			before[id] = true
+		}
+	}
+	for i, v := range old {
+		id := ids[i]
+		if !after[id] {
+			CreateChange(changes, PropertyRemoved, v3.EnumLabel, v.GetValueNode(), nil, BreakingRemoved(CompSchema, PropEnum), v.GetValue, nil)
+			ch := (*changes)[len(*changes)-1]
+			ch.OriginalEncoded = schemavalue.Encode(v.Value)
+			checkLocation(ch.Context, l)
+			after[id] = true
+		}
 	}
 }
 
@@ -841,6 +955,14 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 	addCheck := func(left, right *yaml.Node, label, property string) {
 		if left == nil && right == nil {
 			return
+		}
+		switch label {
+		case v3.MinimumLabel, v3.MaximumLabel, v3.ExclusiveMinimumLabel, v3.ExclusiveMaximumLabel, v3.MultipleOfLabel:
+			if left != nil && right != nil {
+				if order, ok := schemavalue.NumericOrder(left.Value, right.Value); ok && order == 0 {
+					return
+				}
+			}
 		}
 		addPropertyCheck(&props, left, right, lSchema, rSchema, changes, label,
 			BreakingModified(CompSchema, property), CompSchema, property)
@@ -1221,33 +1343,7 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 		}
 	}
 
-	// Enums
-	j = make(map[string]int)
-	k = make(map[string]int)
-	if lSchema != nil {
-		for i := range lSchema.Enum.Value {
-			j[toString(lSchema.Enum.Value[i].Value.Value)] = i
-		}
-	}
-	if rSchema != nil {
-		for i := range rSchema.Enum.Value {
-			k[toString(rSchema.Enum.Value[i].Value.Value)] = i
-		}
-	}
-	for g := range k {
-		if _, ok := j[g]; !ok {
-			CreateChange(changes, PropertyAdded, v3.EnumLabel,
-				nil, rSchema.Enum.Value[k[g]].GetValueNode(), BreakingAdded(CompSchema, PropEnum), nil,
-				rSchema.Enum.Value[k[g]].GetValue)
-		}
-	}
-	for g := range j {
-		if _, ok := k[g]; !ok {
-			CreateChange(changes, PropertyRemoved, v3.EnumLabel,
-				lSchema.Enum.Value[j[g]].GetValueNode(), nil, BreakingRemoved(CompSchema, PropEnum), lSchema.Enum.Value[j[g]].GetValue,
-				nil)
-		}
-	}
+	compareSchemaEnum(lSchema, rSchema, changes)
 
 	// Discriminator
 	if (lSchema != nil && lSchema.Discriminator.Value != nil) && (rSchema != nil && rSchema.Discriminator.Value != nil) {
@@ -1542,6 +1638,7 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 	}
 	if lext != nil && rext != nil {
 		sc.ExtensionChanges = CompareExtensions(lext, rext)
+		c.classifySchemaExtensions(lSchema, rSchema, sc.ExtensionChanges)
 	}
 
 	// check core properties
@@ -1552,6 +1649,14 @@ func (c *schemaComparison) checkSchemaPropertyChanges(
 	if changes != nil && len(*changes) > 0 {
 		for _, change := range *changes {
 			if change.Property == v3.TypeLabel && change.Context != nil {
+				// A YAML sequence has no scalar text. Preserve its members for
+				// consumers that distinguish edits to different unions.
+				if lSchema != nil && utils.IsNodeArray(lSchema.Type.ValueNode) {
+					change.OriginalEncoded = schemavalue.Encode(lSchema.Type.ValueNode)
+				}
+				if rSchema != nil && utils.IsNodeArray(rSchema.Type.ValueNode) {
+					change.NewEncoded = schemavalue.Encode(rSchema.Type.ValueNode)
+				}
 				if lProxy != nil && lProxy.GetKeyNode() != nil {
 					line := lProxy.GetKeyNode().Line
 					col := lProxy.GetKeyNode().Column
@@ -1964,78 +2069,51 @@ func extractScalarTypeName(node *yaml.Node) (string, bool) {
 	return node.Value, true
 }
 
-func checkExamples(lSchema *base.Schema, rSchema *base.Schema, changes *[]*Change) {
-	if lSchema == nil && rSchema == nil {
-		return
+// Schema examples are ordered instance values. Match by position so equal
+// examples retain their own locations, including repeated objects.
+func checkExamples(lSchema, rSchema *base.Schema, changes *[]*Change) {
+	examples := func(s *base.Schema) []*yaml.Node {
+		if s == nil || s.Examples.ValueNode == nil {
+			return nil
+		}
+		return s.Examples.ValueNode.Content
 	}
-
-	// check examples (3.1+)
-	var lExampKey, rExampKey []string
-	lExampN := make(map[string]*yaml.Node)
-	rExampN := make(map[string]*yaml.Node)
-	lExampVal := make(map[string]any)
-	rExampVal := make(map[string]any)
-
-	// create keys by hashing values
-	if lSchema != nil && lSchema.Examples.ValueNode != nil {
-		for i := range lSchema.Examples.ValueNode.Content {
-			key := low.GenerateHashString(lSchema.Examples.ValueNode.Content[i].Value)
-			lExampKey = append(lExampKey, key)
-			lExampVal[key] = lSchema.Examples.ValueNode.Content[i].Value
-			lExampN[key] = lSchema.Examples.ValueNode.Content[i]
-
+	add := func(kind int, l, r *yaml.Node, breaking bool) {
+		var old, next any
+		if l != nil {
+			old = l.Value
+		}
+		if r != nil {
+			next = r.Value
+		}
+		CreateChange(changes, kind, v3.ExamplesLabel, l, r, breaking, old, next)
+		c := (*changes)[len(*changes)-1]
+		c.OriginalEncoded = schemavalue.Encode(l)
+		c.NewEncoded = schemavalue.Encode(r)
+	}
+	left, right := examples(lSchema), examples(rSchema)
+	common := min(len(left), len(right))
+	for i := 0; i < common; i++ {
+		l, r := left[i], right[i]
+		ids := schemavalue.IDs([]*yaml.Node{l, r})
+		if ids[0] != ids[1] {
+			add(Modified, l, r, BreakingModified(CompSchema, PropExamples))
 		}
 	}
-	if rSchema != nil && rSchema.Examples.ValueNode != nil {
-		for i := range rSchema.Examples.ValueNode.Content {
-			key := low.GenerateHashString(rSchema.Examples.ValueNode.Content[i].Value)
-			rExampKey = append(rExampKey, key)
-			rExampVal[key] = rSchema.Examples.ValueNode.Content[i].Value
-			rExampN[key] = rSchema.Examples.ValueNode.Content[i]
-		}
+	for _, l := range left[common:] {
+		add(ObjectRemoved, l, nil, BreakingRemoved(CompSchema, PropExamples))
 	}
+	for _, r := range right[common:] {
+		add(ObjectAdded, nil, r, BreakingAdded(CompSchema, PropExamples))
+	}
+}
 
-	// if examples equal lengths, check for equality
-	if len(lExampKey) == len(rExampKey) {
-		for i := range lExampKey {
-			if lExampKey[i] != rExampKey[i] {
-				CreateChangeWithEncoding(changes, Modified, v3.ExamplesLabel,
-					lExampN[lExampKey[i]], rExampN[rExampKey[i]], BreakingModified(CompSchema, PropExamples),
-					lExampVal[lExampKey[i]], rExampVal[rExampKey[i]])
-			}
-		}
+func (c *schemaComparison) compareBranch(left, right *base.SchemaProxy, index int) *SchemaChanges {
+	change := c.compareSchemas(left, right)
+	if change != nil {
+		change.compositionSlot = index + 1
 	}
-	// examples were removed.
-	if len(lExampKey) > len(rExampKey) {
-		for i := range lExampKey {
-			if i < len(rExampKey) && lExampKey[i] != rExampKey[i] {
-				CreateChangeWithEncoding(changes, Modified, v3.ExamplesLabel,
-					lExampN[lExampKey[i]], rExampN[rExampKey[i]], BreakingModified(CompSchema, PropExamples),
-					lExampVal[lExampKey[i]], rExampVal[rExampKey[i]])
-			}
-			if i >= len(rExampKey) {
-				CreateChangeWithEncoding(changes, ObjectRemoved, v3.ExamplesLabel,
-					lExampN[lExampKey[i]], nil, BreakingRemoved(CompSchema, PropExamples),
-					lExampVal[lExampKey[i]], nil)
-			}
-		}
-	}
-
-	// examples were added
-	if len(lExampKey) < len(rExampKey) {
-		for i := range rExampKey {
-			if i < len(lExampKey) && lExampKey[i] != rExampKey[i] {
-				CreateChangeWithEncoding(changes, Modified, v3.ExamplesLabel,
-					lExampN[lExampKey[i]], rExampN[rExampKey[i]], BreakingModified(CompSchema, PropExamples),
-					lExampVal[lExampKey[i]], rExampVal[rExampKey[i]])
-			}
-			if i >= len(lExampKey) {
-				CreateChangeWithEncoding(changes, ObjectAdded, v3.ExamplesLabel,
-					nil, rExampN[rExampKey[i]], BreakingAdded(CompSchema, PropExamples),
-					nil, rExampVal[rExampKey[i]])
-			}
-		}
-	}
+	return change
 }
 
 func (c *schemaComparison) extractSchemaChanges(
@@ -2055,63 +2133,40 @@ func (c *schemaComparison) extractSchemaChanges(
 		return
 	}
 
-	x := "%x"
-	// create hash key maps to check equality
-	lKeys := make([]string, 0, len(lSchema))
-	rKeys := make([]string, 0, len(rSchema))
-	lEntities := make(map[string]*base.SchemaProxy)
-	rEntities := make(map[string]*base.SchemaProxy)
-
-	for h := range lSchema {
-		q := lSchema[h].Value
-		z := fmt.Sprintf(x, q.Hash())
-		lKeys = append(lKeys, z)
-		lEntities[z] = q
-	}
-	for h := range rSchema {
-		q := rSchema[h].Value
-		z := fmt.Sprintf(x, q.Hash())
-		rKeys = append(rKeys, z)
-		rEntities[z] = q
-	}
-
-	// check for identical lengths
-	if len(lKeys) == len(rKeys) {
-		for w := range lKeys {
-			// keys are different, which means there are changes.
-			if lKeys[w] != rKeys[w] {
-				*sc = append(*sc, c.compareSchemas(lEntities[lKeys[w]], rEntities[rKeys[w]]))
+	// prefixItems is positional. Identical hashes in two slots still
+	// represent different tuple elements with distinct source locations.
+	common := min(len(lSchema), len(rSchema))
+	for i := range common {
+		left, right := lSchema[i].Value, rSchema[i].Value
+		if !low.AreEqual(left, right) {
+			if branch := c.compareBranch(left, right, i); branch != nil {
+				*sc = append(*sc, branch)
 			}
 		}
 	}
-
-	// things were removed
-	if len(lKeys) > len(rKeys) {
-		for w := range lKeys {
-			if w < len(rKeys) && lKeys[w] != rKeys[w] {
-				*sc = append(*sc, c.compareSchemas(lEntities[lKeys[w]], rEntities[rKeys[w]]))
-			}
-			if w >= len(rKeys) {
-				breaking := schemaCompositionChangeBreaking(label, ObjectRemoved)
-				CreateChange(changes, ObjectRemoved, label,
-					lEntities[lKeys[w]].GetValueNode(), nil, breaking, lEntities[lKeys[w]], nil)
-			}
-		}
+	for i := common; i < len(lSchema); i++ {
+		item := lSchema[i]
+		CreateChange(changes, ObjectRemoved, label, tupleSource(item), nil, schemaCompositionChangeBreaking(label, ObjectRemoved), item.Value, nil)
+		(*changes)[len(*changes)-1].TupleIndex = &i
 	}
-
-	// things were added
-	if len(rKeys) > len(lKeys) {
-		for w := range rKeys {
-			if w < len(lKeys) && rKeys[w] != lKeys[w] {
-				*sc = append(*sc, c.compareSchemas(lEntities[lKeys[w]], rEntities[rKeys[w]]))
-			}
-			if w >= len(lKeys) {
-				breaking := schemaCompositionChangeBreaking(label, ObjectAdded)
-				CreateChange(changes, ObjectAdded, label,
-					nil, rEntities[rKeys[w]].GetValueNode(), breaking, nil, rEntities[rKeys[w]])
-			}
-		}
+	for i := common; i < len(rSchema); i++ {
+		item := rSchema[i]
+		CreateChange(changes, ObjectAdded, label, nil, tupleSource(item), schemaCompositionChangeBreaking(label, ObjectAdded), nil, item.Value)
+		(*changes)[len(*changes)-1].TupleIndex = &i
 	}
+}
+
+func tupleSource(item low.ValueReference[*base.SchemaProxy]) *yaml.Node {
+	if item.Value == nil {
+		return item.ValueNode
+	}
+	if ref := item.Value.GetReferenceNode(); ref != nil {
+		return ref
+	}
+	if item.ValueNode != nil {
+		return item.ValueNode
+	}
+	return item.Value.GetValueNode()
 }
 
 type schemaCompositionEntry struct {
@@ -2345,6 +2400,12 @@ func selectBestSchemaCompositionPairCandidates(
 		return nil
 	}
 
+	// Single rows are linear. Up to three columns have at most six
+	// assignments, so no assignment solver or cost vectors are needed.
+	if len(matrix) > 1 && len(matrix[0]) > 3 {
+		return minimumCompositionAssignment(matrix)
+	}
+
 	used := make([]bool, len(matrix[0]))
 	current := make([]schemaCompositionPairCandidate, 0, len(matrix))
 	var best []schemaCompositionPairCandidate
@@ -2379,6 +2440,14 @@ func (c *schemaComparison) pairUnmatchedSchemaCompositionEntries(
 ) []schemaCompositionPair {
 	if len(leftEntries) == 0 || len(rightEntries) == 0 {
 		return nil
+	}
+
+	// A shared reference can change every quick hash even though no
+	// branch changed locally. Prove the optimum before building n*m scores.
+	if len(leftEntries) > 3 && len(leftEntries) == len(rightEntries) {
+		if pairs := c.unchangedCompositionPairs(leftEntries, rightEntries); pairs != nil {
+			return pairs
+		}
 	}
 
 	var matrix [][]schemaCompositionPairCandidate
@@ -2447,13 +2516,14 @@ func (c *schemaComparison) extractOrderInsensitiveSchemaChanges(
 	unmatchedPairs := c.pairUnmatchedSchemaCompositionEntries(leftUnmatched, rightUnmatched)
 
 	for i := range exactPairs {
-		if changes := c.compareSchemas(exactPairs[i].left.proxy, exactPairs[i].right.proxy); changes != nil {
+		pair := exactPairs[i]
+		if changes := c.compareBranch(pair.left.proxy, pair.right.proxy, pair.right.position); changes != nil {
 			*sc = append(*sc, changes)
 		}
 	}
 	for i := range unmatchedPairs {
 		pair := unmatchedPairs[i]
-		if change := c.compareSchemas(pair.left.proxy, pair.right.proxy); change != nil {
+		if change := c.compareBranch(pair.left.proxy, pair.right.proxy, pair.right.position); change != nil {
 			*sc = append(*sc, change)
 		}
 	}

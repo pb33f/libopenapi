@@ -15,7 +15,7 @@ import (
 
 func isSchemaContainingNode(v string) bool {
 	switch v {
-	case "schema", "items", "additionalProperties", "contains", "not",
+	case "schema", "itemSchema", "contentSchema", "items", "additionalProperties", "contains", "not",
 		"unevaluatedItems", "unevaluatedProperties":
 		return true
 	}
@@ -102,6 +102,16 @@ func underOpenAPIExamplePayloadPath(seenPath []string) bool {
 		}
 	}
 	return false
+}
+
+// A schema's examples array contains instance values. OpenAPI examples
+// maps, in contrast, may refer to reusable Example Objects.
+func skipExamplePayload(node *yaml.Node, path []string) bool {
+	if last := len(path) - 1; last >= 0 && path[last] == "examples" && utils.IsNodeArray(node) && isOpenAPIExampleKeywordSegment(path, last) {
+		return true
+	}
+	return underOpenAPIExamplePayloadPath(path) ||
+		isDirectOpenAPIExampleValuePath(path) && !isDirectOpenAPIExampleRefNode(node)
 }
 
 // isDirectOpenAPIExampleValuePath reports whether seenPath points at the value of an OpenAPI

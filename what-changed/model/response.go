@@ -116,6 +116,10 @@ func CompareResponseV3(l, r *v3.Response) *ResponseChanges {
 	return documentComparison{}.compareResponseV3(l, r)
 }
 
+func (d documentComparison) compareResponseV2(l, r *v2.Response) *ResponseChanges {
+	return d.compareResponse(l, r)
+}
+
 func (d documentComparison) compareResponseV3(l, r *v3.Response) *ResponseChanges {
 	return d.compareResponse(l, r)
 }
@@ -214,5 +218,8 @@ func (d documentComparison) compareResponse(l, r any) *ResponseChanges {
 
 	CheckProperties(props)
 	rc.PropertyChanges = NewPropertyChanges(changes)
+	if d.emptyDelegated(rc) {
+		return nil
+	}
 	return rc
 }

@@ -331,3 +331,51 @@ func BenchmarkSpecIndex_MapNodes(b *testing.B) {
 		assert.Equal(b, p1, p2)
 	}
 }
+
+func TestCompactLineIndexRetainsFallbackSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		line, first, second int
+		ordered             bool
+	}{
+		{"ordered", 1, 3, 11, true},
+		{"same position", 1, 1, 11, false},
+		{"out of order", 1, 11, 3, false},
+		{"other line", 2, 3, 11, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := &yaml.Node{Kind: yaml.ScalarNode, Line: 1, Column: tc.first, Value: "amount"}
+			value := &yaml.Node{Kind: yaml.ScalarNode, Line: tc.line, Column: tc.second, Value: "12"}
+			root := &yaml.Node{Kind: yaml.MappingNode, Line: 1, Column: 1, Content: []*yaml.Node{key, value}}
+			doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}
+			index := &SpecIndex{nodeMapCompleted: make(chan struct{})}
+			index.MapNodes(doc)
+			assert.Same(t, root, index.GetNodeMap()[1][1])
+			if tc.first != 1 {
+				assert.Same(t, key, index.GetNodeMap()[1][tc.first])
+			}
+			assert.Same(t, value, index.GetNodeMap()[tc.line][tc.second])
+			if tc.ordered {
+				assert.Equal(t, len(index.nodeLines[1]), cap(index.nodeLines[1]))
+			}
+			_, ok := index.GetNode(1, 2)
+			assert.False(t, ok)
+		})
+	}
+}
+
+func BenchmarkCompactLineIndex(b *testing.B) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(singleLineJSONSpec(12000), &doc); err != nil {
+		b.Fatal(err)
+	}
+	probe := doc.Content[0].Content[1]
+	b.ReportAllocs()
+	for b.Loop() {
+		idx := &SpecIndex{nodeMapCompleted: make(chan struct{})}
+		idx.MapNodes(&doc)
+		if n, ok := idx.GetNode(1, probe.Column); !ok || n != probe {
+			b.Fatal("wrong node")
+		}
+	}
+}

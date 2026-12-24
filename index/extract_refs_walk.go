@@ -96,10 +96,7 @@ func (index *SpecIndex) walkExtractRefs(node, parent *yaml.Node, state *extractR
 }
 
 func (index *SpecIndex) walkChildExtractRefs(node, parent *yaml.Node, state *extractRefsState, walk *extractRefsTraversal) []*Reference {
-	if underOpenAPIExamplePayloadPath(state.seenPath) {
-		return nil
-	}
-	if isDirectOpenAPIExampleValuePath(state.seenPath) && !isDirectOpenAPIExampleRefNode(node) {
+	if skipExamplePayload(node, state.seenPath) {
 		return nil
 	}
 	state.level++

@@ -30,7 +30,6 @@ import (
 	v2low "github.com/pb33f/libopenapi/datamodel/low/v2"
 	v3low "github.com/pb33f/libopenapi/datamodel/low/v3"
 	"github.com/pb33f/libopenapi/utils"
-	what_changed "github.com/pb33f/libopenapi/what-changed"
 	"github.com/pb33f/libopenapi/what-changed/model"
 )
 
@@ -424,6 +423,13 @@ func (d *document) BuildV3Model() (*DocumentModel[v3high.Document], error) {
 // model.DocumentChanges. If there are any changes found however between either Document, then a pointer to
 // model.DocumentChanges is returned containing every single change, broken down, model by model.
 func CompareDocuments(original, updated Document) (*model.DocumentChanges, error) {
+	return CompareDocumentsWithOptions(original, updated, model.ComparisonOptions{})
+}
+
+// CompareDocumentsWithOptions applies comparison settings to one pair of
+// documents. Schema extension policy applies to Swagger 2 and OpenAPI 3.
+// Only OpenAPI 3 produces per-use records. Zero options match CompareDocuments.
+func CompareDocumentsWithOptions(original, updated Document, options model.ComparisonOptions) (*model.DocumentChanges, error) {
 	var errs []error
 	if original.GetSpecInfo().SpecType == utils.OpenApi3 && updated.GetSpecInfo().SpecType == utils.OpenApi3 {
 		v3ModelLeft, oErrs := original.BuildV3Model()
@@ -435,7 +441,7 @@ func CompareDocuments(original, updated Document) (*model.DocumentChanges, error
 			errs = append(errs, uErrs)
 		}
 		if v3ModelLeft != nil && v3ModelRight != nil {
-			return what_changed.CompareOpenAPIDocuments(v3ModelLeft.Model.GoLow(), v3ModelRight.Model.GoLow()),
+			return model.CompareDocumentsWithOptions(v3ModelLeft.Model.GoLow(), v3ModelRight.Model.GoLow(), options),
 				errors.Join(errs...)
 		} else {
 			return nil, errors.Join(errs...)
@@ -450,7 +456,7 @@ func CompareDocuments(original, updated Document) (*model.DocumentChanges, error
 		if uErrs != nil {
 			errs = append(errs, uErrs)
 		}
-		return what_changed.CompareSwaggerDocuments(v2ModelLeft.Model.GoLow(), v2ModelRight.Model.GoLow()),
+		return model.CompareDocumentsWithOptions(v2ModelLeft.Model.GoLow(), v2ModelRight.Model.GoLow(), options),
 			errors.Join(errs...)
 	}
 	return nil, fmt.Errorf("unable to compare documents, one or both documents are not of the same version")

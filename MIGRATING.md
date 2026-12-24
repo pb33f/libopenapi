@@ -2,6 +2,35 @@
 
 This file lists breaking changes to the libopenapi Go API and how to update code for each one.
 
+## Upgrading to v0.46.0
+
+You can keep calling `CompareDocuments`. Several `what-changed` structs gained fields, so positional literals
+can fail to compile. Use named fields, for example `model.ComponentsChanges{SchemaChanges: schemas}`.
+
+### Check your CI rules
+
+In OpenAPI 3, the default verdict for a simple enum change now depends on where the API uses the schema.
+
+| Enum change | v0.45.5 | v0.46.0 request only | v0.46.0 response only |
+|---|---|---|---|
+| Add a value | Compatible | Compatible | Breaking |
+| Remove a value | Breaking | Breaking | Compatible |
+
+Use `Change.Breaking` for the final verdict after rule overrides. `Change.GetUses()` shows how the change
+affects each known request or response.
+
+In Swagger 2 and OpenAPI 3, `TotalBreakingChanges()` now counts breaking extension edits. Removing a schema
+extension such as `x-owner` can now fail a CI check. Use `schema.extensions` to override the default.
+
+### Update report readers
+
+- Use `DocumentChanges.GetAllChanges()` to list each edit once. An edit to a shared example now counts once
+  even if several operations use it.
+- If you walk the tree, check `DocumentChanges.ExternalSchemaChanges` and `ComponentsChanges.ExampleChanges`.
+  `PathsChanges` can be nil.
+- OpenAPI 3 JSON reports include `uses` by default. To omit it and keep `GetUses()`, call
+  `CompareDocumentsWithOptions` with `model.ComparisonOptions{UseDetail: model.UsesNone}`.
+
 ## Upgrading past v0.42
 
 OpenAPI 3.2 defines `itemEncoding` as one Encoding Object, not a map, and adds `prefixEncoding` and nested

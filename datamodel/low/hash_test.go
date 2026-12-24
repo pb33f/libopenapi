@@ -181,6 +181,18 @@ func TestHashMap(t *testing.T) {
 	assert.Equal(t, empty, hashMap("mapping", nil))
 	assert.Equal(t, empty, hashMap("mapping", build()))
 
+	single := hashWith(func(h *maphash.Hash) {
+		HashLabel(h, "mapping")
+		HashInt64(h, 1)
+		HashInt64(h, 3)
+		h.WriteString("key")
+		h.WriteString(GenerateHashString("value"))
+		h.WriteByte(HASH_PIPE)
+	})
+	assert.Equal(t, single, hashMap("mapping", build("key", "value")))
+	assert.Equal(t, []string{"prior", "key-" + GenerateHashString("value")},
+		AppendMapHashes([]string{"prior"}, build("key", "value")))
+
 	ab := hashMap("mapping", build("a", "1", "b", "2"))
 	assert.Equal(t, ab, hashMap("mapping", build("b", "2", "a", "1")), "declaration order should not count")
 	assert.NotEqual(t, ab, hashMap("mapping", build("a", "1", "c", "2")), "renaming a key should count")

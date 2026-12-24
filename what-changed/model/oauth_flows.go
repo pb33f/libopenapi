@@ -92,7 +92,7 @@ func (o *OAuthFlowsChanges) TotalBreakingChanges() int {
 	if o.DeviceChanges != nil {
 		c += o.DeviceChanges.TotalBreakingChanges()
 	}
-	return c
+	return c + o.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareOAuthFlows compares a left and right OAuthFlows object. If changes are found a pointer to *OAuthFlowsChanges
@@ -218,7 +218,7 @@ func (o *OAuthFlowChanges) TotalChanges() int {
 
 // TotalBreakingChanges returns the total number of breaking changes made between two OAuthFlow objects
 func (o *OAuthFlowChanges) TotalBreakingChanges() int {
-	return o.PropertyChanges.TotalBreakingChanges()
+	return o.PropertyChanges.TotalBreakingChanges() + o.ExtensionChanges.TotalBreakingChanges()
 }
 
 // CompareOAuthFlow checks a left and a right OAuthFlow object for changes. If found, returns a pointer to

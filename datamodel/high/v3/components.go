@@ -5,7 +5,6 @@ package v3
 
 import (
 	"errors"
-	"sync"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel"
@@ -39,9 +38,7 @@ type Components struct {
 	low             *low.Components
 }
 
-// NewComponents will create new high-level instance of Components from a low-level one. Components can be considerable
-// in scope, with a lot of different properties across different categories. All components are built asynchronously
-// in order to keep things fast.
+// NewComponents builds a high-level model. Large component maps are translated in parallel.
 func NewComponents(comp *low.Components) *Components {
 	c := new(Components)
 	c.low = comp
@@ -60,55 +57,18 @@ func NewComponents(comp *low.Components) *Components {
 	mediaTypesMap := orderedmap.New[string, *MediaType]()
 	schemas := orderedmap.New[string, *highbase.SchemaProxy]()
 
-	// build all components asynchronously.
-	var wg sync.WaitGroup
-	wg.Add(11)
-	go func() {
-		buildComponent[*low.Callback, *Callback](comp.Callbacks.Value, cbMap, NewCallback)
-		wg.Done()
-	}()
-	go func() {
-		buildComponent[*low.Link, *Link](comp.Links.Value, linkMap, NewLink)
-		wg.Done()
-	}()
-	go func() {
-		buildComponent[*low.Response, *Response](comp.Responses.Value, responseMap, NewResponse)
-		wg.Done()
-	}()
-	go func() {
-		buildComponent[*low.Parameter, *Parameter](comp.Parameters.Value, parameterMap, NewParameter)
-		wg.Done()
-	}()
-	go func() {
-		buildComponent[*base.Example, *highbase.Example](comp.Examples.Value, exampleMap, highbase.NewExample)
-		wg.Done()
-	}()
-	go func() {
-		buildComponent[*low.RequestBody, *RequestBody](comp.RequestBodies.Value, requestBodyMap, NewRequestBody)
-		wg.Done()
-	}()
-	go func() {
-		buildComponent[*low.Header, *Header](comp.Headers.Value, headerMap, NewHeader)
-		wg.Done()
-	}()
-	go func() {
-		buildComponent[*low.PathItem, *PathItem](comp.PathItems.Value, pathItemMap, NewPathItem)
-		wg.Done()
-	}()
-	go func() {
-		buildComponent[*low.SecurityScheme, *SecurityScheme](comp.SecuritySchemes.Value, securitySchemeMap, NewSecurityScheme)
-		wg.Done()
-	}()
-	go func() {
-		buildSchema(comp.Schemas.Value, schemas)
-		wg.Done()
-	}()
-	go func() {
-		buildComponent[*low.MediaType, *MediaType](comp.MediaTypes.Value, mediaTypesMap, NewMediaType)
-		wg.Done()
-	}()
+	buildComponent[*low.Callback, *Callback](comp.Callbacks.Value, cbMap, NewCallback)
+	buildComponent[*low.Link, *Link](comp.Links.Value, linkMap, NewLink)
+	buildComponent[*low.Response, *Response](comp.Responses.Value, responseMap, NewResponse)
+	buildComponent[*low.Parameter, *Parameter](comp.Parameters.Value, parameterMap, NewParameter)
+	buildComponent[*base.Example, *highbase.Example](comp.Examples.Value, exampleMap, highbase.NewExample)
+	buildComponent[*low.RequestBody, *RequestBody](comp.RequestBodies.Value, requestBodyMap, NewRequestBody)
+	buildComponent[*low.Header, *Header](comp.Headers.Value, headerMap, NewHeader)
+	buildComponent[*low.PathItem, *PathItem](comp.PathItems.Value, pathItemMap, NewPathItem)
+	buildComponent[*low.SecurityScheme, *SecurityScheme](comp.SecuritySchemes.Value, securitySchemeMap, NewSecurityScheme)
+	buildSchema(comp.Schemas.Value, schemas)
+	buildComponent[*low.MediaType, *MediaType](comp.MediaTypes.Value, mediaTypesMap, NewMediaType)
 
-	wg.Wait()
 	c.Schemas = schemas
 	c.Callbacks = cbMap
 	c.Links = linkMap

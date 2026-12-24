@@ -20,6 +20,17 @@ func benchmarkSpec(b *testing.B) []byte {
 	return data
 }
 
+func BenchmarkParseSmall(b *testing.B) {
+	data := []byte(`{"openapi":"3.1.0","info":{"title":"Stock","version":"1"},"paths":{"/items":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"string"}}}}}}}}}}`)
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, ok := Parse(data); !ok {
+			b.Fatal("declined")
+		}
+	}
+}
+
 func BenchmarkParse_DocuSign(b *testing.B) {
 	data := benchmarkSpec(b)
 	b.SetBytes(int64(len(data)))
