@@ -156,6 +156,39 @@ func TestMockValueRendererRespectsNumberBounds(t *testing.T) {
 		}
 	})
 
+	t.Run("unformatted number respects a fractional maximum with a whole minimum", func(t *testing.T) {
+		wr := CreateRendererUsingDefaultDictionary()
+		schema := &highbase.Schema{
+			Type:    []string{numberType},
+			Minimum: f64(0),
+			Maximum: f64(0.5),
+		}
+		for range 50 {
+			val := wr.renderMockNumberValue(schema)
+			f, ok := val.(float64)
+			require.True(t, ok, "expected float64, got %T", val)
+			assert.GreaterOrEqual(t, f, 0.0)
+			assert.LessOrEqual(t, f, 0.5)
+		}
+	})
+
+	t.Run("minimum above maximum returns the minimum", func(t *testing.T) {
+		wr := CreateRendererUsingDefaultDictionary()
+		for range 20 {
+			assert.Equal(t, int64(20), wr.renderMockNumberValue(&highbase.Schema{
+				Type:    []string{integerType},
+				Minimum: f64(20),
+				Maximum: f64(10),
+			}))
+			assert.Equal(t, 20.5, wr.renderMockNumberValue(&highbase.Schema{
+				Type:    []string{numberType},
+				Format:  doubleType,
+				Minimum: f64(20.5),
+				Maximum: f64(10.5),
+			}))
+		}
+	})
+
 	t.Run("integer respects fractional bounds without truncation", func(t *testing.T) {
 		wr := CreateRendererUsingDefaultDictionary()
 		schema := &highbase.Schema{
