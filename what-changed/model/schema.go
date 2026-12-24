@@ -411,9 +411,6 @@ func canCompareBehindRefChange(l, r *base.SchemaProxy) bool {
 }
 
 func schemaRefTarget(proxy *base.SchemaProxy) (ref string, hasSiblings bool, ok bool) {
-	if proxy == nil {
-		return "", false, false
-	}
 	if proxy.IsTransformedRefWithSiblings() {
 		return proxy.GetTransformedRefReference(), true, true
 	}
