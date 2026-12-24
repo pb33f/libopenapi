@@ -780,6 +780,7 @@ func TestResolveRelativeFilePath_CoversPathBranches(t *testing.T) {
 	// rootSpecDirectory with fragments, nil index, and a bare relative SpecFilePath.
 	var none *SpecIndex
 	assert.Equal(t, "", none.rootSpecDirectory())
+	assert.False(t, none.isRootDocument())
 
 	rootConfig := CreateOpenAPIIndexConfig()
 	rootConfig.BasePath = apiDir

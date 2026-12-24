@@ -314,10 +314,7 @@ func (index *SpecIndex) isRootDocument() bool {
 	if index.specAbsolutePath == "" || rootSpec == "" {
 		return false
 	}
-	currentAbs, err := filepath.Abs(index.specAbsolutePath)
-	if err != nil {
-		return false
-	}
+	currentAbs, _ := filepath.Abs(index.specAbsolutePath)
 	return filepath.Clean(currentAbs) == filepath.Clean(rootSpec)
 }
 
