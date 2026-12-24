@@ -30,6 +30,44 @@ func (c *countingFS) Open(name string) (fs.File, error) {
 	return nil, fs.ErrNotExist
 }
 
+func TestSearchIndexForReference_PreservesDirectoryValuedBasePath(t *testing.T) {
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "specs", "v1.0")
+	outsideDir := filepath.Join(root, "specs")
+	assert.NoError(t, os.MkdirAll(baseDir, 0o755))
+	assert.NoError(t, os.WriteFile(filepath.Join(baseDir, "types.json"), []byte(`{"components":{"schemas":{"Pet":{"type":"integer"}}}}`), 0o644))
+	assert.NoError(t, os.WriteFile(filepath.Join(outsideDir, "types.json"), []byte(`{"components":{"schemas":{"Pet":{"type":"string"}}}}`), 0o644))
+
+	var rootNode yaml.Node
+	assert.NoError(t, yaml.Unmarshal([]byte("openapi: 3.1.0\ninfo:\n  title: Root\n  version: 1.0\npaths: {}\n"), &rootNode))
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.SpecAbsolutePath = ""
+	cfg.BasePath = baseDir
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: baseDir, IndexConfig: cfg})
+	assert.NoError(t, err)
+	rolo := NewRolodex(cfg)
+	rolo.AddLocalFS(baseDir, localFS)
+	idx := NewSpecIndexWithConfig(&rootNode, cfg)
+	idx.SetRolodex(rolo)
+	rolo.SetRootIndex(idx)
+
+	ref, _ := idx.SearchIndexForReference("types.json#/components/schemas/Pet")
+	if assert.NotNil(t, ref) && assert.NotNil(t, ref.Node) {
+		node := ref.Node
+		if node.Kind == yaml.DocumentNode && len(node.Content) > 0 {
+			node = node.Content[0]
+		}
+		typeValue := ""
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value == "type" {
+				typeValue = node.Content[i+1].Value
+			}
+		}
+		assert.Equal(t, "integer", typeValue)
+	}
+}
+
 func TestSpecIndex_SearchIndexForReference(t *testing.T) {
 	petstore, _ := os.ReadFile("../test_specs/petstorev3.json")
 	var rootNode yaml.Node
