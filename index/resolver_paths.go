@@ -102,9 +102,6 @@ func (resolver *Resolver) baseReferenceForNode(ref *Reference, valueNode *yaml.N
 
 func (resolver *Resolver) resolveLocalRefPath(sourceFile, base, ref string) string {
 	if resolver != nil && resolver.specIndex != nil {
-		if strings.HasPrefix(sourceFile, "http") {
-			sourceFile = ""
-		}
 		return resolver.specIndex.resolveRelativeFrom(sourceFile, base, ref)
 	}
 	abs, _ := filepath.Abs(utils.CheckPathOverlap(base, ref, string(filepath.Separator)))
