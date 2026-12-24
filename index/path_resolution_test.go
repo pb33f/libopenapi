@@ -678,7 +678,8 @@ func TestResolveRelativeFilePath_RootSpecKeepsBasePathPreference(t *testing.T) {
 	cfg := CreateOpenAPIIndexConfig()
 	cfg.BasePath = apiDir
 	cfg.Rolodex = rolo
-	idx := &SpecIndex{config: cfg, rolodex: rolo}
+	idx := &SpecIndex{config: cfg, rolodex: rolo, specAbsolutePath: rootConfig.SpecAbsolutePath}
+	rolo.SetRootIndex(idx)
 
 	assert.Equal(t, filepath.Join(apiDir, "common.yaml"), idx.ResolveRelativeFilePath(specDir, "common.yaml"))
 	assert.Equal(t, filepath.Join(otherDir, "common.yaml"), idx.ResolveRelativeFilePath(otherDir, "common.yaml"))
@@ -701,10 +702,52 @@ func TestResolveRelativeFilePath_RootSpecKeepsBasePathPreference(t *testing.T) {
 	relCfg := CreateOpenAPIIndexConfig()
 	relCfg.BasePath = treeDir
 	relCfg.Rolodex = relRolo
-	relIdx := &SpecIndex{config: relCfg, rolodex: relRolo}
+	relIdx := &SpecIndex{config: relCfg, rolodex: relRolo, specAbsolutePath: relRootConfig.SpecAbsolutePath}
+	relRolo.SetRootIndex(relIdx)
 
 	assert.Equal(t, filepath.Join(treeDir, "common.yaml"), relIdx.ResolveRelativeFilePath(nestedDir, "common.yaml"))
 	assert.Equal(t, filepath.Join(otherDir, "common.yaml"), relIdx.ResolveRelativeFilePath(otherDir, "common.yaml"))
+}
+
+func TestResolveRelativeFilePath_BasePathPreferenceOnlyForRootDocument(t *testing.T) {
+	root := t.TempDir()
+	apiDir := filepath.Join(root, "api")
+	nestedDir := filepath.Join(apiDir, "nested")
+	require.NoError(t, os.MkdirAll(nestedDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(apiDir, "common.yaml"), []byte("type: object"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(nestedDir, "common.yaml"), []byte("type: object"), 0o644))
+	rootSpec := filepath.Join(nestedDir, "openapi.yaml")
+	require.NoError(t, os.WriteFile(rootSpec, []byte("openapi: 3.1.0"), 0o644))
+	childSpec := filepath.Join(nestedDir, "child.yaml")
+	require.NoError(t, os.WriteFile(childSpec, []byte("type: object"), 0o644))
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: apiDir})
+	require.NoError(t, err)
+	rootConfig := CreateOpenAPIIndexConfig()
+	rootConfig.BasePath = apiDir
+	rootConfig.SpecAbsolutePath = rootSpec
+	rolo := NewRolodex(rootConfig)
+	rolo.AddLocalFS(apiDir, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = apiDir
+	cfg.Rolodex = rolo
+	rootIdx := &SpecIndex{config: rootConfig, rolodex: rolo, specAbsolutePath: rootSpec}
+	rolo.SetRootIndex(rootIdx)
+	assert.Equal(t, filepath.Join(apiDir, "common.yaml"), rootIdx.ResolveRelativeFilePath(nestedDir, "common.yaml"))
+
+	// An external document in the root's directory resolves relative to itself.
+	childCfg := *rootConfig
+	childCfg.SpecAbsolutePath = childSpec
+	childIdx := &SpecIndex{config: &childCfg, rolodex: rolo, specAbsolutePath: childSpec}
+	assert.Equal(t, filepath.Join(nestedDir, "common.yaml"), childIdx.ResolveRelativeFilePath(nestedDir, "common.yaml"))
+
+	// A preloaded external index with no document path yet must not inherit the
+	// root document's BasePath preference through the shared root configuration.
+	preloadCfg := *rootConfig
+	preloadCfg.SpecAbsolutePath = ""
+	preloadIdx := &SpecIndex{config: &preloadCfg, rolodex: rolo}
+	assert.Equal(t, filepath.Join(nestedDir, "common.yaml"), preloadIdx.ResolveRelativeFilePath(nestedDir, "common.yaml"))
 }
 
 func TestResolveRelativeFilePath_CoversPathBranches(t *testing.T) {

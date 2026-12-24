@@ -45,8 +45,10 @@ func (index *SpecIndex) resolveRelativeFilePath(defRoot, ref string) string {
 	}
 
 	// The root specification keeps preferring the configured BasePath even when a
-	// same-named file exists in its own directory outside that BasePath.
-	if index.isRootDocumentDir(defRoot) && index.config.BasePath != "" {
+	// same-named file exists in its own directory outside that BasePath. Only
+	// references authored in the root document qualify: an external document that
+	// happens to live beside the root still owns its own relative references.
+	if index.isRootDocument() && index.isRootDocumentDir(defRoot) && index.config.BasePath != "" {
 		baseAbs, _ := filepath.Abs(index.config.BasePath)
 		if fsys, ok := index.rolodex.localFS[baseAbs]; ok {
 			cand := resolveAbs(baseAbs)
@@ -233,9 +235,9 @@ func pathExistsInFS(baseDir string, fsys fs.FS, absPath string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// rootSpecDirectory returns the absolute directory of the configured root
-// specification, or "" when the configuration does not name a local root.
-func (index *SpecIndex) rootSpecDirectory() string {
+// rootSpecPath returns the absolute path of the configured root specification,
+// or "" when the configuration does not name a local root.
+func (index *SpecIndex) rootSpecPath() string {
 	if index == nil {
 		return ""
 	}
@@ -280,7 +282,43 @@ func (index *SpecIndex) rootSpecDirectory() string {
 		specPath = resolved
 	}
 	abs, _ := filepath.Abs(specPath)
-	return filepath.Dir(abs)
+	return abs
+}
+
+// rootSpecDirectory returns the absolute directory of the configured root
+// specification, or "" when the configuration does not name a local root.
+func (index *SpecIndex) rootSpecDirectory() string {
+	specPath := index.rootSpecPath()
+	if specPath == "" {
+		return ""
+	}
+	return filepath.Dir(specPath)
+}
+
+// isRootDocument reports whether this index is the root document itself. External
+// documents get their own index and copied configuration, so compare the index
+// identity and the document path instead of inferring the root from a directory.
+func (index *SpecIndex) isRootDocument() bool {
+	if index == nil {
+		return false
+	}
+	if index.rolodex != nil {
+		if root := index.rolodex.GetRootIndex(); root != nil {
+			return root == index
+		}
+		if index.config != nil && index.config == index.rolodex.indexConfig {
+			return true
+		}
+	}
+	rootSpec := index.rootSpecPath()
+	if index.specAbsolutePath == "" || rootSpec == "" {
+		return false
+	}
+	currentAbs, err := filepath.Abs(index.specAbsolutePath)
+	if err != nil {
+		return false
+	}
+	return filepath.Clean(currentAbs) == filepath.Clean(rootSpec)
 }
 
 // isRootDocumentDir reports whether dir is the directory of the root specification.
