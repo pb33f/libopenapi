@@ -283,21 +283,22 @@ func compareSimpleValues(left, right any, op string) (bool, error) {
 		}
 	}
 
+	// Arazzo requires string comparisons to be case insensitive.
 	ls := sprintValue(left)
 	rs := sprintValue(right)
 	switch op {
 	case "==":
-		return ls == rs, nil
+		return strings.EqualFold(ls, rs), nil
 	case "!=":
-		return ls != rs, nil
+		return !strings.EqualFold(ls, rs), nil
 	case ">":
-		return ls > rs, nil
+		return strings.ToLower(ls) > strings.ToLower(rs), nil
 	case "<":
-		return ls < rs, nil
+		return strings.ToLower(ls) < strings.ToLower(rs), nil
 	case ">=":
-		return ls >= rs, nil
+		return strings.ToLower(ls) >= strings.ToLower(rs), nil
 	case "<=":
-		return ls <= rs, nil
+		return strings.ToLower(ls) <= strings.ToLower(rs), nil
 	default:
 		return false, fmt.Errorf("unsupported operator %q", op)
 	}
