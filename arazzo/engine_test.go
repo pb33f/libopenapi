@@ -734,3 +734,32 @@ func TestEngine_RunWorkflow_CustomSleepFunc(t *testing.T) {
 		assert.ErrorIs(t, result.Error, sleepErr)
 	})
 }
+
+// A nil nested in an executor's Go map must resolve like a YAML null, so a
+// pointer walking past it is an absent value rather than a panic.
+func TestEngine_RunWorkflow_PointerPastNestedNilInResponseBody(t *testing.T) {
+	doc := &high.Arazzo{
+		Workflows: []*high.Workflow{
+			{
+				WorkflowId: "wf1",
+				Steps: []*high.Step{
+					{
+						StepId:      "s1",
+						OperationId: "op1",
+						SuccessCriteria: []*high.Criterion{
+							{Condition: "$response.body#/data/id != 0"},
+						},
+					},
+				},
+			},
+		},
+	}
+	executor := &mockExecutor{responses: map[string]*ExecutionResponse{
+		"op1": {StatusCode: 200, Body: map[string]any{"data": nil}},
+	}}
+	engine := NewEngine(doc, executor, nil)
+
+	result, err := engine.RunWorkflow(context.Background(), "wf1", nil)
+	require.NoError(t, err)
+	assert.True(t, result.Success)
+}
