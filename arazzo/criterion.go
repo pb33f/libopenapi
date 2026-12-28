@@ -639,6 +639,10 @@ func operandTruth(v any, input string) (bool, error) {
 
 // value evaluates n in a comparison-operand position.
 func (c *compiledCondition) value(n *conditionNode, exprCtx *expression.Context, caches *criterionCaches) (any, error) {
+	// Parentheses only group, so a comparison sees the inner value, not its truth.
+	for n.kind == condGroup {
+		n = n.left
+	}
 	if n.kind != condOperand {
 		return c.truth(n, exprCtx, caches)
 	}

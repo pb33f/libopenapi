@@ -115,6 +115,11 @@ func TestEvaluateCriterion_MissingValueComparisons(t *testing.T) {
 		{"$statusCode == 204 && $response.body#/count > 0", false},
 		{"$statusCode == 204 || $response.body#/count > 0", true},
 		{"$response.body#/count > 0 || $statusCode == 204", true},
+		// Parentheses must not change the value being compared.
+		{"($response.body#/count) == false", false},
+		{"(($response.body#/count)) == false", false},
+		{"false == ($response.body#/count)", false},
+		{"($statusCode) == 204", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.condition, func(t *testing.T) {
@@ -139,6 +144,10 @@ func TestEvaluateCriterion_AbsentRuntimeValuesAreNull(t *testing.T) {
 		RequestQuery:   map[string]string{"other": "1"},
 		RequestPath:    map[string]string{"other": "1"},
 	}
+	// An executor's Go map is converted directly, without a YAML round trip.
+	converted, err := toYAMLNode(map[string]any{"items": []any{}, "data": nil})
+	require.NoError(t, err)
+	convertedBody := &expression.Context{StatusCode: 200, ResponseBody: converted}
 	// A null operand is unequal to any literal and falsy as a bare operand.
 	var conditions []string
 	for _, operand := range []string{
@@ -154,7 +163,7 @@ func TestEvaluateCriterion_AbsentRuntimeValuesAreNull(t *testing.T) {
 			operand+" || $statusCode == 200",
 		)
 	}
-	for name, ctx := range map[string]*expression.Context{"no sources": noHeaders, "other keys": otherHeaders} {
+	for name, ctx := range map[string]*expression.Context{"no sources": noHeaders, "other keys": otherHeaders, "converted body": convertedBody} {
 		for _, condition := range conditions {
 			t.Run(name+"/"+condition, func(t *testing.T) {
 				ok, err := EvaluateCriterion(&high.Criterion{Condition: condition}, ctx)
@@ -456,9 +465,14 @@ func TestEvaluateCriterion_SyntaxErrorReportedBeforeEvaluation(t *testing.T) {
 	require.ErrorContains(t, err, `unexpected token ")"`)
 }
 
-func TestEvaluateCriterion_ParenthesisedNonBooleanErrors(t *testing.T) {
-	_, err := EvaluateCriterion(&high.Criterion{Condition: "($statusCode) == true"},
-		&expression.Context{StatusCode: 200})
+// A grouped non-boolean compares like a bare one, but still cannot stand alone.
+func TestEvaluateCriterion_ParenthesisedNonBoolean(t *testing.T) {
+	ctx := &expression.Context{StatusCode: 200}
+	ok, err := EvaluateCriterion(&high.Criterion{Condition: "($statusCode) == true"}, ctx)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	_, err = EvaluateCriterion(&high.Criterion{Condition: "($statusCode)"}, ctx)
 	require.ErrorContains(t, err, "did not evaluate to a boolean")
 }
 
