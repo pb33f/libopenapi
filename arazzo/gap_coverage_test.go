@@ -385,6 +385,34 @@ func TestGap_RunWorkflow_ActionErrorBranches(t *testing.T) {
 		require.NotNil(t, res)
 		assert.False(t, res.Success)
 		require.Error(t, res.Error)
+		require.Len(t, res.Steps, 1)
+		assert.Len(t, res.Steps[0].ActionErrors, 1)
+	})
+
+	t.Run("failure action goto unknown step", func(t *testing.T) {
+		doc := &high.Arazzo{
+			Workflows: []*high.Workflow{{
+				WorkflowId: "wf",
+				Steps: []*high.Step{{
+					StepId:      "s1",
+					OperationId: "op1",
+					SuccessCriteria: []*high.Criterion{{
+						Condition: "$statusCode == 201",
+					}},
+					OnFailure: []*high.FailureAction{{
+						Name:   "bad",
+						Type:   "goto",
+						StepId: "missing",
+					}},
+				}},
+			}},
+		}
+		e := NewEngine(doc, &mockExec{resp: &ExecutionResponse{StatusCode: 200}}, nil)
+		res, err := e.RunWorkflow(context.Background(), "wf", nil)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.False(t, res.Success)
+		assert.ErrorIs(t, res.Error, ErrStepIdNotInWorkflow)
 	})
 
 	t.Run("failure action retry with canceled context", func(t *testing.T) {
