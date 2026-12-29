@@ -1107,3 +1107,46 @@ func TestEvaluateCriterion_NestingLimit(t *testing.T) {
 	_, err = evaluate(nested(maxConditionNesting + 1))
 	require.ErrorContains(t, err, "nests parentheses deeper than 100")
 }
+
+func TestEvaluateCriterion_SimpleConditionWithContext(t *testing.T) {
+	const either = "$statusCode == 200 || $statusCode == 201"
+	for _, tc := range []struct {
+		condition string
+		status    int
+		want      bool
+	}{
+		{either, 200, true},
+		{either, 201, true},
+		{either, 500, false},
+		{"$statusCode == 200", 200, true},
+		{"($statusCode >= 200 && $statusCode < 300)", 204, true},
+		// Bare values are still matched against the context value.
+		{"200", 200, true},
+		{"200", 500, false},
+		{"true", 200, false},
+		{"== 200", 200, false},
+		// A $ inside a string literal is not a runtime expression.
+		{"'costs $5'", 200, false},
+		{"'unterminated", 200, false},
+	} {
+		for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+			ok, err := evaluateCriterionImpl(
+				&high.Criterion{Context: "$statusCode", Condition: tc.condition},
+				&expression.Context{StatusCode: tc.status}, caches)
+			require.NoError(t, err, tc.condition)
+			assert.Equal(t, tc.want, ok, "%s with status %d", tc.condition, tc.status)
+		}
+	}
+}
+
+func TestEvaluateCriterion_SimpleConditionWithContextErrors(t *testing.T) {
+	_, err := EvaluateCriterion(
+		&high.Criterion{Context: "$statusCode", Condition: "$statusCode =="},
+		&expression.Context{StatusCode: 200})
+	require.Error(t, err)
+
+	_, err = EvaluateCriterion(
+		&high.Criterion{Context: "$bad", Condition: "$statusCode == 200"},
+		&expression.Context{StatusCode: 200})
+	require.ErrorContains(t, err, "failed to evaluate context expression")
+}
