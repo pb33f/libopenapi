@@ -205,6 +205,19 @@ func evaluateSingleComparison(input string, exprCtx *expression.Context) (result
 	right := conditionNode{}
 	initOperandNode(&right, input[i:end])
 
+	// Parse both sides before evaluating either, as the compiled path does, so a
+	// malformed expression wins over a runtime error from the other side.
+	for _, n := range [...]*conditionNode{&left, &right} {
+		if !n.isExpr {
+			continue
+		}
+		expr, err := parseRuntimeExpr(n.raw, nil)
+		if err != nil {
+			return false, err, true
+		}
+		n.expr, n.parsed = expr, true
+	}
+
 	lv, err := operandValue(&left, exprCtx, nil)
 	if err != nil {
 		return false, err, true

@@ -1058,3 +1058,20 @@ func TestEvaluateCriterion_NullLiteral(t *testing.T) {
 		})
 	}
 }
+
+// A malformed operand is reported before either side is evaluated, whether or
+// not the condition is compiled.
+func TestEvaluateCriterion_SingleComparisonParsesBothOperandsFirst(t *testing.T) {
+	ctx := &expression.Context{Steps: map[string]*expression.StepContext{}}
+	for _, condition := range []string{
+		"$steps.lookup.outputs.x == $bad",
+		"$bad == $steps.lookup.outputs.x",
+	} {
+		t.Run(condition, func(t *testing.T) {
+			for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+				_, err := evaluateSimpleConditionString(condition, ctx, caches)
+				require.ErrorContains(t, err, `unknown expression prefix: "$bad"`)
+			}
+		})
+	}
+}
