@@ -479,7 +479,7 @@ func TestEvaluateCriterion_ParenthesisedNonBoolean(t *testing.T) {
 // A runtime expression runs to whitespace, so a ')' it does not balance itself
 // closes an open group, while parentheses inside a pointer stay in the pointer.
 func TestEvaluateCriterion_RuntimeOperandParentheses(t *testing.T) {
-	body := yamlMapping(t, map[string]any{"flag": true, "f(x)": 1, "g)": 2})
+	body := yamlMapping(t, map[string]any{"flag": true, "f(x)": 1, "g)": 2, "display name": "Ada"})
 	ctx := &expression.Context{StatusCode: 200, ResponseBody: body}
 
 	cases := []struct {
@@ -494,6 +494,14 @@ func TestEvaluateCriterion_RuntimeOperandParentheses(t *testing.T) {
 		{"(($response.body#/f(x) == 1))", true},
 		// Outside any group a trailing ')' belongs to the pointer.
 		{"$response.body#/g) == 2", true},
+		// A pointer may contain spaces, on either side and inside groups.
+		{"$response.body#/display name == 'Ada'", true},
+		{"'Ada' == $response.body#/display name", true},
+		{"$response.body#/display name=='Ada'", true},
+		{"$response.body#/display name != 'Ada'", false},
+		{"($response.body#/display name) == 'Ada'", true},
+		{"($response.body#/display name == 'Ada') && $statusCode == 200", true},
+		{"$response.body#/display name == 'Ada' || $statusCode == 500", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.condition, func(t *testing.T) {
