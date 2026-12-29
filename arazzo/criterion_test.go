@@ -5,6 +5,7 @@ package arazzo
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -1200,5 +1201,27 @@ func TestCompareSimpleValues_NumericStrings(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
+	}
+}
+
+func TestCompareSimpleValues_NaN(t *testing.T) {
+	for _, right := range []any{math.NaN(), int64(5), "5"} {
+		for op, want := range map[string]bool{"==": false, "!=": true, "<": false, ">": false, "<=": false, ">=": false} {
+			got, err := compareSimpleValues(math.NaN(), right, op)
+			require.NoError(t, err)
+			assert.Equal(t, want, got, "NaN %s %v", op, right)
+		}
+	}
+}
+
+func TestEvaluateCriterion_HeaderNameIgnoresCase(t *testing.T) {
+	ctx := &expression.Context{ResponseHeaders: map[string]string{"X-Error": "true"}}
+	for condition, want := range map[string]bool{
+		"$response.header.x-error != 'true'": false,
+		"$response.header.X-ERROR == 'true'": true,
+	} {
+		ok, err := EvaluateCriterion(&high.Criterion{Condition: condition}, ctx)
+		require.NoError(t, err, condition)
+		assert.Equal(t, want, ok, condition)
 	}
 }

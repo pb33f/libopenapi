@@ -93,7 +93,7 @@ func Evaluate(expr Expression, ctx *Context) (any, error) {
 		if ctx.RequestHeaders == nil {
 			return nil, fmt.Errorf("no request headers available")
 		}
-		v, ok := ctx.RequestHeaders[expr.Property]
+		v, ok := lookupHeader(ctx.RequestHeaders, expr.Property)
 		if !ok {
 			return nil, fmt.Errorf("request header %q not found", expr.Property)
 		}
@@ -129,7 +129,7 @@ func Evaluate(expr Expression, ctx *Context) (any, error) {
 		if ctx.ResponseHeaders == nil {
 			return nil, fmt.Errorf("no response headers available")
 		}
-		v, ok := ctx.ResponseHeaders[expr.Property]
+		v, ok := lookupHeader(ctx.ResponseHeaders, expr.Property)
 		if !ok {
 			return nil, fmt.Errorf("response header %q not found", expr.Property)
 		}
@@ -165,7 +165,7 @@ func Evaluate(expr Expression, ctx *Context) (any, error) {
 		if ctx.MessageHeaders == nil {
 			return nil, fmt.Errorf("no message headers available")
 		}
-		v, ok := ctx.MessageHeaders[expr.Property]
+		v, ok := lookupHeader(ctx.MessageHeaders, expr.Property)
 		if !ok {
 			return nil, fmt.Errorf("message header %q not found", expr.Property)
 		}
@@ -628,6 +628,21 @@ func UnescapeJSONPointer(s string) string {
 	s = strings.ReplaceAll(s, "~1", "/")
 	s = strings.ReplaceAll(s, "~0", "~")
 	return s
+}
+
+// lookupHeader finds a header by name, ignoring case as HTTP does. An exact match
+// wins; among names that differ only in case, the first in sort order is used.
+func lookupHeader(headers map[string]string, name string) (string, bool) {
+	if v, ok := headers[name]; ok {
+		return v, true
+	}
+	match, found := "", false
+	for key := range headers {
+		if strings.EqualFold(key, name) && (!found || key < match) {
+			match, found = key, true
+		}
+	}
+	return headers[match], found
 }
 
 // yamlNodeToValue converts a yaml.Node to a Go native value.
