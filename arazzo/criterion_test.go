@@ -5,6 +5,7 @@ package arazzo
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -1074,4 +1075,22 @@ func TestEvaluateCriterion_SingleComparisonParsesBothOperandsFirst(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestEvaluateCriterion_NestingLimit(t *testing.T) {
+	nested := func(depth int) string {
+		return strings.Repeat("(", depth) + "true" + strings.Repeat(")", depth)
+	}
+	evaluate := func(condition string) (bool, error) {
+		return EvaluateCriterion(&high.Criterion{Condition: condition}, &expression.Context{})
+	}
+
+	// Sibling groups do not add up, only nesting does.
+	atLimit := nested(maxConditionNesting)
+	ok, err := evaluate(atLimit + " && " + atLimit)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	_, err = evaluate(nested(maxConditionNesting + 1))
+	require.ErrorContains(t, err, "nests parentheses deeper than 100")
 }

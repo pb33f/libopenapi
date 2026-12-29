@@ -713,10 +713,15 @@ func rootValue(node *yaml.Node) any {
 	return yamlvalue.FromNode(node)
 }
 
+// maxConditionNesting bounds parenthesis depth in a simple condition, and with it
+// the recursion of the parser and evaluator.
+const maxConditionNesting = 100
+
 type conditionParser struct {
 	nodes  []conditionNode // slab with capacity for every node the tokens can produce
 	tokens []boolToken
 	pos    int
+	depth  int // parenthesised groups currently open
 	input  string
 }
 
@@ -793,15 +798,20 @@ func (p *conditionParser) parsePrimary() (*conditionNode, error) {
 	tok := p.next()
 	switch tok.kind {
 	case tokLParen:
+		if p.depth == maxConditionNesting {
+			return nil, fmt.Errorf("simple condition nests parentheses deeper than %d", maxConditionNesting)
+		}
+		p.depth++
 		inner, err := p.parseOr()
+		p.depth--
 		if err != nil {
 			return nil, err
 		}
 		if p.next().kind != tokRParen {
 			return nil, fmt.Errorf("missing closing parenthesis in simple condition %q", p.input)
 		}
-		// Keep the group node: a parenthesised operand is coerced to a boolean
-		// before it is compared, e.g. `($flag) == true`.
+		// The group node is transparent in a comparison (see value) and coerced
+		// to a boolean anywhere else (see truth).
 		return p.newNode(conditionNode{kind: condGroup, left: inner}), nil
 	case tokOperand:
 		n := p.newNode(conditionNode{})
