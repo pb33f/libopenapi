@@ -694,7 +694,7 @@ func TestEvaluateSingleComparison_MatchesCompiledPath(t *testing.T) {
 			assert.Equal(t, perr, fastErr, c)
 			continue
 		}
-		wantRes, wantErr := cond.truth(cond.root, ctx, nil)
+		wantRes, wantErr := cond.truth(cond.root, ctx)
 		assert.Equal(t, wantRes, fastRes, c)
 		assert.Equal(t, wantErr, fastErr, c)
 	}
@@ -1074,6 +1074,19 @@ func TestEvaluateCriterion_SingleComparisonParsesBothOperandsFirst(t *testing.T)
 				require.ErrorContains(t, err, `unknown expression prefix: "$bad"`)
 			}
 		})
+	}
+}
+
+func TestEvaluateCriterion_LoneOperandErrors(t *testing.T) {
+	ctx := &expression.Context{Steps: map[string]*expression.StepContext{}}
+	for condition, want := range map[string]string{
+		"$bad":                    `unknown expression prefix: "$bad"`,
+		"$steps.lookup.outputs.x": "lookup",
+	} {
+		for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+			_, err := evaluateSimpleConditionString(condition, ctx, caches)
+			require.ErrorContains(t, err, want)
+		}
 	}
 }
 
