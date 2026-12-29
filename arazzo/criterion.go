@@ -134,14 +134,7 @@ func scanConditionOperand(input string, start int) int {
 	i := start
 	switch c := input[i]; {
 	case c == '\'' || c == '"':
-		i++
-		for i < len(input) && input[i] != c {
-			i++
-		}
-		if i >= len(input) {
-			return -1 // unterminated; let the compiled path report it
-		}
-		return i + 1
+		return quotedEnd(input, i)
 	case c == '$':
 		return runtimeOperandEnd(input, i, 0)
 	}
@@ -224,11 +217,32 @@ func evaluateSingleComparison(input string, exprCtx *expression.Context) (result
 	return res, err, true
 }
 
+// quotedEnd returns the index after the string literal opening at input[start],
+// or -1 if it is unterminated. A doubled single quote does not close it.
+func quotedEnd(input string, start int) int {
+	q := input[start]
+	for i := start + 1; i < len(input); i++ {
+		if input[i] != q {
+			continue
+		}
+		if q == '\'' && i+1 < len(input) && input[i+1] == q {
+			i++
+			continue
+		}
+		return i + 1
+	}
+	return -1
+}
+
 // simpleLiteral converts an already-trimmed literal operand of a simple
-// condition: a quoted string, a boolean, a number, or otherwise bare text.
+// condition: a quoted string, a boolean, null, a number, or otherwise bare text.
 // Runtime expressions are handled by the caller, never here.
 func simpleLiteral(op string) any {
 	if len(op) >= 2 && ((op[0] == '"' && op[len(op)-1] == '"') || (op[0] == '\'' && op[len(op)-1] == '\'')) {
+		if op[0] == '\'' {
+			// Arazzo escapes a quote inside a string literal by doubling it.
+			return strings.ReplaceAll(op[1:len(op)-1], "''", "'")
+		}
 		return op[1 : len(op)-1]
 	}
 
@@ -237,6 +251,8 @@ func simpleLiteral(op string) any {
 		return true
 	case "false":
 		return false
+	case "null":
+		return nil
 	}
 	if i, err := strconv.ParseInt(op, 10, 64); err == nil {
 		return i
@@ -864,15 +880,9 @@ func tokenizeSimpleConditionInto(tokens []boolToken, input string) ([]boolToken,
 		default:
 			start := i
 			if rest[0] == '\'' || rest[0] == '"' {
-				q := rest[0]
-				i++
-				for i < len(input) && input[i] != q {
-					i++
-				}
-				if i >= len(input) {
+				if i = quotedEnd(input, i); i < 0 {
 					return nil, fmt.Errorf("unterminated string in simple condition %q", input)
 				}
-				i++
 			} else if rest[0] == '$' {
 				i = runtimeOperandEnd(input, i, depth)
 			} else {

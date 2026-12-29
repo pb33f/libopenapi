@@ -984,3 +984,77 @@ func TestEvaluateCriterion_ScalarBodyRoot(t *testing.T) {
 		})
 	}
 }
+
+// Arazzo escapes a single quote inside a string literal by doubling it.
+func TestEvaluateCriterion_DoubledSingleQuotes(t *testing.T) {
+	ctx := &expression.Context{ResponseBody: yamlMapping(t, map[string]any{
+		"name": "O'Brien", "quote": "'", "empty": "", "doubled": "a''b",
+	})}
+	cases := []struct {
+		condition string
+		want      bool
+	}{
+		{"$response.body#/name == 'O''Brien'", true},
+		{"'O''Brien' == $response.body#/name", true},
+		{"($response.body#/name == 'O''Brien') && $response.body#/empty == ''", true},
+		{"$response.body#/name != 'O''Brien'", false},
+		{"$response.body#/quote == ''''", true},
+		// Doubling applies to single-quoted literals only.
+		{`$response.body#/doubled == "a''b"`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.condition, func(t *testing.T) {
+			for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+				ok, err := evaluateSimpleConditionString(tc.condition, ctx, caches)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, ok)
+			}
+		})
+	}
+	for condition, errText := range map[string]string{
+		"$response.body#/name == 'O'Brien'": "unexpected token",
+		"$response.body#/name == 'O''Brien": "unterminated string",
+	} {
+		_, err := EvaluateCriterion(&high.Criterion{Condition: condition}, ctx)
+		require.ErrorContains(t, err, errText)
+	}
+}
+
+// An unquoted null is the null literal; a quoted 'null' is a string.
+func TestEvaluateCriterion_NullLiteral(t *testing.T) {
+	ctx := &expression.Context{
+		StatusCode:      200,
+		ResponseBody:    yamlMapping(t, map[string]any{"nil": nil, "str": "null", "set": "x"}),
+		ResponseHeaders: map[string]string{"X": "null"},
+	}
+	cases := []struct {
+		condition string
+		want      bool
+	}{
+		{"$response.body#/nil == null", true},
+		{"null == $response.body#/nil", true},
+		{"$response.body#/nil != null", false},
+		{"$response.body#/gone == null", true},
+		{"$response.body#/gone != null", false},
+		{"$response.body#/set == null", false},
+		{"$response.body#/set != null", true},
+		{"$response.body#/set > null", false},
+		{"($response.body#/nil == null) && $statusCode == 200", true},
+		{"$response.body#/str == null", false},
+		{"$response.body#/str == 'null'", true},
+		{"$response.header.X == null", false},
+		{"$response.header.X == 'null'", true},
+		{"null == null", true},
+		{"null", false},
+		{"null || $statusCode == 200", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.condition, func(t *testing.T) {
+			for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+				ok, err := evaluateSimpleConditionString(tc.condition, ctx, caches)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, ok)
+			}
+		})
+	}
+}
