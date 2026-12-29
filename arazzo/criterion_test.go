@@ -1123,7 +1123,16 @@ func TestEvaluateCriterion_SimpleConditionWithContext(t *testing.T) {
 		// Bare values are still matched against the context value.
 		{"200", 200, true},
 		{"200", 500, false},
-		{"true", 200, false},
+		// Boolean literals and literal expressions are evaluated, not matched.
+		{"true", 200, true},
+		{" true ", 200, true},
+		{"false", 200, false},
+		{"(true)", 200, true},
+		{"200 == 200", 500, true},
+		{"true && false", 200, false},
+		// Malformed and quoted text stays a bare value.
+		{"f(x)", 200, false},
+		{"'true'", 200, false},
 		{"== 200", 200, false},
 		// A $ inside a string literal is not a runtime expression.
 		{"'costs $5'", 200, false},
@@ -1136,6 +1145,16 @@ func TestEvaluateCriterion_SimpleConditionWithContext(t *testing.T) {
 			require.NoError(t, err, tc.condition)
 			assert.Equal(t, tc.want, ok, "%s with status %d", tc.condition, tc.status)
 		}
+	}
+}
+
+func TestEvaluateCriterion_SimpleContextMatchIgnoresCase(t *testing.T) {
+	for condition, want := range map[string]bool{"get": true, "GET": true, "Get": true, "post": false} {
+		ok, err := EvaluateCriterion(
+			&high.Criterion{Context: "$method", Condition: condition},
+			&expression.Context{Method: "GET"})
+		require.NoError(t, err, condition)
+		assert.Equal(t, want, ok, condition)
 	}
 }
 
