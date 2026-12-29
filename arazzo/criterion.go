@@ -91,7 +91,11 @@ func evaluateSimpleCriterion(criterion *high.Criterion, exprCtx *expression.Cont
 		if err != nil {
 			return false, fmt.Errorf("failed to evaluate context expression: %w", err)
 		}
-		return evaluateSimpleCondition(condition, val)
+		// A condition that equals the context value matches. Otherwise only a
+		// condition with runtime expressions is evaluated; a bare value is not.
+		if ok, err := evaluateSimpleCondition(condition, val); ok || !referencesRuntimeExpr(condition) {
+			return ok, err
+		}
 	}
 
 	return evaluateSimpleConditionString(condition, exprCtx, caches)
@@ -100,6 +104,22 @@ func evaluateSimpleCriterion(criterion *high.Criterion, exprCtx *expression.Cont
 func evaluateSimpleCondition(condition string, value any) (bool, error) {
 	valStr := sprintValue(value)
 	return valStr == condition, nil
+}
+
+// referencesRuntimeExpr reports whether any operand of condition is a runtime
+// expression. A "$" inside a string literal does not count.
+func referencesRuntimeExpr(condition string) bool {
+	var buf [16]boolToken
+	tokens, err := tokenizeSimpleConditionInto(buf[:0], condition)
+	if err != nil {
+		return false
+	}
+	for _, t := range tokens {
+		if t.kind == tokOperand && strings.HasPrefix(t.raw, "$") {
+			return true
+		}
+	}
+	return false
 }
 
 func evaluateSimpleConditionString(condition string, exprCtx *expression.Context, caches *criterionCaches) (bool, error) {
