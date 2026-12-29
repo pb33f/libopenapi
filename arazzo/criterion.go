@@ -12,8 +12,10 @@ import (
 	"github.com/pb33f/jsonpath/pkg/jsonpath"
 	jsonpathconfig "github.com/pb33f/jsonpath/pkg/jsonpath/config"
 
+	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/arazzo/expression"
 	high "github.com/pb33f/libopenapi/datamodel/high/arazzo"
+	"github.com/pb33f/libopenapi/internal/yamlvalue"
 )
 
 type cachedCriterionRegex struct {
@@ -667,7 +669,19 @@ func operandValue(n *conditionNode, exprCtx *expression.Context, caches *criteri
 	if err != nil && exprCtx != nil && isOptionalRuntimeValue(expr.Type) {
 		return nil, nil
 	}
+	// A pointer-less body resolves to its node, so a scalar one must become its value.
+	if node, ok := v.(*yaml.Node); ok {
+		return rootValue(node), err
+	}
 	return v, err
+}
+
+// rootValue converts a node, possibly wrapped in a document, as a pointer result would be.
+func rootValue(node *yaml.Node) any {
+	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) > 0 {
+		node = node.Content[0]
+	}
+	return yamlvalue.FromNode(node)
 }
 
 type conditionParser struct {

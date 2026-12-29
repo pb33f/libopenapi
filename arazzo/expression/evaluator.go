@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/libopenapi/internal/yamlvalue"
 )
 
 // Context holds runtime values for expression evaluation.
@@ -631,35 +632,7 @@ func UnescapeJSONPointer(s string) string {
 
 // yamlNodeToValue converts a yaml.Node to a Go native value.
 func yamlNodeToValue(node *yaml.Node) any {
-	if node == nil {
-		return nil
-	}
-	switch node.Kind {
-	case yaml.ScalarNode:
-		switch node.Tag {
-		case "!!int":
-			if v, err := strconv.ParseInt(node.Value, 10, 64); err == nil {
-				return v
-			}
-		case "!!float":
-			if v, err := strconv.ParseFloat(node.Value, 64); err == nil {
-				return v
-			}
-		case "!!bool":
-			if v, err := strconv.ParseBool(node.Value); err == nil {
-				return v
-			}
-		case "!!null":
-			return nil
-		}
-		return node.Value
-	case yaml.MappingNode:
-		return node
-	case yaml.SequenceNode:
-		return node
-	default:
-		return node
-	}
+	return yamlvalue.FromNode(node)
 }
 
 // resolveDeepValue traverses into a resolved component value using a dot-separated path.

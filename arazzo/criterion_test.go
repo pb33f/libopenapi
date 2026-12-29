@@ -4,6 +4,7 @@
 package arazzo
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -120,14 +121,32 @@ func TestEvaluateCriterion_MissingValueComparisons(t *testing.T) {
 		{"(($response.body#/count)) == false", false},
 		{"false == ($response.body#/count)", false},
 		{"($statusCode) == 204", true},
+		// The whole body is null, not only a value inside it.
+		{"$response.body < 0", false},
+		{"$response.body <= 0", false},
+		{"$response.body > 0", false},
+		{"$response.body >= 0", false},
+		{"$response.body == 0", false},
+		{"$response.body != 0", true},
+		{"($response.body) < 0", false},
+		{"$response.body || $statusCode == 204", true},
 	}
-	for _, tc := range cases {
-		t.Run(tc.condition, func(t *testing.T) {
-			ok, err := EvaluateCriterion(&high.Criterion{Condition: tc.condition},
-				&expression.Context{StatusCode: 204})
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, ok)
-		})
+	null := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+	contexts := map[string]*expression.Context{
+		"no body":   {StatusCode: 204},
+		"null body": {StatusCode: 204, ResponseBody: null},
+		"null document body": {StatusCode: 204, ResponseBody: &yaml.Node{
+			Kind: yaml.DocumentNode, Content: []*yaml.Node{null},
+		}},
+	}
+	for name, ctx := range contexts {
+		for _, tc := range cases {
+			t.Run(name+"/"+tc.condition, func(t *testing.T) {
+				ok, err := EvaluateCriterion(&high.Criterion{Condition: tc.condition}, ctx)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, ok)
+			})
+		}
 	}
 }
 
@@ -927,6 +946,40 @@ func TestEvaluateCriterion_AbsentOptionalSourcesReadAsNull(t *testing.T) {
 				ok, err := EvaluateCriterion(&high.Criterion{Condition: condition}, ctx)
 				require.NoError(t, err, condition)
 				assert.Equal(t, want, ok, condition)
+			}
+		})
+	}
+}
+
+// A body that is a single scalar compares as its value, alone or in a compound
+// condition, with or without the engine's cache.
+func TestEvaluateCriterion_ScalarBodyRoot(t *testing.T) {
+	cases := []struct {
+		body      any
+		condition string
+		want      bool
+	}{
+		{"ok", "$response.body == 'ok'", true},
+		{"ok", "($response.body) == 'OK'", true},
+		{"ok", "$statusCode == 200 && $response.body == 'ok'", true},
+		{"ok", "$response.body != 'ok' || $statusCode == 500", false},
+		{5, "$response.body > 10", false},
+		{5, "($response.body < 10 && $response.body >= 5)", true},
+		{2.5, "$response.body == 2.5 && $statusCode == 200", true},
+		{true, "$response.body", true},
+		{true, "$response.body && $statusCode == 200", true},
+		{false, "($response.body) || $statusCode == 500", false},
+		{nil, "$response.body < 0 || $statusCode == 500", false},
+		{nil, "$statusCode == 200 && ($response.body) == 0", false},
+		{nil, "$response.body != 0 && $statusCode == 200", true},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%v/%s", tc.body, tc.condition), func(t *testing.T) {
+			ctx := &expression.Context{StatusCode: 200, ResponseBody: yamlMapping(t, tc.body)}
+			for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+				ok, err := evaluateSimpleConditionString(tc.condition, ctx, caches)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, ok)
 			}
 		})
 	}
