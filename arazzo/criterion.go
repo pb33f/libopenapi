@@ -874,14 +874,33 @@ func tokenizeSimpleConditionInto(tokens []boolToken, input string) ([]boolToken,
 
 // runtimeOperandEnd returns the end of the runtime expression starting at
 // input[start]. JSON Pointers, header names and parameter names may contain
-// operator characters, so, as with expression.SplitSimpleCondition, a runtime
-// expression runs to the next whitespace. Trailing ')' characters the
-// expression does not balance itself close open groups instead, so
-// `($response.body#/flag)` keeps working while `#/f(x)` stays intact.
+// operator characters, so a runtime expression runs to the next whitespace. A
+// JSON Pointer may also contain spaces, so it continues past them until an
+// operator, a group's closing ')' or the end of the condition. Trailing ')'
+// characters the expression does not balance itself close open groups instead,
+// so `($response.body#/flag)` keeps working while `#/f(x)` stays intact.
 func runtimeOperandEnd(input string, start, depth int) int {
 	end := start + 1
 	opens, closes := 0, 0
-	for end < len(input) && !isASCIISpace(input[end]) {
+	spaced := false
+	for end < len(input) {
+		if isASCIISpace(input[end]) {
+			next := end
+			for next < len(input) && isASCIISpace(input[next]) {
+				next++
+			}
+			// A JSON Pointer may contain spaces, so it only stops where the condition resumes.
+			if !strings.Contains(input[start:end], "#/") || next == len(input) ||
+				isBoolOpStart(input[next:]) || (depth > 0 && input[next] == ')') {
+				break
+			}
+			end, spaced = next, true
+			continue
+		}
+		// Past a space, an operator needs no whitespace before it, as on main.
+		if spaced && isBoolOpStart(input[end:]) {
+			break
+		}
 		switch input[end] {
 		case '(':
 			opens++
