@@ -163,13 +163,16 @@ func evaluateSingleComparison(input string, exprCtx *expression.Context) (result
 	if end < 0 {
 		return false, nil, false
 	}
-	left := conditionNode{}
-	initOperandNode(&left, input[i:end])
+	left := input[i:end]
 
 	i = skip(end)
 	if i >= len(input) {
 		// lone operand case
-		v, err := operandValue(&left, exprCtx, nil)
+		operand, err := parseSingleOperand(left)
+		if err != nil {
+			return false, err, true
+		}
+		v, err := operand.value(exprCtx)
 		if err != nil {
 			return false, err, true
 		}
@@ -202,32 +205,53 @@ func evaluateSingleComparison(input string, exprCtx *expression.Context) (result
 	if end < 0 || skip(end) != len(input) {
 		return false, nil, false
 	}
-	right := conditionNode{}
-	initOperandNode(&right, input[i:end])
-
 	// Parse both sides before evaluating either, as the compiled path does, so a
 	// malformed expression wins over a runtime error from the other side.
-	for _, n := range [...]*conditionNode{&left, &right} {
-		if !n.isExpr {
-			continue
-		}
-		expr, err := parseRuntimeExpr(n.raw, nil)
-		if err != nil {
-			return false, err, true
-		}
-		n.expr, n.parsed = expr, true
-	}
-
-	lv, err := operandValue(&left, exprCtx, nil)
+	lo, err := parseSingleOperand(left)
 	if err != nil {
 		return false, err, true
 	}
-	rv, err := operandValue(&right, exprCtx, nil)
+	ro, err := parseSingleOperand(input[i:end])
+	if err != nil {
+		return false, err, true
+	}
+
+	lv, err := lo.value(exprCtx)
+	if err != nil {
+		return false, err, true
+	}
+	rv, err := ro.value(exprCtx)
 	if err != nil {
 		return false, err, true
 	}
 	res, err := compareSimpleValues(lv, rv, op)
 	return res, err, true
+}
+
+// singleOperand is one side of an uncompiled comparison: a parsed runtime
+// expression or a literal. It is much smaller to set up than a conditionNode.
+type singleOperand struct {
+	expr    expression.Expression
+	literal any
+	isExpr  bool
+}
+
+func parseSingleOperand(raw string) (o singleOperand, err error) {
+	op := strings.TrimSpace(raw)
+	if !strings.HasPrefix(op, "$") {
+		o.literal = simpleLiteral(op)
+		return o, nil
+	}
+	o.isExpr = true
+	o.expr, err = expression.Parse(op)
+	return o, err
+}
+
+func (o *singleOperand) value(exprCtx *expression.Context) (any, error) {
+	if !o.isExpr {
+		return o.literal, nil
+	}
+	return runtimeValue(o.expr, exprCtx)
 }
 
 // quotedEnd returns the index after the string literal opening at input[start],
@@ -252,11 +276,13 @@ func quotedEnd(input string, start int) int {
 // Runtime expressions are handled by the caller, never here.
 func simpleLiteral(op string) any {
 	if len(op) >= 2 && ((op[0] == '"' && op[len(op)-1] == '"') || (op[0] == '\'' && op[len(op)-1] == '\'')) {
-		if op[0] == '\'' {
-			// Arazzo escapes a quote inside a string literal by doubling it.
-			return strings.ReplaceAll(op[1:len(op)-1], "''", "'")
+		inner := op[1 : len(op)-1]
+		// Arazzo escapes a quote inside a single-quoted literal by doubling it.
+		// Most literals hold no quote, which IndexByte rules out cheaply.
+		if op[0] == '\'' && strings.IndexByte(inner, '\'') >= 0 {
+			return strings.ReplaceAll(inner, "''", "'")
 		}
-		return op[1 : len(op)-1]
+		return inner
 	}
 
 	switch op {
@@ -544,7 +570,6 @@ type conditionNode struct {
 	// Operand fields.
 	raw     string // runtime expression text when isExpr is true
 	isExpr  bool
-	parsed  bool                  // expr holds the parse of raw; set when the condition is compiled
 	expr    expression.Expression // parsed raw, so syntax errors surface even in short-circuited branches
 	literal any                   // pre-converted literal when isExpr is false
 }
@@ -559,7 +584,7 @@ func evaluateBooleanExpr(condition string, exprCtx *expression.Context, caches *
 	if err != nil {
 		return false, err
 	}
-	return cond.truth(cond.root, exprCtx, caches)
+	return cond.truth(cond.root, exprCtx)
 }
 
 // compileSimpleCondition returns the compiled tree for condition, caching both
@@ -610,16 +635,16 @@ func parseSimpleCondition(condition string, caches *criterionCaches) (*compiledC
 		if err != nil {
 			return nil, err
 		}
-		n.expr, n.parsed = expr, true
+		n.expr = expr
 	}
 	return &compiledCondition{root: root, input: condition}, nil
 }
 
 // truth evaluates n in a boolean position.
-func (c *compiledCondition) truth(n *conditionNode, exprCtx *expression.Context, caches *criterionCaches) (bool, error) {
+func (c *compiledCondition) truth(n *conditionNode, exprCtx *expression.Context) (bool, error) {
 	switch n.kind {
 	case condOr, condAnd:
-		left, err := c.truth(n.left, exprCtx, caches)
+		left, err := c.truth(n.left, exprCtx)
 		if err != nil {
 			return false, err
 		}
@@ -631,21 +656,21 @@ func (c *compiledCondition) truth(n *conditionNode, exprCtx *expression.Context,
 		if n.kind == condAnd && !left {
 			return false, nil
 		}
-		return c.truth(n.right, exprCtx, caches)
+		return c.truth(n.right, exprCtx)
 	case condCompare:
-		left, err := c.value(n.left, exprCtx, caches)
+		left, err := c.value(n.left, exprCtx)
 		if err != nil {
 			return false, err
 		}
-		right, err := c.value(n.right, exprCtx, caches)
+		right, err := c.value(n.right, exprCtx)
 		if err != nil {
 			return false, err
 		}
 		return compareSimpleValues(left, right, n.op)
 	case condGroup:
-		return c.truth(n.left, exprCtx, caches)
+		return c.truth(n.left, exprCtx)
 	default:
-		v, err := c.value(n, exprCtx, caches)
+		v, err := c.value(n, exprCtx)
 		if err != nil {
 			return false, err
 		}
@@ -669,31 +694,27 @@ func operandTruth(v any, input string) (bool, error) {
 }
 
 // value evaluates n in a comparison-operand position.
-func (c *compiledCondition) value(n *conditionNode, exprCtx *expression.Context, caches *criterionCaches) (any, error) {
+func (c *compiledCondition) value(n *conditionNode, exprCtx *expression.Context) (any, error) {
 	// Parentheses only group, so a comparison sees the inner value, not its truth.
 	for n.kind == condGroup {
 		n = n.left
 	}
 	if n.kind != condOperand {
-		return c.truth(n, exprCtx, caches)
+		return c.truth(n, exprCtx)
 	}
-	return operandValue(n, exprCtx, caches)
+	return operandValue(n, exprCtx)
 }
 
-// operandValue evaluates an operand node. It is not recursive, so callers can
-// keep the node on the stack.
-func operandValue(n *conditionNode, exprCtx *expression.Context, caches *criterionCaches) (any, error) {
+// operandValue evaluates a compiled operand node.
+func operandValue(n *conditionNode, exprCtx *expression.Context) (any, error) {
 	if !n.isExpr {
 		return n.literal, nil
 	}
-	expr := n.expr
-	if !n.parsed {
-		// Nodes built by the single-comparison fast path are not compiled.
-		var err error
-		if expr, err = parseRuntimeExpr(n.raw, caches); err != nil {
-			return nil, err
-		}
-	}
+	return runtimeValue(n.expr, exprCtx)
+}
+
+// runtimeValue evaluates a runtime expression as a simple condition operand.
+func runtimeValue(expr expression.Expression, exprCtx *expression.Context) (any, error) {
 	v, err := expression.Evaluate(expr, exprCtx)
 	if err != nil && exprCtx != nil && isOptionalRuntimeValue(expr.Type) {
 		return nil, nil
@@ -927,8 +948,33 @@ func tokenizeSimpleConditionInto(tokens []boolToken, input string) ([]boolToken,
 // characters the expression does not balance itself close open groups instead,
 // so `($response.body#/flag)` keeps working while `#/f(x)` stays intact.
 func runtimeOperandEnd(input string, start, depth int) int {
+	// Most expressions hold no spaces, so find the first one with a tight loop.
 	end := start + 1
-	opens, closes := 0, 0
+	for end < len(input) && !isASCIISpace(input[end]) {
+		end++
+	}
+	// An operator after the space ends any expression, the common case, so only
+	// look for a pointer to continue when something else follows.
+	next := end
+	for next < len(input) && isASCIISpace(input[next]) {
+		next++
+	}
+	if next < len(input) && !isBoolOpStart(input[next:]) && strings.Contains(input[start:end], "#/") {
+		end = spacedPointerEnd(input, end, depth)
+	}
+	if depth > 0 && input[end-1] == ')' {
+		expr := input[start:end]
+		for unmatched := strings.Count(expr, ")") - strings.Count(expr, "("); unmatched > 0 && depth > 0 && input[end-1] == ')'; unmatched-- {
+			end--
+			depth--
+		}
+	}
+	return end
+}
+
+// spacedPointerEnd continues a JSON Pointer expression from its first space, at
+// input[end], to where the condition resumes.
+func spacedPointerEnd(input string, end, depth int) int {
 	spaced := false
 	for end < len(input) {
 		if isASCIISpace(input[end]) {
@@ -936,9 +982,7 @@ func runtimeOperandEnd(input string, start, depth int) int {
 			for next < len(input) && isASCIISpace(input[next]) {
 				next++
 			}
-			// A JSON Pointer may contain spaces, so it only stops where the condition resumes.
-			if !strings.Contains(input[start:end], "#/") || next == len(input) ||
-				isBoolOpStart(input[next:]) || (depth > 0 && input[next] == ')') {
+			if next == len(input) || isBoolOpStart(input[next:]) || (depth > 0 && input[next] == ')') {
 				break
 			}
 			end, spaced = next, true
@@ -948,17 +992,7 @@ func runtimeOperandEnd(input string, start, depth int) int {
 		if spaced && isBoolOpStart(input[end:]) {
 			break
 		}
-		switch input[end] {
-		case '(':
-			opens++
-		case ')':
-			closes++
-		}
 		end++
-	}
-	for unmatched := closes - opens; unmatched > 0 && depth > 0 && input[end-1] == ')'; unmatched-- {
-		end--
-		depth--
 	}
 	return end
 }
@@ -967,25 +1001,25 @@ func runtimeOperandEnd(input string, start, depth int) int {
 // bytes, and unicode.IsSpace(rune(c)) would misread UTF-8 continuation bytes
 // such as 0x85 (in "Å") and 0xA0 (in "à") as NEL and NBSP.
 func isASCIISpace(c byte) bool {
-	switch c {
-	case ' ', '\t', '\n', '\r', '\v', '\f':
-		return true
-	}
-	return false
+	// '\t', '\n', '\v', '\f' and '\r' are contiguous.
+	return c == ' ' || c-'\t' <= '\r'-'\t'
 }
 
+// isBoolOpStart reports whether s starts with &&, || or a comparison operator.
+// It runs once per byte of some operands, so it switches on the first byte.
 func isBoolOpStart(s string) bool {
 	if s == "" {
 		return false
 	}
-	return strings.HasPrefix(s, "&&") ||
-		strings.HasPrefix(s, "||") ||
-		strings.HasPrefix(s, "==") ||
-		strings.HasPrefix(s, "!=") ||
-		strings.HasPrefix(s, ">=") ||
-		strings.HasPrefix(s, "<=") ||
-		s[0] == '>' ||
-		s[0] == '<'
+	switch s[0] {
+	case '<', '>':
+		return true
+	case '&', '|', '=':
+		return len(s) > 1 && s[1] == s[0]
+	case '!':
+		return len(s) > 1 && s[1] == '='
+	}
+	return false
 }
 
 // isOptionalRuntimeValue reports whether an expression of type t reads a value
