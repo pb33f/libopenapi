@@ -3,3 +3,4 @@ test-operation.yaml
 *.iml
 .zed/
 /arazzz-me.md
+coverage.out
