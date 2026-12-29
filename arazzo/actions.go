@@ -31,6 +31,7 @@ type stepActionResult struct {
 	retryCurrent  bool
 	retryAfter    time.Duration
 	jumpToStepIdx int
+	actionErrors  []error
 }
 
 func (e *Engine) processSuccessActions(
@@ -42,17 +43,17 @@ func (e *Engine) processSuccessActions(
 	stepIndexByID map[string]int,
 ) (*stepActionResult, error) {
 	action, err := e.selectSuccessAction(step.OnSuccess, wf.SuccessActions, exprCtx)
-	if err != nil {
-		return nil, err
+	// Take these before acting: a goto workflow selects actions of its own.
+	actionErrors := e.takeActionErrors()
+	if err != nil || action == nil {
+		return withActionErrors(nil, actionErrors), err
 	}
-	if action == nil {
-		return &stepActionResult{jumpToStepIdx: -1}, nil
-	}
-	return e.processActionTypeResult(ctx, &actionTypeRequest{
+	result, err := e.processActionTypeResult(ctx, &actionTypeRequest{
 		actionType: action.Type,
 		workflowId: action.WorkflowId,
 		stepId:     action.StepId,
 	}, exprCtx, state, stepIndexByID)
+	return withActionErrors(result, actionErrors), err
 }
 
 func (e *Engine) processFailureActions(
@@ -65,11 +66,10 @@ func (e *Engine) processFailureActions(
 	currentRetries int,
 ) (*stepActionResult, error) {
 	action, err := e.selectFailureAction(step.OnFailure, wf.FailureActions, exprCtx)
-	if err != nil {
-		return nil, err
-	}
-	if action == nil {
-		return &stepActionResult{jumpToStepIdx: -1}, nil
+	// Take these before acting: a goto workflow selects actions of its own.
+	actionErrors := e.takeActionErrors()
+	if err != nil || action == nil {
+		return withActionErrors(nil, actionErrors), err
 	}
 	var retryAfterSec float64
 	if action.RetryAfter != nil {
@@ -79,7 +79,7 @@ func (e *Engine) processFailureActions(
 	if action.RetryLimit != nil {
 		retryLimit = *action.RetryLimit
 	}
-	return e.processActionTypeResult(ctx, &actionTypeRequest{
+	result, err := e.processActionTypeResult(ctx, &actionTypeRequest{
 		actionType:     action.Type,
 		workflowId:     action.WorkflowId,
 		stepId:         action.StepId,
@@ -87,6 +87,7 @@ func (e *Engine) processFailureActions(
 		retryLimit:     retryLimit,
 		currentRetries: currentRetries,
 	}, exprCtx, state, stepIndexByID)
+	return withActionErrors(result, actionErrors), err
 }
 
 func (e *Engine) processActionTypeResult(
@@ -102,16 +103,16 @@ func (e *Engine) processActionTypeResult(
 		result.endWorkflow = true
 	case "goto":
 		if req.workflowId != "" {
-				wfResult, runErr := e.runWorkflow(ctx, req.workflowId, nil, state)
-				if runErr != nil {
-					return nil, runErr
-				}
-				exprCtx.Workflows = copyWorkflowContexts(state.workflowContexts)
-				if wfResult != nil && !wfResult.Success {
-					return nil, workflowFailureError(req.workflowId, wfResult)
-				}
-				result.endWorkflow = true
-				return result, nil
+			wfResult, runErr := e.runWorkflow(ctx, req.workflowId, nil, state)
+			if runErr != nil {
+				return nil, runErr
+			}
+			exprCtx.Workflows = copyWorkflowContexts(state.workflowContexts)
+			if wfResult != nil && !wfResult.Success {
+				return nil, workflowFailureError(req.workflowId, wfResult)
+			}
+			result.endWorkflow = true
+			return result, nil
 		}
 		if req.stepId != "" {
 			idx, ok := stepIndexByID[req.stepId]
@@ -156,13 +157,39 @@ func (e *Engine) selectFailureAction(stepActions, workflowActions []*high.Failur
 func (e *Engine) findMatchingSuccessAction(actions []*high.SuccessAction, exprCtx *expression.Context) (*high.SuccessAction, error) {
 	return findMatchingAction(actions, e.resolveSuccessAction,
 		func(a *high.SuccessAction) []*high.Criterion { return a.Criteria },
-		e.evaluateActionCriteria, exprCtx)
+		e.matchActionCriteria, exprCtx)
 }
 
 func (e *Engine) findMatchingFailureAction(actions []*high.FailureAction, exprCtx *expression.Context) (*high.FailureAction, error) {
 	return findMatchingAction(actions, e.resolveFailureAction,
 		func(a *high.FailureAction) []*high.Criterion { return a.Criteria },
-		e.evaluateActionCriteria, exprCtx)
+		e.matchActionCriteria, exprCtx)
+}
+
+// matchActionCriteria treats criteria that cannot be evaluated as not met, as
+// Arazzo requires, and records the error so the step result can report it.
+func (e *Engine) matchActionCriteria(criteria []*high.Criterion, exprCtx *expression.Context) (bool, error) {
+	ok, err := e.evaluateActionCriteria(criteria, exprCtx)
+	if err != nil {
+		e.actionErrors = append(e.actionErrors, err)
+		return false, nil
+	}
+	return ok, nil
+}
+
+func (e *Engine) takeActionErrors() []error {
+	errs := e.actionErrors
+	e.actionErrors = nil
+	return errs
+}
+
+// withActionErrors attaches errs to result, creating a no-op result if needed.
+func withActionErrors(result *stepActionResult, errs []error) *stepActionResult {
+	if result == nil {
+		result = &stepActionResult{jumpToStepIdx: -1}
+	}
+	result.actionErrors = errs
+	return result
 }
 
 // findMatchingAction iterates actions, resolves component references, evaluates criteria,
