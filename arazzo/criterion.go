@@ -92,13 +92,11 @@ func evaluateSimpleCriterion(criterion *high.Criterion, exprCtx *expression.Cont
 		if err != nil {
 			return false, fmt.Errorf("failed to evaluate context expression: %w", err)
 		}
-		// A boolean literal means the same with or without a context. Any other
-		// condition that equals the context value matches. Otherwise only an
-		// expression is evaluated; a bare value is not.
-		if trimmed := strings.TrimSpace(condition); trimmed != "true" && trimmed != "false" {
-			if ok, err := evaluateSimpleCondition(condition, val); ok || !isSimpleExpression(condition) {
-				return ok, err
-			}
+		// A condition that equals the context value matches. Otherwise only a
+		// condition with runtime expressions is evaluated; a bare value,
+		// including true or false, is not.
+		if ok, err := evaluateSimpleCondition(condition, val); ok || !referencesRuntimeExpr(condition) {
+			return ok, err
 		}
 	}
 
@@ -110,11 +108,9 @@ func evaluateSimpleCondition(condition string, value any) (bool, error) {
 	return strings.EqualFold(sprintValue(value), condition), nil
 }
 
-// isSimpleExpression reports whether condition is an expression to evaluate
-// rather than a bare value: it has a runtime expression operand, or it is a
-// well-formed comparison, logical or grouped condition. A "$" inside a string
-// literal is not a runtime expression.
-func isSimpleExpression(condition string) bool {
+// referencesRuntimeExpr reports whether any operand of condition is a runtime
+// expression. A "$" inside a string literal does not count.
+func referencesRuntimeExpr(condition string) bool {
 	var buf [16]boolToken
 	tokens, err := tokenizeSimpleConditionInto(buf[:0], condition)
 	if err != nil {
@@ -125,12 +121,7 @@ func isSimpleExpression(condition string) bool {
 			return true
 		}
 	}
-	// The shortest expression without one, such as "(true)", has three tokens.
-	if len(tokens) < 3 {
-		return false
-	}
-	_, err = parseSimpleCondition(condition, nil)
-	return err == nil
+	return false
 }
 
 func evaluateSimpleConditionString(condition string, exprCtx *expression.Context, caches *criterionCaches) (bool, error) {

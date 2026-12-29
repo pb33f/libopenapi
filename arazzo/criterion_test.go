@@ -6,6 +6,7 @@ package arazzo
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1124,16 +1125,12 @@ func TestEvaluateCriterion_SimpleConditionWithContext(t *testing.T) {
 		// Bare values are still matched against the context value.
 		{"200", 200, true},
 		{"200", 500, false},
-		// Boolean literals and literal expressions are evaluated, not matched.
-		{"true", 200, true},
-		{" true ", 200, true},
+		// That includes boolean literals and expressions of only literals.
+		{"true", 200, false},
 		{"false", 200, false},
-		{"(true)", 200, true},
-		{"200 == 200", 500, true},
-		{"true && false", 200, false},
-		// Malformed and quoted text stays a bare value.
+		{"(true)", 200, false},
+		{"200 == 200", 500, false},
 		{"f(x)", 200, false},
-		{"'true'", 200, false},
 		{"== 200", 200, false},
 		// A $ inside a string literal is not a runtime expression.
 		{"'costs $5'", 200, false},
@@ -1156,6 +1153,17 @@ func TestEvaluateCriterion_SimpleContextMatchIgnoresCase(t *testing.T) {
 			&expression.Context{Method: "GET"})
 		require.NoError(t, err, condition)
 		assert.Equal(t, want, ok, condition)
+	}
+}
+
+func TestEvaluateCriterion_SimpleContextMatchesBooleanValue(t *testing.T) {
+	for _, value := range []bool{true, false} {
+		ctx := &expression.Context{Inputs: map[string]any{"active": value}}
+		for _, condition := range []string{"true", "false"} {
+			ok, err := EvaluateCriterion(&high.Criterion{Context: "$inputs.active", Condition: condition}, ctx)
+			require.NoError(t, err)
+			assert.Equal(t, condition == strconv.FormatBool(value), ok, "%s with %t", condition, value)
+		}
 	}
 }
 
