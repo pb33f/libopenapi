@@ -763,3 +763,38 @@ func TestEngine_RunWorkflow_PointerPastNestedNilInResponseBody(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.Success)
 }
+
+// Action criteria that cannot be evaluated do not match; later actions are still
+// tried, and the error is reported on the step result.
+func TestEngine_RunWorkflow_UnevaluableActionCriteriaDoNotMatch(t *testing.T) {
+	bad := []*high.Criterion{{Condition: "$statusCode =="}}
+	for name, status := range map[string]int{"onSuccess": 200, "onFailure": 500} {
+		t.Run(name, func(t *testing.T) {
+			step := &high.Step{
+				StepId:          "s1",
+				OperationId:     "op1",
+				SuccessCriteria: []*high.Criterion{{Condition: "$statusCode == 200"}},
+				OnSuccess: []*high.SuccessAction{
+					{Name: "bad", Type: "goto", StepId: "missing", Criteria: bad},
+					{Name: "fallback", Type: "end"},
+				},
+				OnFailure: []*high.FailureAction{
+					{Name: "bad", Type: "goto", StepId: "missing", Criteria: bad},
+					{Name: "fallback", Type: "end"},
+				},
+			}
+			doc := &high.Arazzo{Workflows: []*high.Workflow{{WorkflowId: "wf1", Steps: []*high.Step{step}}}}
+			executor := &mockExecutor{responses: map[string]*ExecutionResponse{"op1": {StatusCode: status}}}
+
+			result, err := NewEngine(doc, executor, nil).RunWorkflow(context.Background(), "wf1", nil)
+			require.NoError(t, err)
+			assert.Equal(t, status == 200, result.Success)
+			require.Len(t, result.Steps, 1)
+			require.Len(t, result.Steps[0].ActionErrors, 1)
+			assert.ErrorContains(t, result.Steps[0].ActionErrors[0], "failed to evaluate action criteria[0]")
+			if status != 200 {
+				assert.ErrorIs(t, result.Error, result.Steps[0].Error)
+			}
+		})
+	}
+}

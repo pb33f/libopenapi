@@ -92,6 +92,7 @@ type Engine struct {
 	exprVersion      expression.SpecVersion // grammar selected from the document's arazzo version
 	criterionCaches  *criterionCaches
 	cachedComponents *expression.ComponentsContext // immutable component maps, built once
+	actionErrors     []error                       // criteria errors from the action selection in progress
 }
 
 // expressionVersionForDocument selects the runtime-expression grammar matching the
@@ -487,6 +488,9 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowId string, inputs map[
 		if stepResult.Success {
 			retryCounts[step.StepId] = 0
 			actionResult, actionErr := e.processSuccessActions(ctx, step, wf, exprCtx, state, stepIndexByID)
+			if actionResult != nil {
+				stepResult.ActionErrors = actionResult.actionErrors
+			}
 			if actionErr != nil {
 				result.Success = false
 				result.Error = actionErr
@@ -503,6 +507,9 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowId string, inputs map[
 		}
 
 		actionResult, actionErr := e.processFailureActions(ctx, step, wf, exprCtx, state, stepIndexByID, retryCounts[step.StepId])
+		if actionResult != nil {
+			stepResult.ActionErrors = actionResult.actionErrors
+		}
 		if actionErr != nil {
 			result.Success = false
 			result.Error = actionErr

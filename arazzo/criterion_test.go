@@ -1150,3 +1150,36 @@ func TestEvaluateCriterion_SimpleConditionWithContextErrors(t *testing.T) {
 		&expression.Context{StatusCode: 200})
 	require.ErrorContains(t, err, "failed to evaluate context expression")
 }
+
+func TestCompareSimpleValues_NumericStrings(t *testing.T) {
+	tests := []struct {
+		name        string
+		left, right any
+		op          string
+		want        bool
+	}{
+		{"string greater than number", "10", int64(9), ">", true},
+		{"number greater than string", int64(10), "9", ">", true},
+		{"two numeric strings are ordered as numbers", "10", "9", ">", true},
+		{"string less or equal number", "2.5", 2.5, "<=", true},
+		{"exponent", "1e3", int64(1000), "==", true},
+		{"trailing zero", "10.0", int64(10), "==", true},
+		{"string not equal number", "01", int64(1), "!=", false},
+		{"two strings stay text for equality", "01", "1", "==", false},
+		{"two strings stay text for inequality", "1.0", "1", "!=", true},
+		{"large integers stay exact", "9007199254740993", int64(9007199254740992), "==", false},
+		{"non numeric string is text", "abc", int64(9), "==", false},
+		{"non numeric right side is text", int64(9), "abc", "<", true},
+		{"infinity is text", "Inf", int64(9), "==", false},
+		{"hex is text", "0x10", int64(16), "==", false},
+		{"empty is text", "", int64(0), "==", false},
+		{"malformed number is text", "1.2.3", int64(1), "==", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := compareSimpleValues(tc.left, tc.right, tc.op)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}

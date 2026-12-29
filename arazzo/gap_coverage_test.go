@@ -132,7 +132,7 @@ func TestGap_ProcessActionTypeResult_Branches(t *testing.T) {
 }
 
 func TestGap_ProcessActionSelectionAndResolution(t *testing.T) {
-	t.Run("processSuccessActions selection error", func(t *testing.T) {
+	t.Run("processSuccessActions unevaluable criteria do not match", func(t *testing.T) {
 		e := NewEngine(&high.Arazzo{}, nil, nil)
 		step := &high.Step{
 			OnSuccess: []*high.SuccessAction{{
@@ -143,11 +143,13 @@ func TestGap_ProcessActionSelectionAndResolution(t *testing.T) {
 				}},
 			}},
 		}
-		_, err := e.processSuccessActions(context.Background(), step, &high.Workflow{}, &expression.Context{}, gapState(), map[string]int{})
-		require.Error(t, err)
+		res, err := e.processSuccessActions(context.Background(), step, &high.Workflow{}, &expression.Context{}, gapState(), map[string]int{})
+		require.NoError(t, err)
+		assert.False(t, res.endWorkflow)
+		assert.Len(t, res.actionErrors, 1)
 	})
 
-	t.Run("processFailureActions selection error", func(t *testing.T) {
+	t.Run("processFailureActions unevaluable criteria do not match", func(t *testing.T) {
 		e := NewEngine(&high.Arazzo{}, nil, nil)
 		step := &high.Step{
 			OnFailure: []*high.FailureAction{{
@@ -158,8 +160,10 @@ func TestGap_ProcessActionSelectionAndResolution(t *testing.T) {
 				}},
 			}},
 		}
-		_, err := e.processFailureActions(context.Background(), step, &high.Workflow{}, &expression.Context{}, gapState(), map[string]int{}, 0)
-		require.Error(t, err)
+		res, err := e.processFailureActions(context.Background(), step, &high.Workflow{}, &expression.Context{}, gapState(), map[string]int{}, 0)
+		require.NoError(t, err)
+		assert.False(t, res.endWorkflow)
+		assert.Len(t, res.actionErrors, 1)
 	})
 
 	t.Run("processFailureActions reads retry fields", func(t *testing.T) {
@@ -350,8 +354,9 @@ func TestGap_RunWorkflow_ActionErrorBranches(t *testing.T) {
 		res, err := e.RunWorkflow(context.Background(), "wf", nil)
 		require.NoError(t, err)
 		require.NotNil(t, res)
-		assert.False(t, res.Success)
-		require.Error(t, res.Error)
+		assert.True(t, res.Success)
+		require.Len(t, res.Steps, 1)
+		assert.Len(t, res.Steps[0].ActionErrors, 1)
 	})
 
 	t.Run("failure action evaluation error", func(t *testing.T) {

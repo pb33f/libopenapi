@@ -4,6 +4,7 @@
 package arazzo
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -341,22 +342,20 @@ func compareSimpleValues(left, right any, op string) (bool, error) {
 		}
 	}
 
-	if ln, lok := numericValue(left); lok {
-		if rn, rok := numericValue(right); rok {
-			switch op {
-			case "==":
-				return ln == rn, nil
-			case "!=":
-				return ln != rn, nil
-			case ">":
-				return ln > rn, nil
-			case "<":
-				return ln < rn, nil
-			case ">=":
-				return ln >= rn, nil
-			case "<=":
-				return ln <= rn, nil
-			}
+	if order, ok := numericOrder(left, right, op); ok {
+		switch op {
+		case "==":
+			return order == 0, nil
+		case "!=":
+			return order != 0, nil
+		case ">":
+			return order > 0, nil
+		case "<":
+			return order < 0, nil
+		case ">=":
+			return order >= 0, nil
+		case "<=":
+			return order <= 0, nil
 		}
 	}
 
@@ -379,6 +378,58 @@ func compareSimpleValues(left, right any, op string) (bool, error) {
 	default:
 		return false, fmt.Errorf("unsupported operator %q", op)
 	}
+}
+
+// numericOrder compares two operands as numbers, returning -1, 0 or 1. A numeric
+// string is coerced when the other side is a number, and for ordering operators
+// also when both sides are strings. Two strings tested with == or != stay text,
+// so identifiers such as "01" and "1" remain distinct.
+func numericOrder(left, right any, op string) (int, bool) {
+	ordering := op != "==" && op != "!="
+	// Two strings tested for equality are the common case; leave early.
+	if !ordering {
+		if _, ls := left.(string); ls {
+			if _, rs := right.(string); rs {
+				return 0, false
+			}
+		}
+	}
+	ln, lok := numericValue(left)
+	rn, rok := numericValue(right)
+	if lok && rok {
+		return cmp.Compare(ln, rn), true
+	}
+	if !ordering && !lok && !rok {
+		return 0, false
+	}
+	if !lok {
+		if ln, lok = numericString(left); !lok {
+			return 0, false
+		}
+	}
+	if !rok {
+		if rn, rok = numericString(right); !rok {
+			return 0, false
+		}
+	}
+	// Compare integers exactly: float64 rounds large identifiers together.
+	li, lerr := strconv.ParseInt(sprintValue(left), 10, 64)
+	ri, rerr := strconv.ParseInt(sprintValue(right), 10, 64)
+	if lerr == nil && rerr == nil {
+		return cmp.Compare(li, ri), true
+	}
+	return cmp.Compare(ln, rn), true
+}
+
+// numericString parses a string holding a decimal number. The character check
+// excludes the other forms ParseFloat accepts, such as "NaN", "Inf" and hex.
+func numericString(v any) (float64, bool) {
+	s, ok := v.(string)
+	if !ok || s == "" || strings.Trim(s, "0123456789+-.eE") != "" {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	return f, err == nil
 }
 
 func numericValue(v any) (float64, bool) {

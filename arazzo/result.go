@@ -20,13 +20,14 @@ type WorkflowResult struct {
 
 // StepResult represents the result of executing a single step.
 type StepResult struct {
-	StepId     string
-	Success    bool
-	StatusCode int
-	Outputs    map[string]any
-	Error      error
-	Duration   time.Duration
-	Retries    int
+	StepId       string
+	Success      bool
+	StatusCode   int
+	Outputs      map[string]any
+	Error        error
+	Duration     time.Duration
+	Retries      int
+	ActionErrors []error
 }
 
 // RunResult represents the result of executing all workflows.
