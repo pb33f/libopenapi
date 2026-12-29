@@ -8,6 +8,7 @@ import (
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/testify/assert"
+	"github.com/pb33f/testify/require"
 )
 
 // ---------------------------------------------------------------------------
@@ -959,4 +960,18 @@ func TestEvaluate_ResponseQuery_NotSupported(t *testing.T) {
 	_, err := Evaluate(Expression{Type: ResponseQuery, Property: "x"}, &Context{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "no response query parameters")
+}
+
+func TestEvaluate_HeaderNamesIgnoreCase(t *testing.T) {
+	headers := map[string]string{"X-Token": "upper", "x-token": "lower", "Accept": "json"}
+	ctx := &Context{RequestHeaders: headers, ResponseHeaders: headers, MessageHeaders: headers}
+	for _, source := range []string{"$request", "$response", "$message"} {
+		for name, want := range map[string]string{"x-token": "lower", "X-Token": "upper", "X-TOKEN": "upper", "accept": "json"} {
+			got, err := EvaluateString(source+".header."+name, ctx)
+			require.NoError(t, err, source+name)
+			assert.Equal(t, want, got, source+name)
+		}
+		_, err := EvaluateString(source+".header.missing", ctx)
+		assert.Error(t, err)
+	}
 }
