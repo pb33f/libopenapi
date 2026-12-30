@@ -154,10 +154,10 @@ func evaluateSimpleConditionString(condition string, exprCtx *expression.Context
 // It returns -1 if the operand is unterminated.
 func scanConditionOperand(input string, start int) int {
 	i := start
-	switch c := input[i]; {
-	case c == '\'' || c == '"':
+	switch input[i] {
+	case '\'', '"':
 		return quotedEnd(input, i)
-	case c == '$':
+	case '$':
 		return runtimeOperandEnd(input, i, 0)
 	}
 	for i < len(input) && !isBoolOpStart(input[i:]) && input[i] != '(' && input[i] != ')' && !isASCIISpace(input[i]) {
@@ -996,13 +996,14 @@ func tokenizeSimpleConditionInto(tokens []boolToken, input string) ([]boolToken,
 			i++
 		default:
 			start := i
-			if rest[0] == '\'' || rest[0] == '"' {
+			switch rest[0] {
+			case '\'', '"':
 				if i = quotedEnd(input, i); i < 0 {
 					return nil, fmt.Errorf("unterminated string in simple condition %q", input)
 				}
-			} else if rest[0] == '$' {
+			case '$':
 				i = runtimeOperandEnd(input, i, depth)
-			} else {
+			default:
 				for i < len(input) && !isBoolOpStart(input[i:]) && input[i] != '(' && input[i] != ')' && !isASCIISpace(input[i]) {
 					i++
 				}
