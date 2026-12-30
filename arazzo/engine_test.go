@@ -764,6 +764,33 @@ func TestEngine_RunWorkflow_PointerPastNestedNilInResponseBody(t *testing.T) {
 	assert.True(t, result.Success)
 }
 
+// Simple criteria compare strings ignoring case on the engine's compiled path too.
+func TestEngine_RunWorkflow_SimpleCriteriaIgnoreCase(t *testing.T) {
+	for condition, want := range map[string]bool{
+		"$statusCode == 200 && $method == 'post'": true,
+		"$statusCode == 200 && $method != 'post'": false,
+		"$method == 'post'":                       true,
+	} {
+		t.Run(condition, func(t *testing.T) {
+			doc := &high.Arazzo{Workflows: []*high.Workflow{{
+				WorkflowId: "wf1",
+				Steps: []*high.Step{{
+					StepId:          "s1",
+					OperationId:     "op1",
+					SuccessCriteria: []*high.Criterion{{Condition: condition}},
+				}},
+			}}}
+			executor := &mockExecutor{responses: map[string]*ExecutionResponse{
+				"op1": {StatusCode: 200, Method: "POST"},
+			}}
+
+			result, err := NewEngine(doc, executor, nil).RunWorkflow(context.Background(), "wf1", nil)
+			require.NoError(t, err)
+			assert.Equal(t, want, result.Success)
+		})
+	}
+}
+
 // Action criteria that cannot be evaluated do not match; later actions are still
 // tried, and the error is reported on the step result.
 func TestEngine_RunWorkflow_UnevaluableActionCriteriaDoNotMatch(t *testing.T) {
