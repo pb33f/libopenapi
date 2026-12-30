@@ -109,13 +109,11 @@ func evaluateSimpleCondition(condition string, value any) (bool, error) {
 }
 
 // referencesRuntimeExpr reports whether any operand of condition is a runtime
-// expression. A "$" inside a string literal does not count.
+// expression. A "$" inside a string literal does not count. A runtime expression
+// before a syntax error does, so evaluating the condition reports that error.
 func referencesRuntimeExpr(condition string) bool {
 	var buf [16]boolToken
-	tokens, err := tokenizeSimpleConditionInto(buf[:0], condition)
-	if err != nil {
-		return false
-	}
+	tokens, _ := tokenizeSimpleConditionInto(buf[:0], condition)
 	for _, t := range tokens {
 		if t.kind == tokOperand && strings.HasPrefix(t.raw, "$") {
 			return true
@@ -617,9 +615,9 @@ type boolToken struct {
 }
 
 // compiledCondition is a simple condition parsed once into an evaluation tree.
-// Literal operands are converted at compile time. Runtime expressions keep their
-// raw text and are resolved on every evaluation through evaluateExprString, so
-// they still go through the engine's expression cache.
+// Literal operands are converted and runtime expressions parsed at compile time.
+// The parsed expressions are evaluated against the current context on every call,
+// so a cached tree holds no runtime values.
 type compiledCondition struct {
 	root  *conditionNode
 	input string
@@ -949,7 +947,8 @@ func tokenizeSimpleCondition(input string) ([]boolToken, error) {
 	return tokenizeSimpleConditionInto(nil, input)
 }
 
-// tokenizeSimpleConditionInto appends the tokens of input to tokens.
+// tokenizeSimpleConditionInto appends the tokens of input to tokens. On error it
+// returns the tokens read so far.
 func tokenizeSimpleConditionInto(tokens []boolToken, input string) ([]boolToken, error) {
 	i := 0
 	depth := 0 // open parentheses so far; the parser reports any imbalance
@@ -999,7 +998,7 @@ func tokenizeSimpleConditionInto(tokens []boolToken, input string) ([]boolToken,
 			switch rest[0] {
 			case '\'', '"':
 				if i = quotedEnd(input, i); i < 0 {
-					return nil, fmt.Errorf("unterminated string in simple condition %q", input)
+					return tokens, fmt.Errorf("unterminated string in simple condition %q", input)
 				}
 			case '$':
 				i = runtimeOperandEnd(input, i, depth)

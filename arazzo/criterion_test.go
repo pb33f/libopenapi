@@ -1173,6 +1173,13 @@ func TestEvaluateCriterion_SimpleConditionWithContextErrors(t *testing.T) {
 		&expression.Context{StatusCode: 200})
 	require.Error(t, err)
 
+	for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+		_, err = evaluateCriterionImpl(
+			&high.Criterion{Context: "$statusCode", Condition: "$statusCode == 200 && $method == 'x"},
+			&expression.Context{StatusCode: 200, Method: "x"}, caches)
+		require.ErrorContains(t, err, "unterminated string")
+	}
+
 	_, err = EvaluateCriterion(
 		&high.Criterion{Context: "$bad", Condition: "$statusCode == 200"},
 		&expression.Context{StatusCode: 200})
