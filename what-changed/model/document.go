@@ -186,6 +186,22 @@ type ComparisonOptions struct {
 // CompareDocumentsWithOptions compares two low-level OpenAPI documents
 // using settings scoped to this call.
 func CompareDocumentsWithOptions(l, r any, options ComparisonOptions) *DocumentChanges {
+	return compareDocumentsWithin(l, r, options, maxDocumentScoredSchemas)
+}
+
+func compareDocumentsWithin(l, r any, options ComparisonOptions, limit int64) *DocumentChanges {
+	scores := &documentScores{limit: limit}
+	changes := compareDocuments(l, r, options, scores)
+	if !scores.within(0) {
+		// too much to score. Without scores there is no such limit, and the report is the same every time.
+		changes = compareDocuments(l, r, options, nil)
+	}
+	return changes
+}
+
+// compareDocuments compares two documents. With no scores to add to, the entries of allOf, anyOf and oneOf are paired
+// in order.
+func compareDocuments(l, r any, options ComparisonOptions, scores *documentScores) *DocumentChanges {
 	var changes []*Change
 	var props []*PropertyCheck
 
@@ -201,6 +217,7 @@ func CompareDocumentsWithOptions(l, r any, options ComparisonOptions) *DocumentC
 		lDoc := l.(*v2.Swagger)
 		rDoc := r.(*v2.Swagger)
 		d := documentComparison{schemaExtensionBreaking: options.SchemaExtensionBreaking, rules: GetActiveBreakingRulesConfig()}
+		d.document, d.pairInOrder = scores, scores == nil
 
 		// version
 		addPropertyCheck(&props, lDoc.Swagger.ValueNode, rDoc.Swagger.ValueNode,
@@ -277,6 +294,7 @@ func CompareDocumentsWithOptions(l, r any, options ComparisonOptions) *DocumentC
 		lDoc := l.(*v3.Document)
 		rDoc := r.(*v3.Document)
 		d := newDocumentComparison(lDoc, rDoc)
+		d.document, d.pairInOrder = scores, scores == nil
 		d.omitUses = options.OmitUses
 		d.schemaExtensionBreaking = options.SchemaExtensionBreaking
 		d.indexes.useDetail = options.UseDetail

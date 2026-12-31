@@ -443,7 +443,7 @@ func canCompareBehindRefChange(l, r *base.SchemaProxy) bool {
 // a pointer to SchemaChanges, otherwise returns nil. Within one call, a retargeted reference's schema pair
 // is compared once; later occurrences retain their reference change. Separate calls produce independent reports.
 func CompareSchemas(l, r *base.SchemaProxy) *SchemaChanges {
-	return new(schemaComparison).compareSchemas(l, r)
+	return schemaComparison{}.compareFromStart(l, r, false)
 }
 
 func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges {
@@ -454,6 +454,9 @@ func (c *schemaComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges
 // whole model again would resolve all of its unchanged child schemas.
 // References and preserved branches still need a comparison of their targets.
 func (c *schemaComparison) compareSchemaPair(l, r *base.SchemaProxy, distinct bool) *SchemaChanges {
+	if c.candidate && !c.mayCompare(l, r) {
+		return nil
+	}
 	sc := new(SchemaChanges)
 	var changes []*Change
 
@@ -2410,12 +2413,20 @@ func (c *schemaComparison) pairUnmatchedSchemaCompositionEntries(
 		return nil
 	}
 
+	if c.inOrder {
+		return pairCompositionEntriesInOrder(leftEntries, rightEntries)
+	}
+
 	// A shared reference can change every quick hash even though no
 	// branch changed locally. Prove the optimum before building n*m scores.
 	if len(leftEntries) > 3 && len(leftEntries) == len(rightEntries) {
 		if pairs := c.unchangedCompositionPairs(leftEntries, rightEntries); pairs != nil {
 			return pairs
 		}
+	}
+
+	if !c.mayScore(len(leftEntries) * len(rightEntries)) {
+		return pairCompositionEntriesInOrder(leftEntries, rightEntries)
 	}
 
 	var matrix [][]schemaCompositionPairCandidate

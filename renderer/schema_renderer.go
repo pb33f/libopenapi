@@ -10,8 +10,10 @@ import (
 	"io"
 	"math/rand"
 	"os"
+	"regexp/syntax"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -140,7 +142,9 @@ type MockGenerationOptions struct {
 	MaxMockProperties int
 	// MaxMockRefExpansions limits the number of $ref schema expansions while building a mock.
 	MaxMockRefExpansions int
-	// MaxMockBytes limits approximate mock structure size before serialization.
+	// MaxMockBytes limits approximate mock structure size before serialization. What is inside an example, or a
+	// schema that was rendered earlier in the mock, does not count towards it, but a mock with all of that counted
+	// is limited to 16 times as much.
 	MaxMockBytes int
 }
 
@@ -174,7 +178,7 @@ func CreateRendererUsingDictionary(dictionaryLocation string) *SchemaRenderer {
 // Windows users need to use CreateRendererUsingDictionary to specify a custom dictionary.
 func CreateRendererUsingDefaultDictionary() *SchemaRenderer {
 	wr := new(SchemaRenderer)
-	wr.words = ReadDictionary("/usr/share/dict/words")
+	wr.words = defaultDictionary.load()
 	wr.rand = rand.New(rand.NewSource(time.Now().UnixNano()))
 	wr.mockOptions = normalizeMockGenerationOptions(MockGenerationOptions{})
 	return wr
@@ -183,7 +187,8 @@ func CreateRendererUsingDefaultDictionary() *SchemaRenderer {
 // RenderSchema renders a schema into a value that can be serialized as JSON or YAML.
 //
 // RenderSchema preserves its historical best-effort behavior. Use RenderSchemaWithError to enforce and inspect mock
-// generation work budget failures.
+// generation work budget failures. A schema that comes to more than a hundred megabytes is cut short: lists stop
+// growing, and "too large to continue rendering..." takes the place of each schema that is left.
 func (wr *SchemaRenderer) RenderSchema(schema *base.Schema) any {
 	return wr.renderSchemaBestEffort(schema)
 }
@@ -206,18 +211,19 @@ func (wr *SchemaRenderer) renderSchemaBestEffort(schema *base.Schema) any {
 
 func (wr *SchemaRenderer) renderSchemaWithBudgets(schema *base.Schema, enforceBudgets bool) (any, error) {
 	value, _, err := wr.renderSchemaWithPresence(schema, enforceBudgets)
-	return value, err
+	return plainMockValue(value), err
 }
 
-// renderSchemaWithPresence distinguishes an explicit null from a schema that produced no value.
+// renderSchemaWithPresence distinguishes an explicit null from a schema that produced no value. An object in the
+// value it returns is an ordered map, its names in the order the schema declares them; RenderSchema gives the same
+// value as plain Go maps.
 func (wr *SchemaRenderer) renderSchemaWithPresence(schema *base.Schema, enforceBudgets bool) (any, bool, error) {
-	structure := make(map[string]any)
-	ctx := newMockRenderContext(wr)
-	ctx.enforceBudgets = enforceBudgets
+	structure := newMockObject()
+	ctx := newMockRenderContextWithBudgets(wr, enforceBudgets)
 	if !ctx.diveIntoSchema(schema, rootType, structure, 0) {
 		return nil, false, ctx.err
 	}
-	value, present := structure[rootType]
+	value, present := structure.Get(rootType)
 	return value, present, nil
 }
 
@@ -248,30 +254,42 @@ func (wr *SchemaRenderer) now() time.Time {
 // DiveIntoSchema renders a schema into structure at key.
 //
 // Examples are preferred. If no examples are available, the renderer generates a value from the schema type, format
-// and pattern.
+// and pattern. A schema that is too large is cut short as it is by RenderSchema.
 func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, structure map[string]any, visited map[string]bool, depth int) bool {
+	return wr.diveIntoSchema(schema, key, structure, visited, depth, newMockTotal(wr.effectiveMockGenerationOptions(), false))
+}
+
+func (wr *SchemaRenderer) diveIntoSchema(schema *base.Schema, key string, structure map[string]any, visited map[string]bool, depth int, total *mockTotal) bool {
 	if schema == nil {
 		return false
 	}
+	if total.full() {
+		structure[key] = mockTooLargePlaceholder
+		return true
+	}
+	total.bytes += mockNodeBytes
 	if schema.Example != nil {
-		var example any
-		_ = schema.Example.Decode(&example)
-
-		structure[key] = example
+		example := total.example(schema.Example, func(node *yaml.Node) (value any) {
+			_ = node.Decode(&value)
+			return value
+		})
+		total.bytes += example.bytes
+		structure[key] = plainMockValue(example.value)
 		return true
 	}
 	if schema.Const != nil {
 		ctx := newMockRenderContext(wr)
 		value, ok := ctx.renderConst(schema.Const, depth, make(map[*yaml.Node]bool))
+		total.bytes += ctx.total.bytes
 		if ok {
-			structure[key] = value
+			structure[key] = plainMockValue(value)
 		}
 		return ok
 	}
 	if semantic, err := semanticSchemaForTransformedRef(schema); err != nil {
 		return false
 	} else if semantic != nil {
-		return wr.DiveIntoSchema(semantic, key, structure, visited, depth)
+		return wr.diveIntoSchema(semantic, key, structure, visited, depth, total)
 	}
 
 	// Prevent unbounded recursion on deeply nested schemas.
@@ -283,7 +301,9 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 	// render out a string.
 	if slices.Contains(schema.Type, stringType) {
 		options := wr.effectiveMockGenerationOptions()
-		structure[key] = wr.renderMockStringValue(schema, key, options.MaxGeneratedStringBytes)
+		value := wr.renderMockStringValue(schema, key, options.MaxGeneratedStringBytes, total)
+		total.bytes += wholeMockValueBytes(value)
+		structure[key] = value
 		return true
 	}
 
@@ -293,7 +313,9 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 		slices.Contains(schema.Type, bigIntType) ||
 		slices.Contains(schema.Type, decimalType) {
 
-		structure[key] = wr.renderMockNumberValue(schema)
+		value := wr.renderMockNumberValue(schema)
+		total.bytes += wholeMockValueBytes(value)
+		structure[key] = value
 		return true
 	}
 
@@ -333,6 +355,7 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 			}
 
 			for propName, propValue := range checkProps.FromOldest() {
+				total.bytes += len(propName) + 4
 				// propValue is nil when a required property is listed but absent from the
 				// properties map. Emit {} to preserve existing behavior.
 				if propValue == nil {
@@ -342,7 +365,7 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 				propertySchema := propValue.Schema()
 				required := slices.Contains(schema.Required, propName)
 				if propertySchema != nil {
-					success := wr.DiveIntoSchema(propertySchema, propName, propertyMap, copyMap(visited), depth+1)
+					success := wr.diveIntoSchema(propertySchema, propName, propertyMap, copyMap(visited), depth+1, total)
 					if !success {
 						if required {
 							return false
@@ -375,7 +398,7 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 					}
 					continue
 				}
-				success := wr.DiveIntoSchema(allOfCompiled, allOfType, allOfMap, copyMap(visited), depth+1)
+				success := wr.diveIntoSchema(allOfCompiled, allOfType, allOfMap, copyMap(visited), depth+1, total)
 				if !success {
 					return false
 				}
@@ -407,12 +430,17 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 						}
 						continue
 					}
-					success := wr.DiveIntoSchema(dependentSchemaCompiled, k, dependentSchemasMap, copyMap(visited), depth+1)
+					success := wr.diveIntoSchema(dependentSchemaCompiled, k, dependentSchemasMap, copyMap(visited), depth+1, total)
 					if !success {
 						return false
 					}
-					for i, v := range dependentSchemasMap[k].(map[string]any) {
-						propertyMap[k].(map[string]any)[i] = v
+					// only an object can take properties, and only an object has any to give.
+					target, isObject := propertyMap[k].(map[string]any)
+					dependent, hasObject := dependentSchemasMap[k].(map[string]any)
+					if isObject && hasObject {
+						for i, v := range dependent {
+							target[i] = v
+						}
 					}
 				}
 			}
@@ -431,7 +459,7 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 				}
 				continue
 			}
-			success := wr.DiveIntoSchema(oneOfCompiled, oneOfType, oneOfMap, copyMap(visited), depth+1)
+			success := wr.diveIntoSchema(oneOfCompiled, oneOfType, oneOfMap, copyMap(visited), depth+1, total)
 			if !success {
 				continue
 			}
@@ -466,7 +494,7 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 				}
 				continue
 			}
-			success := wr.DiveIntoSchema(anyOfCompiled, anyOfType, anyOfMap, copyMap(visited), depth+1)
+			success := wr.diveIntoSchema(anyOfCompiled, anyOfType, anyOfMap, copyMap(visited), depth+1, total)
 			if !success {
 				continue
 			}
@@ -514,7 +542,7 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 
 				renderedItems := []any{}
 				// build up the array
-				for i := int64(0); i < minItems; i++ {
+				for i := int64(0); i < minItems && !total.full(); i++ {
 					itemMap := make(map[string]any)
 					itemsSchemaCompiled := itemsSchema.A.Schema()
 
@@ -526,7 +554,7 @@ func (wr *SchemaRenderer) DiveIntoSchema(schema *base.Schema, key string, struct
 						break
 					}
 
-					success := wr.DiveIntoSchema(itemsSchemaCompiled, itemsType, itemMap, copyMap(visited), depth+1)
+					success := wr.diveIntoSchema(itemsSchemaCompiled, itemsType, itemMap, copyMap(visited), depth+1, total)
 					if !success {
 						// to do handle minItems correctly
 						renderedItems = []any{}
@@ -580,7 +608,16 @@ func (wr *SchemaRenderer) effectiveMockGenerationOptions() MockGenerationOptions
 	return normalizeMockGenerationOptions(wr.mockOptions)
 }
 
-func (wr *SchemaRenderer) generatePatternString(pattern string, schemaMaxLength int64, hasSchemaMaxLength bool) (string, error) {
+func (wr *SchemaRenderer) generatePatternString(pattern string, schemaMaxLength int64, hasSchemaMaxLength bool, total *mockTotal) (generated string, err error) {
+	if total.steps > maxMockPatternSteps {
+		return "", fmt.Errorf("the patterns take more than %d steps to generate", maxMockPatternSteps)
+	}
+	// reggen panics when a pattern allows no character that it would print, such as any but ASCII.
+	defer func() {
+		if failed := recover(); failed != nil {
+			err = fmt.Errorf("no string can be generated: %v", failed)
+		}
+	}()
 	options := wr.effectiveMockGenerationOptions()
 	repeatBudget := options.MaxPatternRepeatBudget
 	if hasSchemaMaxLength && schemaMaxLength > 0 && schemaMaxLength < int64(repeatBudget) {
@@ -593,9 +630,62 @@ func (wr *SchemaRenderer) generatePatternString(pattern string, schemaMaxLength 
 	if err != nil {
 		return "", err
 	}
+	repeatBudget, steps, err := patternRepeatBudget(pattern, repeatBudget)
+	if err != nil {
+		return "", err
+	}
+	total.steps += steps
 	generator.SetSeed(wr.rand.Int63())
 
 	return truncateStringBytes(generator.Generate(repeatBudget), options.MaxGeneratedStringBytes), nil
+}
+
+// maxPatternSteps bounds the characters and repeats that generating a string from a pattern can take. Repeats inside
+// one another multiply: with 32 of each, nine deep, a pattern of 40 characters asks for 35 trillion. Three deep and
+// ordinary is within the bound, and is generated as it always was. The generator adds one character at a time to
+// what it has, so the time grows with the square of the steps, and what it makes is cut to MaxGeneratedStringBytes.
+const maxPatternSteps = 1 << 16
+
+// patternRepeatBudget lowers a repeat budget as far as a pattern needs. A string made with fewer repeats matches the
+// pattern just as well. A pattern that is too much without any repeats of its own choosing is an error, as is one that
+// cannot be read. It reports the steps as well.
+func patternRepeatBudget(pattern string, repeatBudget int) (int, int, error) {
+	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return 0, 0, err
+	}
+	repeatBudget = min(repeatBudget, maxPatternSteps)
+	for {
+		steps := patternSteps(parsed, repeatBudget)
+		if steps <= maxPatternSteps {
+			return repeatBudget, steps, nil
+		}
+		if repeatBudget == 1 {
+			return 0, 0, fmt.Errorf("pattern takes more than %d steps to generate", maxPatternSteps)
+		}
+		repeatBudget /= 2
+	}
+}
+
+// patternSteps is the most steps a pattern can take, or one more than maxPatternSteps when it is over that.
+func patternSteps(pattern *syntax.Regexp, repeatBudget int) int {
+	steps := 0
+	for _, sub := range pattern.Sub {
+		if pattern.Op == syntax.OpAlternate {
+			steps = max(steps, patternSteps(sub, repeatBudget))
+		} else {
+			steps = min(steps+patternSteps(sub, repeatBudget), maxPatternSteps+1)
+		}
+	}
+	switch pattern.Op {
+	case syntax.OpLiteral:
+		steps = len(pattern.Rune)
+	case syntax.OpStar, syntax.OpPlus:
+		steps *= repeatBudget
+	case syntax.OpRepeat:
+		steps *= max(pattern.Min, min(pattern.Max, repeatBudget))
+	}
+	return min(max(steps, 1), maxPatternSteps+1)
 }
 
 func boundedGeneratedStringRange(minLength, maxLength int64, maxBytes int) (int64, int64) {
@@ -653,6 +743,25 @@ func ReadDictionary(dictionaryLocation string) []string {
 	return readFile(file)
 }
 
+// dictionary keeps its words after the first read that finds any. A process that can open no files later on still has
+// them, and generators share one copy.
+type dictionary struct {
+	location string
+	mu       sync.Mutex
+	words    []string
+}
+
+var defaultDictionary = dictionary{location: "/usr/share/dict/words"}
+
+func (d *dictionary) load() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.words) == 0 {
+		d.words = ReadDictionary(d.location)
+	}
+	return d.words
+}
+
 // RandomWord returns a random word between the min and max lengths.
 //
 // If no dictionary is configured, RandomWord returns a generated alphabetic string. Set min and max to 0 to return the
@@ -663,7 +772,7 @@ func (wr *SchemaRenderer) RandomWord(min, max int64, depth int) string {
 	}
 
 	if len(wr.words) == 0 {
-		if min == 0 {
+		if min <= 0 {
 			min = 7
 		}
 		b := make([]byte, min)
@@ -687,6 +796,14 @@ func (wr *SchemaRenderer) RandomWord(min, max int64, depth int) string {
 func (wr *SchemaRenderer) RandomInt(min, max int64) int64 {
 	if max <= min {
 		return min
+	}
+	if max-min < 0 {
+		// the range is wider than an int64, so at least half of all int64s are in it.
+		for {
+			if n := int64(wr.rand.Uint64()); n >= min && n < max {
+				return n
+			}
+		}
 	}
 	return wr.rand.Int63n(max-min) + min
 }

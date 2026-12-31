@@ -22,11 +22,9 @@ import (
 //
 // The N value indicates which value is set (0 = A, 1 == B), preventing the need to check both values.
 type DynamicValue[A any, B any] struct {
-	N         int // 0 == A, 1 == B
-	A         A
-	B         B
-	inline    bool
-	renderCtx any // Context for inline rendering (typed as any to avoid import cycles)
+	N int // 0 == A, 1 == B
+	A A
+	B B
 }
 
 // IsA will return true if the 'A' or left value is set.
@@ -40,17 +38,25 @@ func (d *DynamicValue[A, B]) IsB() bool {
 }
 
 func (d *DynamicValue[A, B]) Render() ([]byte, error) {
-	d.inline = false
 	return yaml.Marshal(d)
 }
 
 func (d *DynamicValue[A, B]) RenderInline() ([]byte, error) {
-	d.inline = true
-	return yaml.Marshal(d)
+	rendered, err := d.MarshalYAMLInline()
+	if err != nil {
+		return nil, err
+	}
+	return yaml.Marshal(rendered)
 }
 
 // MarshalYAML will create a ready to render YAML representation of the DynamicValue object.
 func (d *DynamicValue[A, B]) MarshalYAML() (interface{}, error) {
+	return d.marshalYAML(false, nil)
+}
+
+// marshalYAML renders the value that is set. How to render it is passed in rather than kept on the DynamicValue,
+// because the same one is rendered inline and as it is, and one render must not decide how the next is done.
+func (d *DynamicValue[A, B]) marshalYAML(inline bool, renderCtx any) (interface{}, error) {
 	// this is a custom renderer, we can't use the NodeBuilder out of the gate.
 	var n yaml.Node
 	var err error
@@ -65,11 +71,11 @@ func (d *DynamicValue[A, B]) MarshalYAML() (interface{}, error) {
 	to := reflect.TypeOf(value)
 	switch to.Kind() {
 	case reflect.Ptr:
-		if d.inline {
+		if inline {
 			// prefer context-aware method when context is available
-			if d.renderCtx != nil {
+			if renderCtx != nil {
 				if r, ok := value.(high.RenderableInlineWithContext); ok {
-					return r.MarshalYAMLInlineWithContext(d.renderCtx)
+					return r.MarshalYAMLInlineWithContext(renderCtx)
 				}
 			}
 			// fall back to context-less method
@@ -107,16 +113,12 @@ func (d *DynamicValue[A, B]) MarshalYAML() (interface{}, error) {
 // MarshalYAMLInline will create a ready to render YAML representation of the DynamicValue object. The
 // references will be inlined instead of kept as references.
 func (d *DynamicValue[A, B]) MarshalYAMLInline() (interface{}, error) {
-	d.inline = true
-	d.renderCtx = nil
-	return d.MarshalYAML()
+	return d.marshalYAML(true, nil)
 }
 
 // MarshalYAMLInlineWithContext will create a ready to render YAML representation of the DynamicValue object.
 // The references will be inlined and the provided context will be passed through to nested schemas.
 // The ctx parameter should be *InlineRenderContext but is typed as any to avoid import cycles.
 func (d *DynamicValue[A, B]) MarshalYAMLInlineWithContext(ctx any) (interface{}, error) {
-	d.inline = true
-	d.renderCtx = ctx
-	return d.MarshalYAML()
+	return d.marshalYAML(true, ctx)
 }

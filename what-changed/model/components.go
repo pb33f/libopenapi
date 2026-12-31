@@ -238,7 +238,7 @@ func (d documentComparison) compareComponentSchemas(
 				continue
 			}
 			c := schemaComparison{documentComparison: d, serial: workers > 1}
-			p.change = c.compareSchemas(a, b)
+			p.change = c.compareFromStart(a, b, false)
 		}
 	}
 	var group sync.WaitGroup

@@ -18,7 +18,7 @@ func TestMockValueRendererHandlesNilSchemas(t *testing.T) {
 
 	wr := CreateRendererUsingDefaultDictionary()
 
-	assert.Nil(t, wr.renderMockStringValue(nil, rootType, DefaultMaxGeneratedStringBytes))
+	assert.Nil(t, wr.renderMockStringValue(nil, rootType, DefaultMaxGeneratedStringBytes, new(mockTotal)))
 	assert.Nil(t, wr.renderMockNumberValue(nil))
 }
 
@@ -31,7 +31,7 @@ func TestMockValueRendererCapsIPv4Strings(t *testing.T) {
 	value := wr.renderMockStringValue(&highbase.Schema{
 		Type:   []string{stringType},
 		Format: ipv4Type,
-	}, rootType, wr.effectiveMockGenerationOptions().MaxGeneratedStringBytes)
+	}, rootType, wr.effectiveMockGenerationOptions().MaxGeneratedStringBytes, new(mockTotal))
 
 	rendered, ok := value.(string)
 	assert.True(t, ok)

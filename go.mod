@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/lucasjones/reggen v0.0.0-20200904144131-37ba4fa293bb
 	github.com/pb33f/go-yaml v0.2.0
-	github.com/pb33f/jsonpath v0.8.5
+	github.com/pb33f/jsonpath v0.8.6-0.20261230182656-7f44d531f515
 	github.com/pb33f/ordered-map/v2 v2.3.2
 	github.com/pb33f/testify v0.1.1
 	golang.org/x/sync v0.25.0

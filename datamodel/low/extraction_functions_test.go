@@ -4629,3 +4629,28 @@ func TestCompareYAMLNodesOverflowingExponent(t *testing.T) {
 	assert.True(t, CompareYAMLNodes(values[0], values[1]))
 	assert.False(t, CompareYAMLNodes(values[0], values[2]))
 }
+
+// Quotes in a reference end the name it becomes in a JSONPath, so the rest of it is a path of its own. It used to
+// be searched for, and a document of a few KB could hold up a build for as long as it had references.
+func TestLocateRefNode_ReferenceThatIsAPath(t *testing.T) {
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("burgers: {big: {'a b': {sauce: {hot: true}}}}"), &root))
+	idx := index.NewSpecIndexWithConfig(&root, index.CreateClosedAPIIndexConfig())
+
+	for ref, found := range map[string]bool{
+		"#/burgers/big/a b/sauce":        true,
+		"#/burgers/big']['a b/sauce":     true, // still one place
+		"#/burgers/big']..*['hot":        false,
+		"#/burgers/big'].*['sauce":       false,
+		"#/burgers/big'][?(@.sauce)]['x": false,
+	} {
+		node, _, err := LocateRefNode(utils.CreateRefNode(ref), idx)
+		if found {
+			assert.NoError(t, err, ref)
+			assert.NotNil(t, node, ref)
+			continue
+		}
+		assert.ErrorContains(t, err, "was not found", ref)
+		assert.Nil(t, node, ref)
+	}
+}

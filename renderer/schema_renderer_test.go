@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand"
 	"net/url"
 	"os"
@@ -1484,7 +1485,7 @@ func TestRenderSchema_TransformedRefSemanticErrors(t *testing.T) {
 
 	ctx := newMockRenderContext(createSchemaRenderer())
 	structure := make(map[string]any)
-	assert.False(t, ctx.diveIntoSchema(schema, rootType, structure, 0))
+	assert.False(t, ctx.diveIntoSchema(schema, rootType, newMockObject(), 0))
 	assert.Error(t, ctx.err)
 
 	assert.False(t, createSchemaRenderer().DiveIntoSchema(schema, rootType, structure, createVisitedMap(), 0))
@@ -2529,6 +2530,47 @@ func TestSchemaRenderer_RandomInt_DegenerateBounds(t *testing.T) {
 
 	assert.Equal(t, int64(7), wr.RandomInt(7, 7))
 	assert.Equal(t, int64(9), wr.RandomInt(9, 3))
+}
+
+// The limits of an int64 are a common minimum and maximum, and there are more numbers between them than fit in one.
+func TestSchemaRenderer_RandomInt_FullRange(t *testing.T) {
+	wr := &SchemaRenderer{
+		rand: rand.New(rand.NewSource(42)),
+	}
+
+	below, above := false, false
+	for range 100 {
+		n := wr.RandomInt(math.MinInt64, math.MaxInt64)
+		below, above = below || n < 0, above || n > 0
+
+		n = wr.RandomInt(-10, math.MaxInt64)
+		assert.GreaterOrEqual(t, n, int64(-10))
+	}
+	assert.True(t, below && above)
+
+	schema := getSchema([]byte("type: integer\nformat: int64\nminimum: -9000000000000000000\nmaximum: 9000000000000000000"))
+	assert.IsType(t, int64(0), wr.RenderSchema(schema))
+}
+
+// With no dictionary a word is as long as its minimum, which a document can put below zero.
+func TestSchemaRenderer_RandomWord_NegativeMinimum(t *testing.T) {
+	wr := &SchemaRenderer{
+		rand: rand.New(rand.NewSource(42)),
+	}
+	assert.Len(t, wr.RenderSchema(getSchema([]byte("type: string\nminLength: -5"))), 7)
+}
+
+// dependentSchemas is mostly used beside a property that is not an object.
+func TestSchemaRenderer_DiveIntoSchema_DependentSchemaOfScalar(t *testing.T) {
+	for name, dependent := range map[string]string{
+		"property is a string":            "{type: object, properties: {address: {type: string, enum: [home]}}}",
+		"property and schema are strings": "{type: string}",
+	} {
+		schema := getSchema([]byte("type: object\nproperties: {card: {type: string, enum: [visa]}}\ndependentSchemas: {card: " + dependent + "}"))
+		structure := make(map[string]any)
+		assert.True(t, createSchemaRenderer().DiveIntoSchema(schema, "root", structure, createVisitedMap(), 0), name)
+		assert.Equal(t, map[string]any{"card": "visa"}, structure["root"], name)
+	}
 }
 
 func TestRenderExample_IntegerWithEqualBounds(t *testing.T) {

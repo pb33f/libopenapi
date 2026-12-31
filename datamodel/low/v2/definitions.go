@@ -166,8 +166,7 @@ func (d *Definitions) Hash() uint64 {
 
 // Build will extract all ParameterDefinitions into Parameter instances.
 func (pd *ParameterDefinitions) Build(ctx context.Context, _, root *yaml.Node, idx *index.SpecIndex) error {
-	errorChan := make(chan error)
-	resultChan := make(chan definitionResult[*Parameter])
+	errorChan, resultChan := definitionChannels[*Parameter](root)
 	var defLabel *yaml.Node
 	totalDefinitions := 0
 	buildFunc := func(label *yaml.Node, value *yaml.Node, idx *index.SpecIndex,
@@ -176,6 +175,7 @@ func (pd *ParameterDefinitions) Build(ctx context.Context, _, root *yaml.Node, i
 		obj, err, _, rv := low.ExtractObjectRaw[*Parameter](ctx, label, value, idx)
 		if err != nil {
 			e <- err
+			return
 		}
 
 		v := low.ValueReference[*Parameter]{
@@ -220,10 +220,17 @@ type definitionResult[T any] struct {
 	v low.ValueReference[T]
 }
 
+// definitionChannels makes the channels the definitions under root are reported on. Each definition is reported
+// once, as an error or as a result, and there is room for all of them, so the ones still being built when an error
+// ends the build early are not left waiting for somebody to listen.
+func definitionChannels[T any](root *yaml.Node) (chan error, chan definitionResult[T]) {
+	total := len(root.Content) / 2
+	return make(chan error, total), make(chan definitionResult[T], total)
+}
+
 // Build will extract all ResponsesDefinitions into Response instances.
 func (r *ResponsesDefinitions) Build(ctx context.Context, _, root *yaml.Node, idx *index.SpecIndex) error {
-	errorChan := make(chan error)
-	resultChan := make(chan definitionResult[*Response])
+	errorChan, resultChan := definitionChannels[*Response](root)
 	var defLabel *yaml.Node
 	totalDefinitions := 0
 	buildFunc := func(label *yaml.Node, value *yaml.Node, idx *index.SpecIndex,
@@ -232,6 +239,7 @@ func (r *ResponsesDefinitions) Build(ctx context.Context, _, root *yaml.Node, id
 		obj, err, _, rv := low.ExtractObjectRaw[*Response](ctx, label, value, idx)
 		if err != nil {
 			e <- err
+			return
 		}
 
 		v := low.ValueReference[*Response]{
@@ -272,8 +280,7 @@ func (r *ResponsesDefinitions) Build(ctx context.Context, _, root *yaml.Node, id
 
 // Build will extract all SecurityDefinitions into SecurityScheme instances.
 func (s *SecurityDefinitions) Build(ctx context.Context, _, root *yaml.Node, idx *index.SpecIndex) error {
-	errorChan := make(chan error)
-	resultChan := make(chan definitionResult[*SecurityScheme])
+	errorChan, resultChan := definitionChannels[*SecurityScheme](root)
 	var defLabel *yaml.Node
 	totalDefinitions := 0
 
@@ -283,6 +290,7 @@ func (s *SecurityDefinitions) Build(ctx context.Context, _, root *yaml.Node, idx
 		obj, err, _, rv := low.ExtractObjectRaw[*SecurityScheme](ctx, label, value, idx)
 		if err != nil {
 			e <- err
+			return
 		}
 
 		v := low.ValueReference[*SecurityScheme]{

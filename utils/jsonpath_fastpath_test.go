@@ -4,6 +4,7 @@
 package utils
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -18,9 +19,9 @@ func TestFindNodesWithoutDeserializingWithOptions_FastPathBypassesJSONPathEngine
 
 	original := jsonPathQuery
 	called := false
-	jsonPathQuery = func(path *jsonpath.JSONPath, node *yaml.Node) []*yaml.Node {
+	jsonPathQuery = func(ctx context.Context, path *jsonpath.JSONPath, node *yaml.Node) ([]*yaml.Node, error) {
 		called = true
-		return original(path, node)
+		return original(ctx, path, node)
 	}
 	defer func() {
 		jsonPathQuery = original
@@ -112,9 +113,9 @@ func TestFindNodesWithoutDeserializingWithOptions_FallbackSuccess(t *testing.T) 
 
 	original := jsonPathQuery
 	called := false
-	jsonPathQuery = func(path *jsonpath.JSONPath, node *yaml.Node) []*yaml.Node {
+	jsonPathQuery = func(ctx context.Context, path *jsonpath.JSONPath, node *yaml.Node) ([]*yaml.Node, error) {
 		called = true
-		return original(path, node)
+		return original(ctx, path, node)
 	}
 	defer func() {
 		jsonPathQuery = original

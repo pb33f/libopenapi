@@ -180,18 +180,18 @@ func TestGap_ProcessActionSelectionAndResolution(t *testing.T) {
 	})
 
 	t.Run("findMatchingAction resolve and eval errors", func(t *testing.T) {
-		_, err := findMatchingAction([]int{1},
+		_, err := findMatchingAction(context.Background(), []int{1},
 			func(int) (int, error) { return 0, errors.New("resolve") },
 			func(int) []*high.Criterion { return nil },
-			func([]*high.Criterion, *expression.Context) (bool, error) { return true, nil },
+			func(context.Context, []*high.Criterion, *expression.Context) (bool, error) { return true, nil },
 			&expression.Context{},
 		)
 		require.Error(t, err)
 
-		_, err = findMatchingAction([]int{1},
+		_, err = findMatchingAction(context.Background(), []int{1},
 			func(v int) (int, error) { return v, nil },
 			func(int) []*high.Criterion { return nil },
-			func([]*high.Criterion, *expression.Context) (bool, error) { return false, errors.New("eval") },
+			func(context.Context, []*high.Criterion, *expression.Context) (bool, error) { return false, errors.New("eval") },
 			&expression.Context{},
 		)
 		require.Error(t, err)
@@ -251,18 +251,18 @@ func TestGap_ProcessActionSelectionAndResolution(t *testing.T) {
 
 func TestGap_EvaluateActionCriteria_Branches(t *testing.T) {
 	e := NewEngine(&high.Arazzo{}, nil, nil)
-	ok, err := e.evaluateActionCriteria(nil, &expression.Context{})
+	ok, err := e.evaluateActionCriteria(context.Background(), nil, &expression.Context{})
 	require.NoError(t, err)
 	assert.True(t, ok)
 
-	ok, err = e.evaluateActionCriteria([]*high.Criterion{{Condition: "false"}}, &expression.Context{})
+	ok, err = e.evaluateActionCriteria(context.Background(), []*high.Criterion{{Condition: "false"}}, &expression.Context{})
 	require.NoError(t, err)
 	assert.False(t, ok)
 
-	_, err = e.evaluateActionCriteria([]*high.Criterion{{Condition: "$badExpr"}}, &expression.Context{})
+	_, err = e.evaluateActionCriteria(context.Background(), []*high.Criterion{{Condition: "$badExpr"}}, &expression.Context{})
 	require.Error(t, err)
 
-	ok, err = e.evaluateActionCriteria([]*high.Criterion{{Condition: "true"}}, &expression.Context{})
+	ok, err = e.evaluateActionCriteria(context.Background(), []*high.Criterion{{Condition: "true"}}, &expression.Context{})
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
@@ -287,20 +287,20 @@ func TestGap_CriterionCachesAndHelpers(t *testing.T) {
 	assert.Equal(t, "true", sprintValue(true))
 	assert.Equal(t, "{x}", sprintValue(struct{ A string }{A: "x"}))
 
-	ok, err := evaluateJSONPathCriterion(&high.Criterion{
+	ok, err := evaluateJSONPathCriterion(context.Background(), &high.Criterion{
 		Condition: "$.id",
 		Context:   "$inputs.empty",
 	}, &expression.Context{Inputs: map[string]any{"empty": nil}}, nil)
 	require.NoError(t, err)
 	assert.False(t, ok)
 
-	_, err = evaluateJSONPathCriterion(&high.Criterion{
+	_, err = evaluateJSONPathCriterion(context.Background(), &high.Criterion{
 		Condition: "$.id",
 		Context:   "$inputs.bad",
 	}, &expression.Context{Inputs: map[string]any{"bad": gapBadMarshaler{}}}, nil)
 	require.Error(t, err)
 
-	_, err = evaluateJSONPathCriterion(&high.Criterion{
+	_, err = evaluateJSONPathCriterion(context.Background(), &high.Criterion{
 		Condition: "$[",
 		Context:   "$statusCode",
 	}, &expression.Context{StatusCode: 200}, nil)
@@ -646,7 +646,7 @@ func TestGap_ExecuteStepAndHelpers(t *testing.T) {
 
 	t.Run("evaluateStepSuccessCriteria error branch", func(t *testing.T) {
 		e := NewEngine(&high.Arazzo{}, nil, nil)
-		err := e.evaluateStepSuccessCriteria(&high.Step{
+		err := e.evaluateStepSuccessCriteria(context.Background(), &high.Step{
 			StepId: "s1",
 			SuccessCriteria: []*high.Criterion{{
 				Condition: "$badExpr",

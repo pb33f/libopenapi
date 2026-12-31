@@ -17,6 +17,8 @@ import (
 	"sync"
 
 	"github.com/pb33f/go-yaml"
+	"github.com/pb33f/jsonpath/pkg/jsonpath"
+	jsonpathconfig "github.com/pb33f/jsonpath/pkg/jsonpath/config"
 	"github.com/pb33f/libopenapi/datamodel"
 	"github.com/pb33f/libopenapi/index"
 	"github.com/pb33f/libopenapi/internal/weakcache"
@@ -323,7 +325,7 @@ func LocateRefNodeWithContext(ctx context.Context, root *yaml.Node, idx *index.S
 
 		// cant be found? last resort is to try a path lookup
 		_, friendly := utils.ConvertComponentIdIntoFriendlyPathSearch(rv)
-		if friendly != "" {
+		if friendly != "" && !selectsManyPlaces(friendly) {
 			nodes, err := utils.FindNodesWithoutDeserializingWithOptions(idx.GetRootNode(), friendly, utils.JSONPathLookupOptions{})
 			if err == nil && len(nodes) > 0 {
 				return utils.NodeAlias(nodes[0]), idx, nil, ctx
@@ -333,6 +335,14 @@ func LocateRefNodeWithContext(ctx context.Context, root *yaml.Node, idx *index.S
 			rv, root.Line, root.Column), ctx
 	}
 	return nil, idx, nil, ctx
+}
+
+// selectsManyPlaces reports whether a path made from a reference is one that has to be searched for. A reference
+// names one place. Anything else in it is JSONPath from the document, and there can be any number of references,
+// each taking all of the time that a lookup is allowed.
+func selectsManyPlaces(friendly string) bool {
+	path, err := jsonpath.NewPath(utils.FixContext(friendly), jsonpathconfig.WithPropertyNameExtension())
+	return err == nil && !path.IsSingular()
 }
 
 func applyResolvedSchemaIdScope(ctx context.Context, ref *index.Reference, idx *index.SpecIndex) context.Context {

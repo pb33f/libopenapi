@@ -440,6 +440,56 @@ func checkDuplicateMappingKeys(node *yaml.Node) error {
 	return errors.New("yaml: construct errors: " + strings.Join(errs, "; "))
 }
 
+const (
+	// maxComparedKeys is how many keys a mapping may have for each to be compared with every other. That needs no
+	// memory, but it grows with the square of the keys: 100,000 of them, in a file of one megabyte, took 16 seconds.
+	maxComparedKeys = 32
+
+	// maxDuplicateKeyErrors is how many errors there are before a mapping gives no more than one. With one for every
+	// pair of equal keys, a megabyte of small mappings came to gigabytes of messages.
+	maxDuplicateKeyErrors = 1000
+)
+
+// findDuplicateMappingKeys looks the keys of a mapping up instead of comparing them. One that is there again and again
+// is reported against the first only.
+func findDuplicateMappingKeys(node *yaml.Node, errs *[]string) {
+	type mappingKey struct {
+		kind  yaml.Kind
+		value string
+	}
+	keys := len(node.Content) / 2
+	seen := make(map[mappingKey]struct{}, keys)
+	for i := 0; i < len(node.Content); i += 2 {
+		seen[mappingKey{node.Content[i].Kind, node.Content[i].Value}] = struct{}{}
+	}
+	if len(seen) == keys {
+		return
+	}
+	places := make(map[mappingKey][]*yaml.Node, len(seen))
+	for i := 0; i < len(node.Content); i += 2 {
+		key := mappingKey{node.Content[i].Kind, node.Content[i].Value}
+		places[key] = append(places[key], node.Content[i])
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		first := node.Content[i]
+		same := places[mappingKey{first.Kind, first.Value}]
+		if same[0] != first {
+			continue
+		}
+		for _, again := range same[1:] {
+			if !duplicateMappingKey(first, again, errs) {
+				return
+			}
+		}
+	}
+}
+
+// duplicateMappingKey reports a key that is there again, and returns whether its mapping may give more errors.
+func duplicateMappingKey(first, again *yaml.Node, errs *[]string) bool {
+	*errs = append(*errs, fmt.Sprintf("line %d: mapping key %#v already defined at line %d", again.Line, again.Value, first.Line))
+	return len(*errs) < maxDuplicateKeyErrors
+}
+
 func walkDuplicateMappingKeys(node *yaml.Node, errs *[]string) {
 	switch node.Kind {
 	case yaml.DocumentNode, yaml.SequenceNode:
@@ -448,19 +498,21 @@ func walkDuplicateMappingKeys(node *yaml.Node, errs *[]string) {
 		}
 	case yaml.MappingNode:
 		l := len(node.Content)
-		found := false
-		for i := 0; i < l; i += 2 {
-			ni := node.Content[i]
-			for j := i + 2; j < l; j += 2 {
-				nj := node.Content[j]
-				if ni.Kind == nj.Kind && ni.Value == nj.Value {
-					*errs = append(*errs,
-						fmt.Sprintf("line %d: mapping key %#v already defined at line %d", nj.Line, nj.Value, ni.Line))
-					found = true
+		before := len(*errs)
+		if l > 2*maxComparedKeys {
+			findDuplicateMappingKeys(node, errs)
+		} else {
+			for i := 0; i < l; i += 2 {
+				ni := node.Content[i]
+				for j := i + 2; j < l; j += 2 {
+					nj := node.Content[j]
+					if ni.Kind == nj.Kind && ni.Value == nj.Value && !duplicateMappingKey(ni, nj, errs) {
+						return
+					}
 				}
 			}
 		}
-		if found {
+		if len(*errs) > before {
 			return
 		}
 		for _, child := range node.Content {

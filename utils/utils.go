@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pb33f/jsonpath/pkg/jsonpath"
@@ -58,23 +60,59 @@ type JSONPathLookupOptions struct {
 	LazyContextTracking *bool
 }
 
+const (
+	// jsonPathCacheMaxKeyBytes bounds a cached expression, so a long one is never held as a key. The rules that
+	// ship with vacuum have none much over 200 bytes.
+	jsonPathCacheMaxKeyBytes = 1024
+
+	// jsonPathCacheLimit bounds the entries kept by each cache; a cache is emptied when it fills. An expression
+	// can be text from a document, so in a long-running process there is no end to them.
+	jsonPathCacheLimit = 4096
+)
+
+// jsonPathCache is a bounded cache of compiled JSONPath expressions keyed by normalized string.
+type jsonPathCache struct {
+	sync.Map
+	entries atomic.Int64
+}
+
 // jsonPathCacheLazy stores compiled JSONPath expressions keyed by normalized string
 // when lazy context tracking is enabled.
-var jsonPathCacheLazy sync.Map
+var jsonPathCacheLazy jsonPathCache
 
 // jsonPathCacheEager stores compiled JSONPath expressions keyed by normalized string
 // when lazy context tracking is disabled.
-var jsonPathCacheEager sync.Map
+var jsonPathCacheEager jsonPathCache
 
-// ClearJSONPathCache resets the compiled JSONPath cache.
-// Call this between document lifecycles in long-running processes to bound memory.
-func ClearJSONPathCache() {
-	jsonPathCacheLazy.Clear()
-	jsonPathCacheEager.Clear()
+// keep stores a compiled expression, emptying the cache first when it is full.
+func (c *jsonPathCache) keep(expression string, compiled cachedJSONPath) {
+	if len(expression) > jsonPathCacheMaxKeyBytes {
+		return
+	}
+	if c.entries.Load() >= jsonPathCacheLimit {
+		c.empty()
+	}
+	if _, exists := c.LoadOrStore(expression, compiled); !exists {
+		c.entries.Add(1)
+	}
 }
 
-var jsonPathQuery = func(path *jsonpath.JSONPath, node *yaml.Node) []*yaml.Node {
-	return path.Query(node)
+// empty drops every entry. The count goes first, so an entry stored meanwhile can be counted and then dropped,
+// but is never kept without being counted.
+func (c *jsonPathCache) empty() {
+	c.entries.Store(0)
+	c.Clear()
+}
+
+// ClearJSONPathCache resets the compiled JSONPath cache. The cache is bounded, so calling this is not needed to
+// keep memory in check.
+func ClearJSONPathCache() {
+	jsonPathCacheLazy.empty()
+	jsonPathCacheEager.empty()
+}
+
+var jsonPathQuery = func(ctx context.Context, path *jsonpath.JSONPath, node *yaml.Node) ([]*yaml.Node, error) {
+	return path.QueryContext(ctx, node)
 }
 
 // getJSONPath returns a cached JSONPath when available, compiling and caching otherwise.
@@ -104,7 +142,7 @@ func getJSONPathWithOptions(rawPath string, options JSONPathLookupOptions) (*jso
 	}
 
 	path, err := jsonpath.NewPath(cleaned, pathOptions...)
-	cache.Store(cleaned, cachedJSONPath{
+	cache.keep(cleaned, cachedJSONPath{
 		path: path,
 		err:  err,
 	})
@@ -201,23 +239,16 @@ func FindNodesWithoutDeserializingWithOptions(node *yaml.Node, jsonPath string, 
 		return nil, err
 	}
 
-	// this can spin out, to lets gatekeep it.
-	done := make(chan struct{}, 1)
-	var results []*yaml.Node
-	timer := time.NewTimer(options.Timeout)
-	defer timer.Stop()
-	queryFn := jsonPathQuery
-	go func() {
-		results = queryFn(path, node)
-		done <- struct{}{}
-	}()
-
-	select {
-	case <-done:
-		return results, nil
-	case <-timer.C:
+	// this can spin out, so lets gatekeep it. The query stops when time is up, it
+	// is not left running in the background.
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), options.Timeout)
+	defer cancel()
+	results, err := jsonPathQuery(ctx, path, node)
+	if err != nil || time.Since(start) > options.Timeout {
 		return nil, fmt.Errorf("node lookup timeout exceeded (%v)", options.Timeout)
 	}
+	return results, nil
 }
 
 func defaultJSONPathLookupOptions() JSONPathLookupOptions {

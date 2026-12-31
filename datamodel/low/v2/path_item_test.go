@@ -6,6 +6,7 @@ package v2
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -217,4 +218,18 @@ func TestPathItem_Build_ValueThatLooksLikeAKey_KeepsNextEntry(t *testing.T) {
 			assert.Empty(t, n.Ref.Value)
 		})
 	}
+}
+
+// One bad operation ends the build. The others being built at the time must still be able to finish.
+func TestPathItem_Build_Error_LeavesNoGoroutines(t *testing.T) {
+	const bad = "{parameters: [{$ref: break}]}"
+	yml := "get: " + bad + "\nput: " + bad + "\npost: " + bad + "\ndelete: {description: ok}\nhead: {description: ok}"
+
+	var idxNode yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(yml), &idxNode))
+	idx := index.NewSpecIndex(&idxNode)
+
+	before := runtime.NumGoroutine()
+	require.Error(t, new(PathItem).Build(context.Background(), nil, idxNode.Content[0], idx))
+	waitForGoroutines(t, before)
 }

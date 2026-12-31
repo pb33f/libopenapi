@@ -11,7 +11,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 )
 
-func (wr *SchemaRenderer) renderMockStringValue(schema *base.Schema, key string, maxGeneratedStringBytes int) any {
+func (wr *SchemaRenderer) renderMockStringValue(schema *base.Schema, key string, maxGeneratedStringBytes int, total *mockTotal) any {
 	if schema == nil {
 		return nil
 	}
@@ -102,7 +102,7 @@ func (wr *SchemaRenderer) renderMockStringValue(schema *base.Schema, key string,
 		return limitGeneratedString(fmt.Sprint(wr.RandomFloat64()))
 	default:
 		if schema.Pattern != "" {
-			str, err := wr.generatePatternString(schema.Pattern, schemaMaxLength, hasSchemaMaxLength)
+			str, err := wr.generatePatternString(schema.Pattern, schemaMaxLength, hasSchemaMaxLength, total)
 			if err == nil {
 				return str
 			}

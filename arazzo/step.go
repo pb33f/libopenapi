@@ -93,7 +93,7 @@ func (e *Engine) executeStep(ctx context.Context, step *high.Step, wf *high.Work
 		}
 	}
 	if result.Success {
-		if err := e.evaluateStepSuccessCriteria(step, exprCtx); err != nil {
+		if err := e.evaluateStepSuccessCriteria(ctx, step, exprCtx); err != nil {
 			result.Success = false
 			result.Error = err
 		}
@@ -114,13 +114,13 @@ func (e *Engine) executeStep(ctx context.Context, step *high.Step, wf *high.Work
 	return result
 }
 
-func (e *Engine) evaluateStepSuccessCriteria(step *high.Step, exprCtx *expression.Context) error {
+func (e *Engine) evaluateStepSuccessCriteria(ctx context.Context, step *high.Step, exprCtx *expression.Context) error {
 	if len(step.SuccessCriteria) == 0 {
 		return nil
 	}
 
 	for i, criterion := range step.SuccessCriteria {
-		ok, err := evaluateCriterionImpl(criterion, exprCtx, e.criterionCaches)
+		ok, err := evaluateCriterionImpl(ctx, criterion, exprCtx, e.criterionCaches)
 		if err != nil {
 			return &StepFailureError{StepId: step.StepId, CriterionIndex: i, Cause: err}
 		}

@@ -1,8 +1,11 @@
 package utils
 
 import (
+	"context"
 	"os"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -84,6 +87,52 @@ func TestClearJSONPathCache(t *testing.T) {
 	p, err := getJSONPath("$.info.contact")
 	assert.NoError(t, err)
 	assert.NotNil(t, p)
+}
+
+// Expressions can come from documents, and there is no end to those.
+func TestGetJSONPath_CacheIsBounded(t *testing.T) {
+	ClearJSONPathCache()
+	defer ClearJSONPathCache()
+
+	eager := false
+	for i := range 2*jsonPathCacheLimit + 10 {
+		expression := "$.paths['/burgers/" + strconv.Itoa(i) + "'].get"
+		path, err := getJSONPath(expression)
+		require.NoError(t, err)
+		require.NotNil(t, path)
+		_, err = getJSONPathWithOptions(expression, JSONPathLookupOptions{LazyContextTracking: &eager})
+		require.NoError(t, err)
+	}
+	assert.LessOrEqual(t, countJSONPathCacheEntries(), 2*jsonPathCacheLimit)
+	assert.Equal(t, 20, countJSONPathCacheEntries(), "each cache was emptied twice, and then ten were added")
+}
+
+func TestGetJSONPath_CacheDoesNotKeepLongExpressions(t *testing.T) {
+	ClearJSONPathCache()
+	defer ClearJSONPathCache()
+
+	path, err := getJSONPath("$['" + strings.Repeat("a", jsonPathCacheMaxKeyBytes) + "']")
+	assert.NoError(t, err)
+	assert.NotNil(t, path)
+	assert.Zero(t, countJSONPathCacheEntries())
+}
+
+func TestGetJSONPath_CacheIsBounded_Concurrent(t *testing.T) {
+	ClearJSONPathCache()
+	defer ClearJSONPathCache()
+
+	var wg sync.WaitGroup
+	const workers = 8
+	for worker := range workers {
+		wg.Go(func() {
+			for i := range jsonPathCacheLimit {
+				_, _ = getJSONPath("$.a" + strconv.Itoa(worker) + ".b" + strconv.Itoa(i))
+			}
+		})
+	}
+	wg.Wait()
+	// every worker can add one that it found room for just before the cache filled.
+	assert.LessOrEqual(t, countJSONPathCacheEntries(), jsonPathCacheLimit+workers)
 }
 
 func TestGetJSONPath_CacheHit(t *testing.T) {
@@ -1986,23 +2035,34 @@ func TestIsNodeNull(t *testing.T) {
 
 func TestFindNodesWithoutDeserializingWithTimeout_Timeout(t *testing.T) {
 	root, _ := FindNodes(getPetstore(), "$")
-	block := make(chan struct{})
-	done := make(chan struct{})
 	original := jsonPathQuery
-	jsonPathQuery = func(path *jsonpath.JSONPath, node *yaml.Node) []*yaml.Node {
-		<-block
-		close(done)
-		return nil
-	}
-	defer func() {
-		jsonPathQuery = original
-		close(block)
-		<-done
-	}()
+	defer func() { jsonPathQuery = original }()
 
-	nodes, err := FindNodesWithoutDeserializingWithTimeout(root[0], "$..contact", 1*time.Millisecond)
-	assert.Nil(t, nodes)
-	assert.ErrorContains(t, err, "timeout exceeded")
+	for name, query := range map[string]func(context.Context) ([]*yaml.Node, error){
+		"stopped":        func(ctx context.Context) ([]*yaml.Node, error) { <-ctx.Done(); return nil, ctx.Err() },
+		"finished later": func(ctx context.Context) ([]*yaml.Node, error) { <-ctx.Done(); return root, nil },
+	} {
+		jsonPathQuery = func(ctx context.Context, _ *jsonpath.JSONPath, _ *yaml.Node) ([]*yaml.Node, error) {
+			return query(ctx)
+		}
+		nodes, err := FindNodesWithoutDeserializingWithTimeout(root[0], "$..contact", 1*time.Millisecond)
+		assert.Nil(t, nodes, name)
+		assert.EqualError(t, err, "node lookup timeout exceeded (1ms)", name)
+	}
+}
+
+// This path selects the same nodes over and over, and would run for hours.
+func TestFindNodesWithoutDeserializingWithTimeout_StopsTheQuery(t *testing.T) {
+	var root yaml.Node
+	assert.NoError(t, yaml.Unmarshal([]byte(strings.Repeat("[", 60)+"1"+strings.Repeat("]", 60)), &root))
+
+	before := runtime.NumGoroutine()
+	for i := 0; i < 20; i++ {
+		nodes, err := FindNodesWithoutDeserializingWithTimeout(&root, "$"+strings.Repeat("..*", 20), 5*time.Millisecond)
+		assert.Nil(t, nodes)
+		assert.EqualError(t, err, "node lookup timeout exceeded (5ms)")
+	}
+	assert.Less(t, runtime.NumGoroutine(), before+20, "the queries are still running")
 }
 
 func TestFindNodesWithoutDeserializingWithTimeout_Success(t *testing.T) {

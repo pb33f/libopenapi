@@ -136,7 +136,7 @@ func (d documentComparison) compareMediaTypes(l, r *v3.MediaType) *MediaTypeChan
 	if !l.Schema.IsEmpty() && !r.Schema.IsEmpty() {
 		c := schemaComparison{documentComparison: d}
 		distinct := l.HashWithoutSchema() == r.HashWithoutSchema()
-		mc.SchemaChanges = c.compareSchemaPair(l.Schema.Value, r.Schema.Value, distinct)
+		mc.SchemaChanges = c.compareFromStart(l.Schema.Value, r.Schema.Value, distinct)
 	}
 	if !l.Schema.IsEmpty() && r.Schema.IsEmpty() {
 		CreateChange(&changes, ObjectRemoved, v3.SchemaLabel, l.Schema.ValueNode,
