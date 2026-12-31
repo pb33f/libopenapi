@@ -93,7 +93,9 @@ func FindComponent(_ context.Context, root *yaml.Node, componentID, absoluteFile
 		friendlySearch = "$"
 	}
 	path, err := jsonpath.NewPath(friendlySearch, jsonpathconfig.WithPropertyNameExtension(), jsonpathconfig.WithLazyContextTracking())
-	if path == nil || err != nil || root == nil {
+	// An identifier names one place. Anything else in it is JSONPath from the
+	// document, and a few characters of that can take longer than anybody will wait.
+	if path == nil || err != nil || root == nil || !path.IsSingular() {
 		return nil
 	}
 	res := path.Query(root)

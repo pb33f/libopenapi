@@ -4,6 +4,7 @@
 package renderer
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -65,6 +66,9 @@ func NewMockGeneratorWithDictionary(dictionaryLocation string, mockType MockType
 //
 // The default is located at /usr/share/dict/words on most systems. Windows users need to use
 // NewMockGeneratorWithDictionary to specify a custom dictionary.
+//
+// The words are read once per process. A program that gives up access to files can call NewMockGenerator before it does,
+// and every generator after that has them.
 func NewMockGenerator(mockType MockType) *MockGenerator {
 	renderer := CreateRendererUsingDefaultDictionary()
 	return &MockGenerator{renderer: renderer, mockType: mockType}
@@ -139,7 +143,8 @@ func (mg *MockGenerator) extractSchema(mock any, v reflect.Value) (*highbase.Sch
 // For XML, it uses RenderXML with schema context; for JSON/YAML it uses renderMock.
 func (mg *MockGenerator) renderForType(value any, schema *highbase.Schema) []byte {
 	if mg.mockType == XML {
-		return mg.RenderXML(value, schema)
+		// XML orders child elements by the schema itself, and reads plain maps.
+		return mg.RenderXML(plainMockValue(value), schema)
 	}
 	return mg.renderMock(value)
 }
@@ -256,17 +261,19 @@ func (mg *MockGenerator) renderMock(v any) []byte {
 func (mg *MockGenerator) renderMockJSON(v any) []byte {
 	var data []byte
 
+	// an example keeps the order its names are written in.
 	if y, ok := v.(*yaml.Node); ok {
-		_ = y.Decode(&v)
+		v = orderedExampleValue(y)
 	}
 
 	// determine the type, render properly.
 	switch reflect.ValueOf(v).Kind() {
 	case reflect.Map, reflect.Slice, reflect.Array, reflect.Struct, reflect.Ptr:
-		if mg.pretty {
-			data, _ = json.MarshalIndent(v, "", "  ")
-		} else {
-			data, _ = json.Marshal(v)
+		data = mockJSON(v)
+		if mg.pretty && data != nil {
+			var indented bytes.Buffer
+			_ = json.Indent(&indented, data, "", "  ")
+			data = indented.Bytes()
 		}
 	default:
 		// use json.Marshal for scalar types to produce valid JSON
@@ -279,6 +286,11 @@ func (mg *MockGenerator) renderMockJSON(v any) []byte {
 func (mg *MockGenerator) renderMockYAML(v any) []byte {
 	if v == nil {
 		return []byte("null\n")
+	}
+	// a mock made from a schema is written from nodes, so each object keeps its order.
+	if node, ok := mockYAMLNode(v); ok {
+		data, _ := yaml.Marshal(node)
+		return data
 	}
 	if _, ok := v.(yaml.Marshaler); ok {
 		data, _ := yaml.Marshal(v)

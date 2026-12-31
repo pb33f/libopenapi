@@ -628,7 +628,7 @@ func (d documentComparison) compareOpenAPIPathItem(lPath, rPath *v3.PathItem, ch
 					found = true
 					// compare the two operations
 					totalOps++
-					go d.checkOperation(lPath.AdditionalOperations.Value.GetOrZero(lKeys[j]).Value,
+					go d.checkOperation(lPath.AdditionalOperations.Value.GetOrZero(lKeys[i]).Value,
 						rPath.AdditionalOperations.Value.GetOrZero(rKeys[j]).Value, opChan, lKeys[i].Value)
 					break
 				}

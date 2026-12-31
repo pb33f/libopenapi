@@ -26,6 +26,8 @@ import (
 type documentComparison struct {
 	indexes                 *comparisonIndexes
 	rules                   *BreakingRulesConfig
+	document                *documentScores
+	pairInOrder             bool // pair composition entries without scoring them, throughout the document
 	omitUses                bool
 	schemaExtensionBreaking func(*base.Schema, *base.Schema, *Change) bool
 }
@@ -120,8 +122,7 @@ func (d documentComparison) release() {
 }
 
 func (d documentComparison) compareSchemas(l, r *base.SchemaProxy) *SchemaChanges {
-	c := schemaComparison{documentComparison: d}
-	return c.compareSchemas(l, r)
+	return schemaComparison{documentComparison: d}.compareFromStart(l, r, false)
 }
 
 type schemaDirection uint8

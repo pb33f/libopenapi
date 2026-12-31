@@ -7,6 +7,7 @@ import (
 	"github.com/pb33f/libopenapi/index"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 // Each report owns its visited pairs. Candidate scores are shared within one
@@ -20,11 +21,112 @@ type schemaComparison struct {
 	scores    *schemaScores
 	scoring   *schemaScoring
 	serial    bool
+	inOrder   bool // pair composition entries without scoring them
+	candidate bool // this comparison is itself a score
+	pending   int  // pairs a candidate has scored, not yet in its scores
+	compared  int  // schemas a candidate has compared, not yet in its scores
 }
+
+// maxScoredPairs bounds how many pairs of allOf, anyOf and oneOf entries one comparison may score to find which
+// entry on the left became which on the right. The pairs multiply: every changed entry is scored against every
+// changed entry on the other side, and so are the entries inside them. The longest list seen in a real document
+// has 69 entries, so not even 5,000 pairs if every one of them changed.
+const maxScoredPairs = 1 << 16
+
+// How many schemas may be compared to score those pairs, in one comparison and in all of a document. A pair is
+// scored with everything inside it, so a few entries that refer to a large schema are as much work as many entries,
+// and every operation that refers to a list has it scored again.
+const (
+	maxScoredSchemas         = 1 << 18
+	maxDocumentScoredSchemas = 1 << 20
+)
 
 type schemaScores struct {
 	sync.RWMutex
-	values map[schemaScorePair]schemaScore
+	values   map[schemaScorePair]schemaScore
+	pairs    int
+	compared atomic.Int64
+}
+
+// documentScores is how many schemas the finished comparisons of a document compared for their scores. One that is
+// past its own limit counts for that limit, so the sum never depends on which of them finished first.
+type documentScores struct {
+	compared atomic.Int64
+	limit    int64
+}
+
+func (d *documentScores) within(more int64) bool {
+	return d == nil || d.compared.Load()+min(more, maxScoredSchemas) <= d.limit
+}
+
+// mayCompare reports whether a candidate can compare two more schemas.
+func (c *schemaComparison) mayCompare(l, r *base.SchemaProxy) bool {
+	c.compared++
+	for _, proxy := range []*base.SchemaProxy{l, r} {
+		if proxy == nil {
+			continue
+		}
+		if schema := proxy.Schema(); schema != nil {
+			// long lists take time as well, if far less for each value.
+			c.compared += (len(schema.Enum.Value) + len(schema.Required.Value)) / 32
+		}
+	}
+	return !c.spent(int64(c.compared))
+}
+
+// spent reports whether scoring is past its limit with more schemas compared. What is scored after that is not used.
+func (c *schemaComparison) spent(more int64) bool {
+	compared := c.scores.compared.Load() + more
+	return compared > maxScoredSchemas || !c.document.within(compared)
+}
+
+// spend counts pairs that are about to be scored, and reports whether the comparison is still within its limit.
+func (s *schemaScores) spend(pairs int) bool {
+	s.Lock()
+	defer s.Unlock()
+	s.pairs += pairs
+	return s.pairs <= maxScoredPairs
+}
+
+// within reports whether the comparison would keep to its limit with more pairs scored.
+func (s *schemaScores) within(more int) bool {
+	s.RLock()
+	defer s.RUnlock()
+	return s.pairs+more <= maxScoredPairs
+}
+
+// compareFromStart compares two schemas that are not part of a larger comparison. When there turn out to be too
+// many composition entries to score, it starts again and pairs them in order, so the report never depends on
+// which pairs the workers had scored by then. CompareDocumentsWithOptions does the same for a whole document.
+func (c schemaComparison) compareFromStart(l, r *base.SchemaProxy, distinct bool) *SchemaChanges {
+	c.inOrder = c.inOrder || c.pairInOrder
+	scored := c
+	changes := scored.compareSchemaPair(l, r, distinct)
+	if scored.scores == nil {
+		return changes
+	}
+	compared := scored.scores.compared.Load()
+	if c.document != nil {
+		c.document.compared.Add(min(compared, maxScoredSchemas))
+	}
+	if scored.scores.within(0) && compared <= maxScoredSchemas || !c.document.within(0) {
+		return changes
+	}
+	c.inOrder = true
+	return c.compareSchemaPair(l, r, distinct)
+}
+
+// mayScore reports whether this many more pairs of composition entries can be scored.
+func (c *schemaComparison) mayScore(pairs int) bool {
+	if c.scores == nil {
+		c.scores = new(schemaScores)
+	}
+	if c.candidate {
+		// two workers can score the same candidate at once. It counts when its score is kept, and so only once.
+		c.pending += pairs
+		return c.scores.within(c.pending)
+	}
+	return c.scores.spend(pairs)
 }
 
 // branch compares independent siblings with bounded workers. Forks read the
@@ -49,7 +151,7 @@ func (c *schemaComparison) branch(count int, task func(int, *schemaComparison)) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			fork := schemaComparison{documentComparison: c.documentComparison, authored: c.authored, inherited: c.visited, scores: c.scores, serial: true}
+			fork := schemaComparison{documentComparison: c.documentComparison, authored: c.authored, inherited: c.visited, scores: c.scores, serial: true, inOrder: c.inOrder}
 			for i := worker; i < count; i += workers {
 				fork.visited = nil
 				task(i, &fork)
@@ -155,8 +257,10 @@ func (c *schemaComparison) score(left, right *base.SchemaProxy) schemaScore {
 	if c.scores != nil {
 		c.scores.RLock()
 		score, exists := c.scores.values[pair]
+		spent := c.scores.pairs > maxScoredPairs
 		c.scores.RUnlock()
-		if exists {
+		// past the limit the comparison starts again without scores, so there is no use for another one.
+		if exists || spent || c.spent(0) {
 			return score
 		}
 	}
@@ -175,21 +279,27 @@ func (c *schemaComparison) score(left, right *base.SchemaProxy) schemaScore {
 	}
 	// Each candidate must see a complete comparison, independent of earlier
 	// candidates and report placement. Keep only its counts, not its report nodes.
-	candidate := schemaComparison{documentComparison: c.documentComparison, authored: c.authored, scores: c.scores, scoring: c.scoring, serial: true}
+	candidate := schemaComparison{documentComparison: c.documentComparison, authored: c.authored, scores: c.scores, scoring: c.scoring, serial: true, candidate: true}
 	candidate.omitUses = true
 	var score schemaScore
 	if changes := candidate.compareSchemas(left, right); changes != nil {
 		score = schemaScore{changes.TotalChanges(), changes.TotalBreakingChanges()}
 	}
-	if c.scoring.cycles == cycles {
-		c.scores.Lock()
-		if c.scores.values == nil {
-			c.scores.values = make(map[schemaScorePair]schemaScore)
+	c.scores.Lock()
+	defer c.scores.Unlock()
+	kept, exists := c.scores.values[pair]
+	if !exists {
+		kept = score
+		c.scores.pairs += candidate.pending
+		c.scores.compared.Add(int64(candidate.compared))
+		if c.scoring.cycles == cycles {
+			if c.scores.values == nil {
+				c.scores.values = make(map[schemaScorePair]schemaScore)
+			}
+			c.scores.values[pair] = score
 		}
-		c.scores.values[pair] = score
-		c.scores.Unlock()
 	}
-	return score
+	return kept
 }
 
 func (c *schemaComparison) visit(left, right *base.SchemaProxy) bool {

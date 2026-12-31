@@ -32,6 +32,41 @@ func (c *schemaComparison) unchangedCompositionPairs(left, right []schemaComposi
 	return pairs
 }
 
+// pairCompositionEntriesInOrder pairs entries without comparing them: those that share a stable key first, then
+// the rest, each in source order. As with a scored pairing, only the longer side has entries left over.
+func pairCompositionEntriesInOrder(left, right []schemaCompositionEntry) []schemaCompositionPair {
+	byKey := make(map[string][]int, len(right))
+	for i := range right {
+		byKey[right[i].stableKey] = append(byKey[right[i].stableKey], i)
+	}
+	match := make([]int, len(left))
+	taken := make([]bool, len(right))
+	for i := range left {
+		match[i] = -1
+		if indexes := byKey[left[i].stableKey]; len(indexes) > 0 {
+			match[i] = indexes[0]
+			taken[indexes[0]] = true
+			byKey[left[i].stableKey] = indexes[1:]
+		}
+	}
+	next := 0
+	pairs := make([]schemaCompositionPair, 0, min(len(left), len(right)))
+	for i := range left {
+		if match[i] < 0 {
+			for next < len(right) && taken[next] {
+				next++
+			}
+			if next == len(right) {
+				continue
+			}
+			match[i] = next
+			next++
+		}
+		pairs = append(pairs, schemaCompositionPair{left: left[i], right: right[match[i]]})
+	}
+	return pairs
+}
+
 // minimumCompositionAssignment uses the rectangular Hungarian algorithm
 // to match each row once. Using the smaller side as rows bounds the search
 // to O(rows² * columns) edge visits with per-row and per-column scratch space.

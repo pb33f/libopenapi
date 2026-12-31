@@ -921,3 +921,40 @@ parameters:
 	assert.Len(t, extChanges.GetAllChanges(), 1)
 	assert.Equal(t, 0, extChanges.TotalBreakingChanges())
 }
+
+// An additional operation is compared with the one of the same name, wherever each side lists it. The position on
+// the right was used to read the left, which failed when the left had fewer, and compared the wrong two otherwise.
+func TestComparePathItem_V3_AdditionalOperations_MatchedByName(t *testing.T) {
+	low.ClearHashCache()
+	const left = "additionalOperations:\n  COPY: {summary: copy}\n"
+	for name, tc := range map[string]struct {
+		left, right string
+		changed     []string
+	}{
+		"added in front": {left, "additionalOperations:\n  LINK: {summary: link}\n  COPY: {summary: copies}\n", []string{"COPY"}},
+		"in another order": {
+			left + "  LINK: {summary: link}\n",
+			"additionalOperations:\n  LINK: {summary: links}\n  COPY: {summary: copy}\n", []string{"LINK"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			build := func(yml string) *v3.PathItem {
+				var node yaml.Node
+				assert.NoError(t, yaml.Unmarshal([]byte(yml), &node))
+				var item v3.PathItem
+				assert.NoError(t, low.BuildModel(node.Content[0], &item))
+				assert.NoError(t, item.Build(context.Background(), nil, node.Content[0], nil))
+				return &item
+			}
+			changes := ComparePathItemsV3(build(tc.left), build(tc.right))
+			var changed []string
+			for operation := range changes.AdditionalOperationChanges {
+				changed = append(changed, operation)
+			}
+			assert.Equal(t, tc.changed, changed)
+			for _, operation := range changes.AdditionalOperationChanges {
+				assert.Equal(t, 1, operation.TotalChanges())
+			}
+		})
+	}
+}

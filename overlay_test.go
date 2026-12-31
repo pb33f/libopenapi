@@ -4,8 +4,11 @@
 package libopenapi
 
 import (
+	gocontext "context"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/pb33f/libopenapi/datamodel"
 	v2 "github.com/pb33f/libopenapi/datamodel/high/v2"
@@ -563,4 +566,48 @@ actions:
 	// Should fail because resulting document has no openapi version
 	assert.Error(t, err)
 	assert.Nil(t, result)
+}
+
+func TestApplyOverlayWithContext(t *testing.T) {
+	target := []byte("openapi: 3.1.0\ninfo: {title: a, version: 1.0.0}\npaths: {}\nx: " +
+		strings.Repeat(`{"a":[1,`, 40) + "1" + strings.Repeat("]}", 40) + "\n")
+	doc, err := NewDocument(target)
+	require.NoError(t, err)
+	overlayWith := func(path string) []byte {
+		return []byte("overlay: 1.0.0\ninfo: {title: t, version: 1.0.0}\nactions:\n  - {target: '" + path + "', update: {title: b}}\n")
+	}
+	apply := map[string]func(gocontext.Context, []byte) (*OverlayResult, error){
+		"document": func(ctx gocontext.Context, raw []byte) (*OverlayResult, error) {
+			ov, err := NewOverlayDocument(raw)
+			require.NoError(t, err)
+			return ApplyOverlayWithContext(ctx, doc, ov)
+		},
+		"document, overlay bytes": func(ctx gocontext.Context, raw []byte) (*OverlayResult, error) {
+			return ApplyOverlayFromBytesWithContext(ctx, doc, raw)
+		},
+		"bytes": func(ctx gocontext.Context, raw []byte) (*OverlayResult, error) {
+			ov, err := NewOverlayDocument(raw)
+			require.NoError(t, err)
+			return ApplyOverlayToSpecBytesWithContext(ctx, target, ov)
+		},
+		"bytes, overlay bytes": func(ctx gocontext.Context, raw []byte) (*OverlayResult, error) {
+			return ApplyOverlayFromBytesToSpecBytesWithContext(ctx, target, raw)
+		},
+	}
+	for name, apply := range apply {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := gocontext.WithTimeout(gocontext.Background(), time.Minute)
+			defer cancel()
+			result, err := apply(ctx, overlayWith("$.info"))
+			require.NoError(t, err)
+			assert.Contains(t, string(result.Bytes), "title: b")
+			assert.NotNil(t, result.OverlayDocument)
+
+			ctx, cancel = gocontext.WithTimeout(gocontext.Background(), 100*time.Millisecond)
+			defer cancel()
+			result, err = apply(ctx, overlayWith("$"+strings.Repeat("..*", 12)))
+			assert.ErrorIs(t, err, gocontext.DeadlineExceeded)
+			assert.Nil(t, result)
+		})
+	}
 }

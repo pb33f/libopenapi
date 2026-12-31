@@ -66,7 +66,17 @@ func repoRootDir(t *testing.T) string {
 
 func writeTempModule(t *testing.T, dir, repoRoot string) {
 	t.Helper()
-	writeTempFile(t, filepath.Join(dir, "go.mod"), []byte("module trainfullcircle\n\ngo 1.25.0\n\nrequire github.com/pb33f/libopenapi v0.0.0\n\nreplace github.com/pb33f/libopenapi => "+repoRoot+"\n"))
+	module := "module trainfullcircle\n\ngo 1.25.0\n\nrequire github.com/pb33f/libopenapi v0.0.0\n\nreplace github.com/pb33f/libopenapi => " + repoRoot + "\n"
+	// The module is built outside any workspace, so it needs to be told about the
+	// modules that a workspace has this repository use from disk.
+	list := exec.Command("go", "list", "-m", "-f", "{{if and .Main (ne .Path \"github.com/pb33f/libopenapi\")}}replace {{.Path}} => {{.Dir}}{{end}}", "all")
+	list.Dir = repoRoot
+	replaced, err := list.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	module += "\n" + string(replaced)
+	writeTempFile(t, filepath.Join(dir, "go.mod"), []byte(module))
 	sum, err := os.ReadFile(filepath.Join(repoRoot, "go.sum"))
 	if err != nil {
 		t.Fatal(err)

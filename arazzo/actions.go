@@ -41,7 +41,7 @@ func (e *Engine) processSuccessActions(
 	state *executionState,
 	stepIndexByID map[string]int,
 ) (*stepActionResult, error) {
-	action, err := e.selectSuccessAction(step.OnSuccess, wf.SuccessActions, exprCtx)
+	action, err := e.selectSuccessAction(ctx, step.OnSuccess, wf.SuccessActions, exprCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (e *Engine) processFailureActions(
 	stepIndexByID map[string]int,
 	currentRetries int,
 ) (*stepActionResult, error) {
-	action, err := e.selectFailureAction(step.OnFailure, wf.FailureActions, exprCtx)
+	action, err := e.selectFailureAction(ctx, step.OnFailure, wf.FailureActions, exprCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -139,28 +139,28 @@ func (e *Engine) processActionTypeResult(
 	return result, nil
 }
 
-func (e *Engine) selectSuccessAction(stepActions, workflowActions []*high.SuccessAction, exprCtx *expression.Context) (*high.SuccessAction, error) {
-	if action, err := e.findMatchingSuccessAction(stepActions, exprCtx); err != nil || action != nil {
+func (e *Engine) selectSuccessAction(ctx context.Context, stepActions, workflowActions []*high.SuccessAction, exprCtx *expression.Context) (*high.SuccessAction, error) {
+	if action, err := e.findMatchingSuccessAction(ctx, stepActions, exprCtx); err != nil || action != nil {
 		return action, err
 	}
-	return e.findMatchingSuccessAction(workflowActions, exprCtx)
+	return e.findMatchingSuccessAction(ctx, workflowActions, exprCtx)
 }
 
-func (e *Engine) selectFailureAction(stepActions, workflowActions []*high.FailureAction, exprCtx *expression.Context) (*high.FailureAction, error) {
-	if action, err := e.findMatchingFailureAction(stepActions, exprCtx); err != nil || action != nil {
+func (e *Engine) selectFailureAction(ctx context.Context, stepActions, workflowActions []*high.FailureAction, exprCtx *expression.Context) (*high.FailureAction, error) {
+	if action, err := e.findMatchingFailureAction(ctx, stepActions, exprCtx); err != nil || action != nil {
 		return action, err
 	}
-	return e.findMatchingFailureAction(workflowActions, exprCtx)
+	return e.findMatchingFailureAction(ctx, workflowActions, exprCtx)
 }
 
-func (e *Engine) findMatchingSuccessAction(actions []*high.SuccessAction, exprCtx *expression.Context) (*high.SuccessAction, error) {
-	return findMatchingAction(actions, e.resolveSuccessAction,
+func (e *Engine) findMatchingSuccessAction(ctx context.Context, actions []*high.SuccessAction, exprCtx *expression.Context) (*high.SuccessAction, error) {
+	return findMatchingAction(ctx, actions, e.resolveSuccessAction,
 		func(a *high.SuccessAction) []*high.Criterion { return a.Criteria },
 		e.evaluateActionCriteria, exprCtx)
 }
 
-func (e *Engine) findMatchingFailureAction(actions []*high.FailureAction, exprCtx *expression.Context) (*high.FailureAction, error) {
-	return findMatchingAction(actions, e.resolveFailureAction,
+func (e *Engine) findMatchingFailureAction(ctx context.Context, actions []*high.FailureAction, exprCtx *expression.Context) (*high.FailureAction, error) {
+	return findMatchingAction(ctx, actions, e.resolveFailureAction,
 		func(a *high.FailureAction) []*high.Criterion { return a.Criteria },
 		e.evaluateActionCriteria, exprCtx)
 }
@@ -168,10 +168,11 @@ func (e *Engine) findMatchingFailureAction(actions []*high.FailureAction, exprCt
 // findMatchingAction iterates actions, resolves component references, evaluates criteria,
 // and returns the first action whose criteria all pass.
 func findMatchingAction[T any](
+	ctx context.Context,
 	actions []T,
 	resolve func(T) (T, error),
 	getCriteria func(T) []*high.Criterion,
-	evalCriteria func([]*high.Criterion, *expression.Context) (bool, error),
+	evalCriteria func(context.Context, []*high.Criterion, *expression.Context) (bool, error),
 	exprCtx *expression.Context,
 ) (T, error) {
 	var zero T
@@ -180,7 +181,7 @@ func findMatchingAction[T any](
 		if err != nil {
 			return zero, err
 		}
-		matches, err := evalCriteria(getCriteria(resolved), exprCtx)
+		matches, err := evalCriteria(ctx, getCriteria(resolved), exprCtx)
 		if err != nil {
 			return zero, err
 		}
@@ -237,12 +238,12 @@ func lookupComponent[T any](ref, prefix string, componentMap *orderedmap.Map[str
 }
 
 // evaluateActionCriteria evaluates all criteria for an action, using per-engine caches.
-func (e *Engine) evaluateActionCriteria(criteria []*high.Criterion, exprCtx *expression.Context) (bool, error) {
+func (e *Engine) evaluateActionCriteria(ctx context.Context, criteria []*high.Criterion, exprCtx *expression.Context) (bool, error) {
 	if len(criteria) == 0 {
 		return true, nil
 	}
 	for i, criterion := range criteria {
-		ok, err := evaluateCriterionImpl(criterion, exprCtx, e.criterionCaches)
+		ok, err := evaluateCriterionImpl(ctx, criterion, exprCtx, e.criterionCaches)
 		if err != nil {
 			return false, fmt.Errorf("failed to evaluate action criteria[%d]: %w", i, err)
 		}

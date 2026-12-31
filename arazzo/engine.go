@@ -506,6 +506,10 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowId string, inputs map[
 		if actionErr != nil {
 			result.Success = false
 			result.Error = actionErr
+			if ctx.Err() != nil && errors.Is(actionErr, ctx.Err()) {
+				// Running out of time to look for an action is not why the step failed.
+				result.Error = stepFailureOrDefault(step.StepId, errors.Join(stepResult.Error, actionErr))
+			}
 			break
 		}
 		if actionResult.retryCurrent {

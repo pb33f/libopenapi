@@ -6,8 +6,12 @@ package renderer
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"math/rand"
+	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/pb33f/go-yaml"
@@ -533,7 +537,7 @@ func TestMockGenerator_RenderContextCoversScalarAndArrayBranches(t *testing.T) {
 func TestMockRenderContext_GuardBranchesAndBudgets(t *testing.T) {
 	t.Parallel()
 
-	structure := make(map[string]any)
+	structure := newMockObject()
 	var nilContext *mockRenderContext
 	assert.False(t, nilContext.diveIntoSchema(&highbase.Schema{}, "root", structure, 0))
 
@@ -565,7 +569,7 @@ func TestMockRenderContext_GuardBranchesAndBudgets(t *testing.T) {
 	ctx.enforceBudgets = false
 	ctx.options.MaxMockDepth = DefaultMaxMockDepth
 	require.True(t, ctx.diveIntoSchema(&highbase.Schema{}, "root", structure, DefaultMaxMockDepth+1))
-	assert.Equal(t, mockDepthExceededPlaceholder, structure["root"])
+	assert.Equal(t, mockDepthExceededPlaceholder, structure.GetOrZero("root"))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 	ctx.options.MaxMockBytes = 1
@@ -588,8 +592,8 @@ func TestMockRenderContext_GuardBranchesAndBudgets(t *testing.T) {
 
 	key := mockSchemaKey{ref: "#/components/schemas/Thing"}
 	ctx.active[key] = 2
-	ctx.leaveSchema(mockSchemaKey{}, mockSchemaCacheKey{}, false, nil)
-	ctx.leaveSchema(key, mockSchemaCacheKey{schema: key, role: mockCacheRole("root")}, true, "cached")
+	ctx.leaveSchema(mockSchemaKey{}, mockSchemaCacheKey{}, false, mockPart{})
+	ctx.leaveSchema(key, mockSchemaCacheKey{schema: key, role: mockCacheRole("root")}, true, mockPart{value: "cached"})
 	assert.Equal(t, 1, ctx.active[key])
 
 	_, ok = ctx.schemaKey(nil)
@@ -602,7 +606,7 @@ func TestMockRenderContext_RenderStringExamplesAndFallbacks(t *testing.T) {
 	t.Parallel()
 
 	ctx := newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure := make(map[string]any)
+	structure := newMockObject()
 	schema := &highbase.Schema{
 		Type: []string{stringType},
 		Examples: []*yaml.Node{
@@ -611,28 +615,28 @@ func TestMockRenderContext_RenderStringExamplesAndFallbacks(t *testing.T) {
 		},
 	}
 	require.True(t, ctx.renderString(schema, itemsType, structure))
-	assert.Equal(t, []any{"first", nil}, structure[itemsType])
+	assert.Equal(t, []any{"first", nil}, plainMockValue(structure.GetOrZero(itemsType)))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type:     []string{stringType},
 		Examples: []*yaml.Node{utils.CreateYamlNode("single")},
 	}
 	require.True(t, ctx.renderString(schema, "name", structure))
-	assert.Equal(t, "single", structure["name"])
+	assert.Equal(t, "single", plainMockValue(structure.GetOrZero("name")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type:     []string{stringType},
 		Examples: []*yaml.Node{nil},
 	}
 	require.True(t, ctx.renderString(schema, "name", structure))
-	assert.Nil(t, structure["name"])
+	assert.Nil(t, plainMockValue(structure.GetOrZero("name")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type:      []string{stringType},
 		Pattern:   "[",
@@ -640,29 +644,29 @@ func TestMockRenderContext_RenderStringExamplesAndFallbacks(t *testing.T) {
 		MaxLength: int64Ptr(5),
 	}
 	require.True(t, ctx.renderString(schema, "name", structure))
-	assert.Len(t, structure["name"], 5)
+	assert.Len(t, plainMockValue(structure.GetOrZero("name")), 5)
 }
 
 func TestMockRenderContext_RenderNumberExamplesAndFormats(t *testing.T) {
 	t.Parallel()
 
 	ctx := newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure := make(map[string]any)
+	structure := newMockObject()
 	schema := &highbase.Schema{
 		Type:     []string{numberType},
 		Examples: []*yaml.Node{utils.CreateYamlNode(42)},
 	}
 	require.True(t, ctx.renderNumber(schema, "count", structure))
-	assert.Equal(t, 42, structure["count"])
+	assert.Equal(t, 42, plainMockValue(structure.GetOrZero("count")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type:     []string{numberType},
 		Examples: []*yaml.Node{nil},
 	}
 	require.True(t, ctx.renderNumber(schema, "count", structure))
-	assert.Nil(t, structure["count"])
+	assert.Nil(t, plainMockValue(structure.GetOrZero("count")))
 
 	for _, format := range []string{bigIntType, decimalType} {
 		format := format
@@ -670,7 +674,7 @@ func TestMockRenderContext_RenderNumberExamplesAndFormats(t *testing.T) {
 			t.Parallel()
 
 			ctx := newMockRenderContext(emptyDictionarySchemaRenderer(1))
-			structure := make(map[string]any)
+			structure := newMockObject()
 			schema := &highbase.Schema{
 				Type:    []string{numberType},
 				Format:  format,
@@ -678,7 +682,7 @@ func TestMockRenderContext_RenderNumberExamplesAndFormats(t *testing.T) {
 				Maximum: float64Ptr(2),
 			}
 			require.True(t, ctx.renderNumber(schema, "count", structure))
-			assert.NotNil(t, structure["count"])
+			assert.NotNil(t, plainMockValue(structure.GetOrZero("count")))
 		})
 	}
 }
@@ -706,13 +710,13 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		ctx.renderer.SetUnresolvedRefHandler(func(name string, _ *highbase.SchemaProxy, _ error) {
 			callbackName = name
 		})
-		structure := make(map[string]any)
+		structure := newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:       []string{objectType},
 			Properties: props,
 		}, "root", structure, 0))
 
-		root := structure["root"].(map[string]any)
+		root := plainMockValue(structure.GetOrZero("root")).(map[string]any)
 		assert.Empty(t, root["empty"])
 		assert.Nil(t, root["missing"])
 		assert.Empty(t, root["nilSchema"])
@@ -731,7 +735,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 			Type:       []string{objectType},
 			Required:   []string{"required"},
 			Properties: props,
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 	})
 
 	t.Run("allOf branches", func(t *testing.T) {
@@ -745,7 +749,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxyRef("#/missing")},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 		assert.Equal(t, allOfType, callbackName)
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
@@ -753,32 +757,32 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{booleanType}})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		props := orderedmap.New[string, *highbase.SchemaProxy]()
 		props.Set("name", highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}}))
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure := make(map[string]any)
+		structure := newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
 		}, "root", structure, 0))
-		assert.NotEmpty(t, structure["root"].(map[string]any)["name"])
+		assert.NotEmpty(t, plainMockValue(structure.GetOrZero("root")).(map[string]any)["name"])
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure = make(map[string]any)
+		structure = newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}, Enum: []*yaml.Node{utils.CreateYamlNode("scalar")}})},
 		}, "root", structure, 0))
-		assert.Equal(t, "scalar", structure["root"])
+		assert.Equal(t, "scalar", plainMockValue(structure.GetOrZero("root")))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		ctx.options.MaxMockProperties = 1
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AllOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 	})
 
 	t.Run("dependent schemas", func(t *testing.T) {
@@ -791,7 +795,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:             []string{objectType},
 			DependentSchemas: dependentSchemas,
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		props := orderedmap.New[string, *highbase.SchemaProxy]()
 		props.Set("foo", highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}}))
@@ -807,7 +811,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 			Type:             []string{objectType},
 			Properties:       props,
 			DependentSchemas: dependentSchemas,
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 		assert.Equal(t, "foo", callbackName)
 
 		dependentProps := orderedmap.New[string, *highbase.SchemaProxy]()
@@ -819,13 +823,13 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		}))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure := make(map[string]any)
+		structure := newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:             []string{objectType},
 			Properties:       props,
 			DependentSchemas: dependentSchemas,
 		}, "root", structure, 0))
-		assert.NotEmpty(t, structure["root"].(map[string]any)["foo"].(map[string]any)["bar"])
+		assert.NotEmpty(t, plainMockValue(structure.GetOrZero("root")).(map[string]any)["foo"].(map[string]any)["bar"])
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		ctx.options.MaxMockNodes = 1
@@ -835,7 +839,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 			Type:             []string{objectType},
 			Properties:       props,
 			DependentSchemas: dependentSchemas,
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 	})
 
 	t.Run("oneOf and anyOf branches", func(t *testing.T) {
@@ -849,7 +853,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxyRef("#/missing")},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 		assert.Equal(t, oneOfType, callbackName)
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
@@ -857,32 +861,32 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{booleanType}})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		props := orderedmap.New[string, *highbase.SchemaProxy]()
 		props.Set("choice", highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}}))
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure := make(map[string]any)
+		structure := newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
 		}, "root", structure, 0))
-		assert.NotEmpty(t, structure["root"].(map[string]any)["choice"])
+		assert.NotEmpty(t, plainMockValue(structure.GetOrZero("root")).(map[string]any)["choice"])
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure = make(map[string]any)
+		structure = newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}, Enum: []*yaml.Node{utils.CreateYamlNode("scalar")}})},
 		}, "root", structure, 0))
-		assert.Equal(t, "scalar", structure["root"])
+		assert.Equal(t, "scalar", plainMockValue(structure.GetOrZero("root")))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		ctx.options.MaxMockProperties = 1
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			OneOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		callbackName = ""
@@ -892,7 +896,7 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxyRef("#/missing")},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 		assert.Equal(t, anyOfType, callbackName)
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
@@ -900,30 +904,30 @@ func TestMockRenderContext_RenderObjectBranches(t *testing.T) {
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{booleanType}})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure = make(map[string]any)
+		structure = newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
 		}, "root", structure, 0))
-		assert.NotEmpty(t, structure["root"].(map[string]any)["choice"])
+		assert.NotEmpty(t, plainMockValue(structure.GetOrZero("root")).(map[string]any)["choice"])
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-		structure = make(map[string]any)
+		structure = newMockObject()
 		require.True(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{stringType}, Enum: []*yaml.Node{utils.CreateYamlNode("scalar")}})},
 		}, "root", structure, 0))
-		assert.Equal(t, "scalar", structure["root"])
+		assert.Equal(t, "scalar", plainMockValue(structure.GetOrZero("root")))
 
 		ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 		ctx.options.MaxMockProperties = 1
 		assert.False(t, ctx.renderObject(&highbase.Schema{
 			Type:  []string{objectType},
 			AnyOf: []*highbase.SchemaProxy{highbase.CreateSchemaProxy(&highbase.Schema{Type: []string{objectType}, Properties: props})},
-		}, "root", make(map[string]any), 0))
+		}, "root", newMockObject(), 0))
 	})
 }
 
@@ -939,12 +943,13 @@ func TestMockRenderContext_RenderArrayBranches(t *testing.T) {
 	t.Parallel()
 
 	ctx := newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure := make(map[string]any)
+	structure := newMockObject()
 	require.True(t, ctx.renderArray(&highbase.Schema{Type: []string{arrayType}}, "root", structure, 0))
-	assert.NotContains(t, structure, "root")
+	_, rendered := structure.Get("root")
+	assert.False(t, rendered)
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema := &highbase.Schema{
 		Type:     []string{arrayType},
 		MinItems: int64Ptr(2),
@@ -956,11 +961,11 @@ func TestMockRenderContext_RenderArrayBranches(t *testing.T) {
 		},
 	}
 	require.True(t, ctx.renderArray(schema, "root", structure, 0))
-	assert.Equal(t, []any{"a", "b"}, structure["root"])
+	assert.Equal(t, []any{"a", "b"}, plainMockValue(structure.GetOrZero("root")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 	ctx.renderer.SetUnresolvedRefHandler(func(string, *highbase.SchemaProxy, error) {})
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type: []string{arrayType},
 		Items: &highbase.DynamicValue[*highbase.SchemaProxy, bool]{
@@ -968,11 +973,11 @@ func TestMockRenderContext_RenderArrayBranches(t *testing.T) {
 		},
 	}
 	require.True(t, ctx.renderArray(schema, "root", structure, 0))
-	assert.Equal(t, []any{nil}, structure["root"])
+	assert.Equal(t, []any{nil}, plainMockValue(structure.GetOrZero("root")))
 
 	ctx = newMockRenderContext(emptyDictionarySchemaRenderer(1))
 	ctx.options.MaxMockBytes = 1
-	structure = make(map[string]any)
+	structure = newMockObject()
 	schema = &highbase.Schema{
 		Type: []string{arrayType},
 		Items: &highbase.DynamicValue[*highbase.SchemaProxy, bool]{
@@ -980,7 +985,185 @@ func TestMockRenderContext_RenderArrayBranches(t *testing.T) {
 		},
 	}
 	assert.False(t, ctx.renderArray(schema, "root", structure, 0))
-	assert.Equal(t, []any{}, structure["root"])
+	assert.Equal(t, []any{}, plainMockValue(structure.GetOrZero("root")))
+}
+
+// repeatingSchemas each render very little, and put it in the mock 10,000 times or more.
+func repeatingSchemas(t *testing.T) map[string]*highbase.Schema {
+	t.Helper()
+
+	list := func(items string) string {
+		return "{type: object, properties: {list: {type: array, minItems: 100, items: " + items + "}}}"
+	}
+	var refs strings.Builder
+	refs.WriteString("openapi: 3.1.0\ninfo: {title: refs, version: 1.0.0}\npaths: {}\ncomponents:\n  schemas:\n")
+	for level := range 4 {
+		fmt.Fprintf(&refs, "    Level%d:\n      type: object\n      properties:\n", level)
+		for property := range 10 {
+			fmt.Fprintf(&refs, "        p%d: {$ref: '#/components/schemas/Level%d'}\n", property, level+1)
+		}
+	}
+	refs.WriteString("    Level4: {type: string}\n")
+
+	return map[string]*highbase.Schema{
+		"nested lists":        getSchema([]byte(list(list("{type: integer}")))),
+		"repeated references": componentSchemaForMockTest(t, "Level0", refs.String()).(*highbase.Schema),
+		"large example":       getSchema([]byte(list("{example: {numbers: [" + strings.Repeat("1, ", 200) + "1]}}"))),
+	}
+}
+
+// What a schema renders is counted once, however many times it is in the mock, and what is in an example was not
+// counted at all. So all of these were within budget, and the same schemas a little deeper ran out of memory.
+func TestMockGenerator_TotalBudgetExceeded(t *testing.T) {
+	t.Parallel()
+
+	for name, schema := range repeatingSchemas(t) {
+		t.Run(name, func(t *testing.T) {
+			mg := NewMockGenerator(JSON)
+			mg.SetMockGenerationOptions(MockGenerationOptions{MaxMockBytes: 4000})
+			mock, err := mg.GenerateMock(schema, "")
+			assert.Nil(t, mock)
+			var exceeded *MockGenerationBudgetError
+			require.ErrorAs(t, err, &exceeded)
+			assert.Equal(t, "total bytes", exceeded.Budget)
+			assert.Equal(t, 16*4000, exceeded.Limit)
+
+			renderer := emptyDictionarySchemaRenderer(1)
+			renderer.SetMockGenerationOptions(MockGenerationOptions{MaxMockBytes: 4000})
+			rendered, err := renderer.RenderSchemaWithError(schema)
+			assert.Nil(t, rendered)
+			require.ErrorIs(t, err, ErrMockGenerationBudgetExceeded)
+
+			// the default is far more than this.
+			mock, err = NewMockGenerator(JSON).GenerateMock(schema, "")
+			require.NoError(t, err)
+			assert.True(t, json.Valid(mock))
+		})
+	}
+}
+
+// With no budgets to enforce, there is a mock whatever the schema, cut short where it has all it can hold.
+func TestSchemaRenderer_BestEffortIsCutShort(t *testing.T) {
+	t.Parallel()
+
+	const limit = 50_000
+	for name, schema := range repeatingSchemas(t) {
+		for function, render := range map[string]func(*SchemaRenderer, *mockTotal) any{
+			"RenderSchema": func(renderer *SchemaRenderer, total *mockTotal) any {
+				ctx := newMockRenderContextWithBudgets(renderer, false)
+				ctx.total = total
+				structure := newMockObject()
+				require.True(t, ctx.diveIntoSchema(schema, rootType, structure, 0))
+				require.NoError(t, ctx.err)
+				return plainMockValue(structure.GetOrZero(rootType))
+			},
+			"DiveIntoSchema": func(renderer *SchemaRenderer, total *mockTotal) any {
+				structure := make(map[string]any)
+				require.True(t, renderer.diveIntoSchema(schema, rootType, structure, createVisitedMap(), 0, total))
+				return structure[rootType]
+			},
+		} {
+			t.Run(name+"/"+function, func(t *testing.T) {
+				total := newMockTotal(MockGenerationOptions{}, false)
+				whole := render(emptyDictionarySchemaRenderer(1), total)
+				require.False(t, total.full())
+				require.Greater(t, wholeMockValueBytes(whole), 2*limit)
+
+				total = newMockTotal(MockGenerationOptions{}, false)
+				total.limit = limit
+				short := render(emptyDictionarySchemaRenderer(1), total)
+				require.True(t, total.full())
+				size := wholeMockValueBytes(short)
+				assert.Greater(t, size, limit/4)
+				assert.Less(t, size, 2*limit)
+
+				encoded, err := json.Marshal(short)
+				require.NoError(t, err)
+				if name == "repeated references" {
+					// every property is still there.
+					assert.Len(t, short, 10)
+					assert.Contains(t, string(encoded), mockTooLargePlaceholder)
+				} else {
+					list := short.(map[string]any)["list"].([]any)
+					assert.NotEmpty(t, list)
+					assert.Less(t, len(list), 100)
+				}
+			})
+		}
+	}
+}
+
+func TestSchemaRenderer_BestEffortConstIsCutShort(t *testing.T) {
+	t.Parallel()
+
+	ctx := newMockRenderContextWithBudgets(emptyDictionarySchemaRenderer(1), false)
+	ctx.total.limit = 100
+	structure := newMockObject()
+	require.True(t, ctx.diveIntoSchema(getSchema([]byte("const: [1, 2, 3, 4, 5, 6, 7, 8]")), rootType, structure, 0))
+	list := structure.GetOrZero(rootType).([]any)
+	assert.Equal(t, mockConstNumber("1"), list[0])
+	assert.Equal(t, mockTooLargePlaceholder, list[7])
+}
+
+func TestNewMockTotal_Limits(t *testing.T) {
+	t.Parallel()
+
+	limit := func(maxMockBytes int, enforceBudgets bool) int {
+		renderer := emptyDictionarySchemaRenderer(1)
+		renderer.SetMockGenerationOptions(MockGenerationOptions{MaxMockBytes: maxMockBytes})
+		return newMockRenderContextWithBudgets(renderer, enforceBudgets).total.limit
+	}
+	assert.Equal(t, maxMockGrowth*DefaultMaxMockBytes, limit(0, true))
+	assert.Equal(t, maxMockGrowth*1000, limit(1000, true))
+	assert.Equal(t, maxBestEffortMockGrowth*DefaultMaxMockBytes, limit(0, false))
+	assert.Equal(t, maxBestEffortMockGrowth*DefaultMaxMockBytes, limit(1000, false), "a small budget is not enforced here")
+	assert.Equal(t, maxBestEffortMockGrowth*2*DefaultMaxMockBytes, limit(2*DefaultMaxMockBytes, false))
+	assert.Greater(t, limit(math.MaxInt, true), math.MaxInt/2)
+}
+
+// Nine repeats inside one another, 32 of each, are 35 trillion.
+func TestSchemaRenderer_NestedPatternRepeatsAreBounded(t *testing.T) {
+	t.Parallel()
+
+	for _, pattern := range []string{
+		"((((((((a*b)*c)*d)*e)*f)*g)*h)*i)*",
+		"((((((((a+b)+c)+d)+e)+f)+g)+h)+i)+",
+		"(((((((((^)*^)*^)*^)*^)*^)*^)*^)*^)*", // nothing at all, many times over
+	} {
+		value := renderStringSchema(t, emptyDictionarySchemaRenderer(1), "type: string\npattern: '"+pattern+"'")
+		assert.Regexp(t, regexp.MustCompile("^(?:"+pattern+")$"), value)
+	}
+}
+
+func TestPatternRepeatBudget(t *testing.T) {
+	t.Parallel()
+
+	for pattern, want := range map[string]int{
+		// ordinary patterns have all the repeats they always had.
+		"^[a-z]+(-[a-z0-9]+)*$":                    32,
+		"^([a-z]+(\\.[a-z]+)*/)*[a-z]+$":           32,
+		"^(a|b{2,5}|c{1000})?$":                    32,
+		"((((a*b)*c)*d)*e)*":                       8,
+		"((((((((a*b)*c)*d)*e)*f)*g)*h)*i)*":       2,
+		strings.Repeat("a", maxPatternSteps):       32,
+		"(a{100}b){1,2}" + strings.Repeat("c", 10): 32,
+	} {
+		got, steps, err := patternRepeatBudget(pattern, 32)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, pattern[:min(len(pattern), 50)])
+		assert.LessOrEqual(t, steps, maxPatternSteps)
+	}
+
+	got, _, err := patternRepeatBudget("a*", math.MaxInt)
+	require.NoError(t, err)
+	assert.Equal(t, maxPatternSteps, got)
+
+	// too much with no repeats of its own choosing, and one that cannot be read, give a word instead.
+	for _, pattern := range []string{strings.Repeat("a{1000}", 300), "("} {
+		_, _, err = patternRepeatBudget(pattern, 32)
+		require.Error(t, err)
+		assert.Len(t, renderStringSchema(t, emptyDictionarySchemaRenderer(1), "type: string\nminLength: 9\npattern: '"+pattern+"'"), 9)
+	}
 }
 
 func emptyDictionarySchemaRenderer(seed int64) *SchemaRenderer {
@@ -1052,4 +1235,57 @@ func int64Ptr(v int64) *int64 {
 
 func float64Ptr(v float64) *float64 {
 	return &v
+}
+
+// A member that comes to nothing used to be remembered as the member before it. It then brought that value into every
+// other place it was used, without its size.
+func TestMockGenerator_EmptyAllOfMemberStaysEmpty(t *testing.T) {
+	t.Parallel()
+
+	schema := getSchema([]byte(`type: object
+properties:
+  whole:
+    allOf:
+      - {type: object, properties: {name: {type: string, example: a name}}}
+      - &nothing {description: nothing}
+  empty:
+    allOf: [*nothing]`))
+	mock, err := NewMockGenerator(JSON).GenerateMock(schema, "")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"whole": {"name": "a name"}, "empty": {}}`, string(mock))
+}
+
+// An example is cheap, but not free: a list of a billion empty ones would take all the memory there is.
+func TestSchemaRenderer_EveryExampleCounts(t *testing.T) {
+	t.Parallel()
+
+	ctx := newMockRenderContextWithBudgets(emptyDictionarySchemaRenderer(1), false)
+	ctx.total.limit = 1 << 16
+	structure := newMockObject()
+	schema := getSchema([]byte("type: array\nminItems: 1000000000\nitems: {example: {}}"))
+	require.True(t, ctx.diveIntoSchema(schema, rootType, structure, 0))
+	assert.LessOrEqual(t, len(structure.GetOrZero(rootType).([]any)), ctx.total.limit/mockNodeBytes)
+}
+
+// The generator panics when a pattern matches no character it would print.
+func TestSchemaRenderer_PatternWithNothingToPrint(t *testing.T) {
+	t.Parallel()
+
+	value := renderStringSchema(t, emptyDictionarySchemaRenderer(1), "type: string\nminLength: 9\npattern: '^[^\\x00-\\x7F]+$'")
+	assert.Len(t, value, 9)
+}
+
+// Each pattern is within its own bound, and a list of a million of them was still hours of work.
+func TestSchemaRenderer_PatternsTogetherAreBounded(t *testing.T) {
+	t.Parallel()
+
+	schema := getSchema([]byte("type: array\nminItems: 1000\nitems: {type: string, pattern: '" + strings.Repeat("a{1000}", 20) + "'}"))
+	total := newMockTotal(MockGenerationOptions{}, false)
+	structure := make(map[string]any)
+	require.True(t, emptyDictionarySchemaRenderer(1).diveIntoSchema(schema, rootType, structure, createVisitedMap(), 0, total))
+	list := structure[rootType].([]any)
+	require.Len(t, list, 1000)
+	assert.True(t, strings.HasPrefix(list[0].(string), "aaaa"))
+	assert.False(t, strings.HasPrefix(list[999].(string), "aaaa"), "it is a word by now")
+	assert.LessOrEqual(t, total.steps, maxMockPatternSteps+maxPatternSteps)
 }

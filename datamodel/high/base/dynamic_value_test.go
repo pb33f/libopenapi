@@ -12,6 +12,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel/low"
 	lowbase "github.com/pb33f/libopenapi/datamodel/low/base"
 	"github.com/pb33f/libopenapi/index"
+	"github.com/pb33f/libopenapi/utils"
 	"github.com/pb33f/testify/assert"
 )
 
@@ -317,4 +318,65 @@ func TestDynamicValue_MarshalYAMLInline_PtrNotRenderableInline(t *testing.T) {
 	bits, _ := yaml.Marshal(result)
 	assert.Contains(t, string(bits), "name: test")
 	assert.Contains(t, string(bits), "value: 42")
+}
+
+// nestedRefItems builds a schema whose items are a $ref with more items beside it, and so on, depth times.
+func nestedRefItems(t *testing.T, depth int) *SchemaProxy {
+	t.Helper()
+	schema := "{type: string}"
+	for range depth {
+		schema = "{$ref: '#/components/schemas/Leaf', items: " + schema + "}"
+	}
+	var root yaml.Node
+	assert.NoError(t, yaml.Unmarshal([]byte("components: {schemas: {Leaf: {type: array}, Root: "+schema+"}}"), &root))
+	config := index.CreateOpenAPIIndexConfig()
+	config.TransformSiblingRefs = true
+	idx := index.NewSpecIndexWithConfig(&root, config)
+
+	lowProxy := new(lowbase.SchemaProxy)
+	_, schemas := utils.FindKeyNodeTop("schemas", root.Content[0].Content[1].Content)
+	_, node := utils.FindKeyNodeTop("Root", schemas.Content)
+	assert.NoError(t, lowProxy.Build(context.Background(), nil, node, idx))
+	return NewSchemaProxy(&low.NodeReference[*lowbase.SchemaProxy]{Value: lowProxy, ValueNode: node})
+}
+
+// Rendering inline used to be remembered, so every later render of the same model did the inline work again at each
+// level of nesting, twice over: 2^depth renders. Allocations stand in for the work, so this does not depend on speed.
+func TestDynamicValue_InlineRenderIsNotRemembered_Work(t *testing.T) {
+	work := func(depth int, render func(*SchemaProxy) (any, error)) float64 {
+		proxy := nestedRefItems(t, depth)
+		_, err := proxy.MarshalYAMLInline()
+		assert.NoError(t, err)
+		return testing.AllocsPerRun(1, func() { _, _ = render(proxy) })
+	}
+	for name, render := range map[string]func(*SchemaProxy) (any, error){
+		"inline": (*SchemaProxy).MarshalYAMLInline,
+		"plain":  (*SchemaProxy).MarshalYAML,
+	} {
+		// twice the depth is at most four times the work. It was sixty four times.
+		assert.Less(t, work(12, render), 8*work(6, render), name)
+	}
+}
+
+// Rendering inline used to be remembered, so a plain render that came after lost its references.
+func TestDynamicValue_InlineRenderIsNotRemembered_References(t *testing.T) {
+	dv := &DynamicValue[*SchemaProxy, bool]{A: nestedRefItems(t, 1)}
+	before, err := dv.Render()
+	assert.NoError(t, err)
+	assert.Contains(t, string(before), "$ref")
+
+	inline, err := dv.RenderInline()
+	assert.NoError(t, err)
+	assert.NotContains(t, string(inline), "$ref")
+
+	after, err := yaml.Marshal(dv)
+	assert.NoError(t, err)
+	assert.Equal(t, string(before), string(after))
+}
+
+func TestDynamicValue_RenderInline_Error(t *testing.T) {
+	// a proxy with nothing behind it cannot be rendered inline.
+	rendered, err := (&DynamicValue[*SchemaProxy, bool]{A: CreateSchemaProxyRef("#/nowhere")}).RenderInline()
+	assert.Error(t, err)
+	assert.Nil(t, rendered)
 }

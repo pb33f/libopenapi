@@ -6,8 +6,10 @@ package v2
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/libopenapi/datamodel/low"
@@ -118,4 +120,40 @@ func TestDefinitions_Security_Build_Error(t *testing.T) {
 
 	err = n.Build(context.Background(), nil, idxNode.Content[0], idx)
 	assert.Error(t, err)
+}
+
+// waitForGoroutines waits for the goroutines started since there were before of them to finish. The wait is long
+// enough for any machine, and only a goroutine that never finishes uses it up.
+func waitForGoroutines(t *testing.T, before int) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); runtime.NumGoroutine() > before; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d goroutines were left behind", runtime.NumGoroutine()-before)
+		}
+	}
+}
+
+// One bad definition ends the build. The others being built at the time must still be able to finish.
+func TestDefinitions_Build_Error_LeavesNoGoroutines(t *testing.T) {
+	var yml strings.Builder
+	for i := range 20 {
+		fmt.Fprintf(&yml, "gonna%d:\n  $ref: break\nfine%d:\n  description: ok\n", i, i)
+	}
+	var idxNode yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(yml.String()), &idxNode))
+	idx := index.NewSpecIndex(&idxNode)
+
+	for name, definitions := range map[string]interface {
+		Build(context.Context, *yaml.Node, *yaml.Node, *index.SpecIndex) error
+	}{
+		"parameters": new(ParameterDefinitions),
+		"responses":  new(ResponsesDefinitions),
+		"security":   new(SecurityDefinitions),
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := runtime.NumGoroutine()
+			require.Error(t, definitions.Build(context.Background(), nil, idxNode.Content[0], idx))
+			waitForGoroutines(t, before)
+		})
+	}
 }

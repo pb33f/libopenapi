@@ -500,7 +500,8 @@ properties:
 
 				return mg
 			},
-			expectedMock: `{"active":true,"balance":99.99,"id":123,"name":"John Doe","tags":["tag1","tag2","tag3"]}`,
+			// names are in the order the schema declares its properties, not sorted.
+			expectedMock: `{"id":123,"name":"John Doe","active":true,"balance":99.99,"tags":["tag1","tag2","tag3"]}`,
 		},
 	} {
 		tc := tc

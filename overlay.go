@@ -63,12 +63,19 @@ func NewOverlayDocument(overlayBytes []byte) (*highoverlay.Overlay, error) {
 //
 // The returned OverlayDocument uses the same configuration as the input document.
 func ApplyOverlay(document Document, ov *highoverlay.Overlay) (*OverlayResult, error) {
+	return ApplyOverlayWithContext(gocontext.Background(), document, ov)
+}
+
+// ApplyOverlayWithContext is ApplyOverlay, but applying the overlay stops when ctx is done.
+// Use it with a deadline for an overlay that comes from somebody else, because the paths in
+// one can take hours to run.
+func ApplyOverlayWithContext(ctx gocontext.Context, document Document, ov *highoverlay.Overlay) (*OverlayResult, error) {
 	specBytes := document.GetSpecInfo().SpecBytes
 	if specBytes == nil {
 		return nil, overlay.ErrNoTargetDocument
 	}
 
-	result, err := overlay.Apply(*specBytes, ov)
+	result, err := overlay.ApplyWithContext(ctx, *specBytes, ov)
 	if err != nil {
 		return nil, err
 	}
@@ -90,11 +97,17 @@ func ApplyOverlay(document Document, ov *highoverlay.Overlay) (*OverlayResult, e
 //
 // The returned OverlayDocument uses the same configuration as the input document.
 func ApplyOverlayFromBytes(document Document, overlayBytes []byte) (*OverlayResult, error) {
+	return ApplyOverlayFromBytesWithContext(gocontext.Background(), document, overlayBytes)
+}
+
+// ApplyOverlayFromBytesWithContext is ApplyOverlayFromBytes, but applying the overlay stops
+// when ctx is done. See ApplyOverlayWithContext.
+func ApplyOverlayFromBytesWithContext(ctx gocontext.Context, document Document, overlayBytes []byte) (*OverlayResult, error) {
 	ov, err := NewOverlayDocument(overlayBytes)
 	if err != nil {
 		return nil, err
 	}
-	return ApplyOverlay(document, ov)
+	return ApplyOverlayWithContext(ctx, document, ov)
 }
 
 // ApplyOverlayToSpecBytes applies the overlay to the target document bytes.
@@ -102,7 +115,13 @@ func ApplyOverlayFromBytes(document Document, overlayBytes []byte) (*OverlayResu
 //
 // The returned OverlayDocument uses a default document configuration.
 func ApplyOverlayToSpecBytes(docBytes []byte, ov *highoverlay.Overlay) (*OverlayResult, error) {
-	return applyOverlayToBytesWithConfig(docBytes, ov, nil)
+	return ApplyOverlayToSpecBytesWithContext(gocontext.Background(), docBytes, ov)
+}
+
+// ApplyOverlayToSpecBytesWithContext is ApplyOverlayToSpecBytes, but applying the overlay
+// stops when ctx is done. See ApplyOverlayWithContext.
+func ApplyOverlayToSpecBytesWithContext(ctx gocontext.Context, docBytes []byte, ov *highoverlay.Overlay) (*OverlayResult, error) {
+	return applyOverlayToBytesWithConfig(ctx, docBytes, ov, nil)
 }
 
 // ApplyOverlayFromBytesToSpecBytes applies an overlay to target document bytes,
@@ -111,17 +130,23 @@ func ApplyOverlayToSpecBytes(docBytes []byte, ov *highoverlay.Overlay) (*Overlay
 //
 // The returned OverlayDocument uses a default document configuration.
 func ApplyOverlayFromBytesToSpecBytes(docBytes, overlayBytes []byte) (*OverlayResult, error) {
+	return ApplyOverlayFromBytesToSpecBytesWithContext(gocontext.Background(), docBytes, overlayBytes)
+}
+
+// ApplyOverlayFromBytesToSpecBytesWithContext is ApplyOverlayFromBytesToSpecBytes, but
+// applying the overlay stops when ctx is done. See ApplyOverlayWithContext.
+func ApplyOverlayFromBytesToSpecBytesWithContext(ctx gocontext.Context, docBytes, overlayBytes []byte) (*OverlayResult, error) {
 	ov, err := NewOverlayDocument(overlayBytes)
 	if err != nil {
 		return nil, err
 	}
-	return applyOverlayToBytesWithConfig(docBytes, ov, nil)
+	return applyOverlayToBytesWithConfig(ctx, docBytes, ov, nil)
 }
 
 // applyOverlayToBytesWithConfig is the internal function that applies the overlay to bytes
 // and creates a Document with the specified configuration (nil for default).
-func applyOverlayToBytesWithConfig(targetBytes []byte, ov *highoverlay.Overlay, config *datamodel.DocumentConfiguration) (*OverlayResult, error) {
-	result, err := overlay.Apply(targetBytes, ov)
+func applyOverlayToBytesWithConfig(ctx gocontext.Context, targetBytes []byte, ov *highoverlay.Overlay, config *datamodel.DocumentConfiguration) (*OverlayResult, error) {
+	result, err := overlay.ApplyWithContext(ctx, targetBytes, ov)
 	if err != nil {
 		return nil, err
 	}

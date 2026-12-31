@@ -4,6 +4,8 @@
 package overlay
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"github.com/pb33f/go-yaml"
 	"github.com/pb33f/jsonpath/pkg/jsonpath"
@@ -15,7 +17,16 @@ import (
 
 // Apply applies the given overlay to the target document bytes.
 // It returns the modified document bytes and any warnings encountered.
+//
+// There is no limit to how long the paths in the overlay can take. Use ApplyWithContext
+// for an overlay that comes from somebody else.
 func Apply(targetBytes []byte, overlay *highoverlay.Overlay) (*Result, error) {
+	return ApplyWithContext(context.Background(), targetBytes, overlay)
+}
+
+// ApplyWithContext is Apply, but it stops when ctx is done. The error then wraps the
+// one from ctx, for example context.DeadlineExceeded, and there is no result.
+func ApplyWithContext(ctx context.Context, targetBytes []byte, overlay *highoverlay.Overlay) (*Result, error) {
 	if overlay == nil {
 		return nil, ErrInvalidOverlay
 	}
@@ -39,6 +50,9 @@ func Apply(targetBytes []byte, overlay *highoverlay.Overlay) (*Result, error) {
 
 	var warnings []*Warning
 	for _, original := range overlay.Actions {
+		if err := ctx.Err(); err != nil {
+			return nil, &OverlayError{Action: original, Cause: err}
+		}
 		action, err := resolveAction(overlay, original)
 		if err != nil {
 			return nil, &OverlayError{Action: original, Cause: err}
@@ -48,7 +62,7 @@ func Apply(targetBytes []byte, overlay *highoverlay.Overlay) (*Result, error) {
 			parentIdxStale = false
 		}
 
-		actionWarnings, err := applyAction(&rootNode, action, parentIdx)
+		actionWarnings, err := applyAction(ctx, &rootNode, action, parentIdx)
 		if err != nil {
 			return nil, &OverlayError{Action: original, Cause: err}
 		}
@@ -73,6 +87,9 @@ func Apply(targetBytes []byte, overlay *highoverlay.Overlay) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, &OverlayError{Cause: err}
+	}
 
 	return &Result{
 		Bytes:    resultBytes,
@@ -80,7 +97,7 @@ func Apply(targetBytes []byte, overlay *highoverlay.Overlay) (*Result, error) {
 	}, nil
 }
 
-func applyAction(root *yaml.Node, action *highoverlay.Action, parentIdx parentIndex) ([]*Warning, error) {
+func applyAction(ctx context.Context, root *yaml.Node, action *highoverlay.Action, parentIdx parentIndex) ([]*Warning, error) {
 	var warnings []*Warning
 
 	path, err := jsonpath.NewPath(action.Target, config.WithPropertyNameExtension(), config.WithLazyContextTracking())
@@ -88,7 +105,10 @@ func applyAction(root *yaml.Node, action *highoverlay.Action, parentIdx parentIn
 		return nil, ErrInvalidJSONPath
 	}
 
-	nodes := path.Query(root)
+	nodes, err := path.QueryContext(ctx, root)
+	if err != nil {
+		return nil, err
+	}
 
 	if len(nodes) == 0 {
 		warnings = append(warnings, &Warning{
@@ -101,8 +121,7 @@ func applyAction(root *yaml.Node, action *highoverlay.Action, parentIdx parentIn
 
 	// Removal takes precedence. When copy and update coexist, neither applies.
 	if action.Remove {
-		applyRemoveAction(parentIdx, nodes)
-		return warnings, nil
+		return warnings, applyRemoveAction(ctx, parentIdx, nodes)
 	}
 	if action.Update != nil && action.Copy != "" {
 		return append(warnings, &Warning{
@@ -112,7 +131,7 @@ func applyAction(root *yaml.Node, action *highoverlay.Action, parentIdx parentIn
 		}), nil
 	}
 	if action.Copy != "" {
-		return applyCopyAction(root, nodes, action.Copy)
+		return applyCopyAction(ctx, root, nodes, action.Copy)
 	}
 	if action.Update != nil && !action.Update.IsZero() {
 		if err := validateTargets(nodes); err != nil {
@@ -122,7 +141,7 @@ func applyAction(root *yaml.Node, action *highoverlay.Action, parentIdx parentIn
 		if err != nil {
 			return nil, err
 		}
-		if err := applyUpdateAction(nodes, update); err != nil {
+		if err := applyUpdateAction(ctx, nodes, update); err != nil {
 			return nil, err
 		}
 	}
@@ -130,7 +149,7 @@ func applyAction(root *yaml.Node, action *highoverlay.Action, parentIdx parentIn
 	return warnings, nil
 }
 
-func applyCopyAction(root *yaml.Node, targetNodes []*yaml.Node, copyPath string) ([]*Warning, error) {
+func applyCopyAction(ctx context.Context, root *yaml.Node, targetNodes []*yaml.Node, copyPath string) ([]*Warning, error) {
 	var warnings []*Warning
 
 	path, err := jsonpath.NewPath(copyPath, config.WithPropertyNameExtension(), config.WithLazyContextTracking())
@@ -138,7 +157,10 @@ func applyCopyAction(root *yaml.Node, targetNodes []*yaml.Node, copyPath string)
 		return nil, ErrInvalidJSONPath
 	}
 
-	sourceNodes := path.Query(root)
+	sourceNodes, err := path.QueryContext(ctx, root)
+	if err != nil {
+		return nil, err
+	}
 
 	// Single-node constraint per spec: copy source must select exactly one node
 	if len(sourceNodes) == 0 {
@@ -153,21 +175,31 @@ func applyCopyAction(root *yaml.Node, targetNodes []*yaml.Node, copyPath string)
 	}
 	// Freeze the source before any target changes; the source may also be a target.
 	sourceNode := utils.CloneYAMLNode(sourceNodes[0])
-	if err := applyUpdateAction(targetNodes, sourceNode); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrCopyTypeMismatch, err)
+	if err := applyUpdateAction(ctx, targetNodes, sourceNode); err != nil {
+		if errors.Is(err, ErrIncompatibleUpdate) {
+			err = fmt.Errorf("%w: %w", ErrCopyTypeMismatch, err)
+		}
+		return nil, err
 	}
 
 	return warnings, nil
 }
 
-func applyRemoveAction(idx parentIndex, nodes []*yaml.Node) {
+func applyRemoveAction(ctx context.Context, idx parentIndex, nodes []*yaml.Node) error {
 	for _, node := range nodes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		removeNode(idx, node)
 	}
+	return nil
 }
 
-func applyUpdateAction(nodes []*yaml.Node, update *yaml.Node) error {
+func applyUpdateAction(ctx context.Context, nodes []*yaml.Node, update *yaml.Node) error {
 	for _, node := range nodes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if node.Kind == yaml.SequenceNode && update.Kind != yaml.SequenceNode {
 			node.Content = append(node.Content, utils.CloneYAMLNode(update))
 			continue

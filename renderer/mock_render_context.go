@@ -29,7 +29,8 @@ type mockRenderContext struct {
 	renderer       *SchemaRenderer
 	options        MockGenerationOptions
 	active         map[mockSchemaKey]int
-	completed      map[mockSchemaCacheKey]any
+	completed      map[mockSchemaCacheKey]mockPart
+	total          *mockTotal
 	enforceBudgets bool
 	nodes          int
 	props          int
@@ -39,35 +40,52 @@ type mockRenderContext struct {
 }
 
 func newMockRenderContext(renderer *SchemaRenderer) *mockRenderContext {
+	return newMockRenderContextWithBudgets(renderer, true)
+}
+
+func newMockRenderContextWithBudgets(renderer *SchemaRenderer, enforceBudgets bool) *mockRenderContext {
 	if renderer == nil {
 		renderer = CreateRendererUsingDefaultDictionary()
 	}
+	options := renderer.effectiveMockGenerationOptions()
 	return &mockRenderContext{
 		renderer:       renderer,
-		options:        renderer.effectiveMockGenerationOptions(),
+		options:        options,
 		active:         make(map[mockSchemaKey]int),
-		completed:      make(map[mockSchemaCacheKey]any),
-		enforceBudgets: true,
+		completed:      make(map[mockSchemaCacheKey]mockPart),
+		total:          newMockTotal(options, enforceBudgets),
+		enforceBudgets: enforceBudgets,
 	}
 }
 
-func (ctx *mockRenderContext) diveIntoSchema(schema *base.Schema, key string, structure map[string]any, depth int) bool {
+// mockObject is an object in a mock value. Its names keep the order they were added in, which is the order the
+// schema declares its properties, so a rendered mock reads as the schema does.
+type mockObject = *orderedmap.Map[string, any]
+
+func newMockObject() mockObject {
+	return orderedmap.New[string, any]()
+}
+
+func (ctx *mockRenderContext) diveIntoSchema(schema *base.Schema, key string, structure mockObject, depth int) bool {
 	if ctx == nil || ctx.err != nil {
 		return false
 	}
 	if schema == nil {
 		return false
 	}
+	if ctx.total.full() {
+		structure.Set(key, mockTooLargePlaceholder)
+		return true
+	}
 	if schema.Example != nil {
-		var example any
-		_ = schema.Example.Decode(&example)
-		structure[key] = example
-		return ctx.noteValue(example)
+		example := ctx.total.example(schema.Example, orderedExampleValue)
+		structure.Set(key, example.value)
+		return ctx.notePart(example) && ctx.grow(mockNodeBytes)
 	}
 	if schema.Const != nil {
 		value, ok := ctx.renderConst(schema.Const, depth, make(map[*yaml.Node]bool))
 		if ok {
-			structure[key] = value
+			structure.Set(key, value)
 		}
 		return ok
 	}
@@ -86,8 +104,9 @@ func (ctx *mockRenderContext) diveIntoSchema(schema *base.Schema, key string, st
 	if !entered {
 		return ok && ctx.err == nil
 	}
+	before := ctx.total.bytes
 	defer func() {
-		ctx.leaveSchema(schemaKey, cacheKey, hasSchemaKey, structure[key])
+		ctx.leaveSchema(schemaKey, cacheKey, hasSchemaKey, mockPart{structure.GetOrZero(key), ctx.total.bytes - before})
 	}()
 
 	if depth > ctx.options.MaxMockDepth {
@@ -95,8 +114,8 @@ func (ctx *mockRenderContext) diveIntoSchema(schema *base.Schema, key string, st
 			ctx.err = &MockGenerationBudgetError{Budget: "depth", Limit: ctx.options.MaxMockDepth, Actual: depth}
 			return false
 		}
-		structure[key] = mockDepthExceededPlaceholder
-		return ctx.noteValue(structure[key])
+		structure.Set(key, mockDepthExceededPlaceholder)
+		return ctx.noteValue(mockDepthExceededPlaceholder)
 	}
 
 	if slices.Contains(schema.Type, stringType) {
@@ -111,7 +130,7 @@ func (ctx *mockRenderContext) diveIntoSchema(schema *base.Schema, key string, st
 	}
 
 	if slices.Contains(schema.Type, booleanType) {
-		structure[key] = true
+		structure.Set(key, true)
 		if !ctx.noteValue(true) {
 			return false
 		}
@@ -135,30 +154,55 @@ func semanticSchemaForTransformedRef(schema *base.Schema) (*base.Schema, error) 
 	return schema.ParentProxy.BuildTransformedRefSemanticSchema(schema)
 }
 
-func (ctx *mockRenderContext) renderString(schema *base.Schema, key string, structure map[string]any) bool {
-	structure[key] = ctx.renderer.renderMockStringValue(schema, key, ctx.options.MaxGeneratedStringBytes)
-	return ctx.noteValue(structure[key])
+func (ctx *mockRenderContext) renderString(schema *base.Schema, key string, structure mockObject) bool {
+	value := ctx.renderer.renderMockStringValue(schema, key, ctx.options.MaxGeneratedStringBytes, ctx.total)
+	structure.Set(key, value)
+	return ctx.notePart(mockPart{value, wholeMockValueBytes(value)})
 }
 
-func (ctx *mockRenderContext) renderNumber(schema *base.Schema, key string, structure map[string]any) bool {
-	structure[key] = ctx.renderer.renderMockNumberValue(schema)
-	return ctx.noteValue(structure[key])
+func (ctx *mockRenderContext) renderNumber(schema *base.Schema, key string, structure mockObject) bool {
+	value := ctx.renderer.renderMockNumberValue(schema)
+	structure.Set(key, value)
+	return ctx.notePart(mockPart{value, wholeMockValueBytes(value)})
 }
 
-func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, structure map[string]any, depth int) bool {
-	propertyMap := make(map[string]any)
+// mergeComposition folds the value a composed schema rendered into the object being built. An object's
+// properties are added in their own order, after those already there; a property named twice keeps its first
+// place and takes the later value. Anything that is not an object is reported back as not merged.
+func (ctx *mockRenderContext) mergeComposition(into mockObject, value any) (merged bool, ok bool) {
+	object, isObject := asMockObject(value)
+	if !isObject {
+		return false, true
+	}
+	for name, child := range object.FromOldest() {
+		if !ctx.noteProperty(name) {
+			return true, false
+		}
+		into.Set(name, child)
+	}
+	return true, true
+}
+
+func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, structure mockObject, depth int) bool {
+	propertyMap := newMockObject()
 	var compositionValue any
 	hasCompositionValue := false
 
 	if schema.Properties != nil {
+		// Properties are rendered in the order the schema declares them, whether every property is rendered or
+		// only the required ones. A required name the schema does not declare follows, in the order required
+		// lists it.
 		checkProps := orderedmap.New[string, *base.SchemaProxy]()
-		if ctx.renderer.disableRequired || len(schema.Required) == 0 {
-			for name, value := range schema.Properties.FromOldest() {
+		everything := ctx.renderer.disableRequired || len(schema.Required) == 0
+		for name, value := range schema.Properties.FromOldest() {
+			if everything || slices.Contains(schema.Required, name) {
 				checkProps.Set(name, value)
 			}
 		}
 		for _, requiredProp := range schema.Required {
-			checkProps.Set(requiredProp, schema.Properties.GetOrZero(requiredProp))
+			if _, declared := checkProps.Get(requiredProp); !declared {
+				checkProps.Set(requiredProp, schema.Properties.GetOrZero(requiredProp))
+			}
 		}
 
 		for propName, propValue := range checkProps.FromOldest() {
@@ -166,7 +210,7 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 				return false
 			}
 			if propValue == nil {
-				propertyMap[propName] = make(map[string]any)
+				propertyMap.Set(propName, newMockObject())
 				continue
 			}
 			propertySchema := propValue.Schema()
@@ -177,23 +221,24 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 					if required {
 						return false
 					}
-					delete(propertyMap, propName)
+					propertyMap.Delete(propName)
 					continue
 				}
 			} else if propValue.IsReference() {
-				propertyMap[propName] = nil
+				propertyMap.Set(propName, nil)
 				if ctx.renderer.onUnresolvedRef != nil {
 					ctx.renderer.onUnresolvedRef(propName, propValue, propValue.GetBuildError())
 				}
 			} else {
-				propertyMap[propName] = make(map[string]any)
+				propertyMap.Set(propName, newMockObject())
 			}
 		}
 	}
 
 	if schema.AllOf != nil {
-		allOfMap := make(map[string]any)
 		for _, allOfSchema := range schema.AllOf {
+			// one for each member, because one that comes to nothing must not be taken for the one before it.
+			allOfMap := newMockObject()
 			allOfCompiled := allOfSchema.Schema()
 			if allOfCompiled == nil {
 				if ctx.renderer.onUnresolvedRef != nil {
@@ -204,15 +249,12 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 			if !ctx.diveIntoSchema(allOfCompiled, allOfType, allOfMap, depth+1) {
 				return false
 			}
-			if value, ok := allOfMap[allOfType]; ok {
-				if m, ok := value.(map[string]any); ok {
-					for k, v := range m {
-						if !ctx.noteProperty(k) {
-							return false
-						}
-						propertyMap[k] = v
-					}
-				} else {
+			if value, ok := allOfMap.Get(allOfType); ok {
+				merged, within := ctx.mergeComposition(propertyMap, value)
+				if !within {
+					return false
+				}
+				if !merged {
 					compositionValue = value
 					hasCompositionValue = true
 				}
@@ -221,9 +263,9 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 	}
 
 	if schema.DependentSchemas != nil {
-		dependentSchemasMap := make(map[string]any)
+		dependentSchemasMap := newMockObject()
 		for k, dependentSchema := range schema.DependentSchemas.FromOldest() {
-			if propertyMap[k] == nil {
+			if propertyMap.GetOrZero(k) == nil {
 				continue
 			}
 			dependentSchemaCompiled := dependentSchema.Schema()
@@ -236,8 +278,17 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 			if !ctx.diveIntoSchema(dependentSchemaCompiled, k, dependentSchemasMap, depth+1) {
 				return false
 			}
-			for i, v := range dependentSchemasMap[k].(map[string]any) {
-				propertyMap[k].(map[string]any)[i] = v
+			target, isObject := asMockObject(propertyMap.GetOrZero(k))
+			dependent, hasObject := asMockObject(dependentSchemasMap.GetOrZero(k))
+			if isObject && hasObject {
+				// the same object can be in the mock in other places, so what is added goes into a copy.
+				extended := newMockObject()
+				for _, object := range []mockObject{target, dependent} {
+					for i, v := range object.FromOldest() {
+						extended.Set(i, v)
+					}
+				}
+				propertyMap.Set(k, extended)
 			}
 		}
 	}
@@ -245,7 +296,7 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 	oneOfSuccess := true
 	for _, oneOfSchema := range schema.OneOf {
 		oneOfSuccess = false
-		oneOfMap := make(map[string]any)
+		oneOfMap := newMockObject()
 		oneOfCompiled := oneOfSchema.Schema()
 		if oneOfCompiled == nil {
 			if ctx.renderer.onUnresolvedRef != nil {
@@ -256,15 +307,12 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 		if !ctx.diveIntoSchema(oneOfCompiled, oneOfType, oneOfMap, depth+1) {
 			continue
 		}
-		if value, ok := oneOfMap[oneOfType]; ok {
-			if m, ok := value.(map[string]any); ok {
-				for k, v := range m {
-					if !ctx.noteProperty(k) {
-						return false
-					}
-					propertyMap[k] = v
-				}
-			} else {
+		if value, ok := oneOfMap.Get(oneOfType); ok {
+			merged, within := ctx.mergeComposition(propertyMap, value)
+			if !within {
+				return false
+			}
+			if !merged {
 				compositionValue = value
 				hasCompositionValue = true
 			}
@@ -279,7 +327,7 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 	anyOfSuccess := true
 	for _, anyOfSchema := range schema.AnyOf {
 		anyOfSuccess = false
-		anyOfMap := make(map[string]any)
+		anyOfMap := newMockObject()
 		anyOfCompiled := anyOfSchema.Schema()
 		if anyOfCompiled == nil {
 			if ctx.renderer.onUnresolvedRef != nil {
@@ -290,15 +338,12 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 		if !ctx.diveIntoSchema(anyOfCompiled, anyOfType, anyOfMap, depth+1) {
 			continue
 		}
-		if value, ok := anyOfMap[anyOfType]; ok {
-			if m, ok := value.(map[string]any); ok {
-				for k, v := range m {
-					if !ctx.noteProperty(k) {
-						return false
-					}
-					propertyMap[k] = v
-				}
-			} else {
+		if value, ok := anyOfMap.Get(anyOfType); ok {
+			merged, within := ctx.mergeComposition(propertyMap, value)
+			if !within {
+				return false
+			}
+			if !merged {
 				compositionValue = value
 				hasCompositionValue = true
 			}
@@ -310,15 +355,15 @@ func (ctx *mockRenderContext) renderObject(schema *base.Schema, key string, stru
 		return false
 	}
 
-	if len(propertyMap) == 0 && hasCompositionValue {
-		structure[key] = compositionValue
+	if propertyMap.Len() == 0 && hasCompositionValue {
+		structure.Set(key, compositionValue)
 		return ctx.noteValue(compositionValue)
 	}
-	structure[key] = propertyMap
+	structure.Set(key, propertyMap)
 	return ctx.noteValue(propertyMap)
 }
 
-func (ctx *mockRenderContext) renderArray(schema *base.Schema, key string, structure map[string]any, depth int) bool {
+func (ctx *mockRenderContext) renderArray(schema *base.Schema, key string, structure mockObject, depth int) bool {
 	itemsSchema := schema.Items
 	if itemsSchema == nil || !itemsSchema.IsA() {
 		return true
@@ -330,8 +375,8 @@ func (ctx *mockRenderContext) renderArray(schema *base.Schema, key string, struc
 	}
 
 	renderedItems := []any{}
-	for i := int64(0); i < minItems; i++ {
-		itemMap := make(map[string]any)
+	for i := int64(0); i < minItems && !ctx.total.full(); i++ {
+		itemMap := newMockObject()
 		itemsSchemaCompiled := itemsSchema.A.Schema()
 		if itemsSchemaCompiled == nil {
 			if ctx.renderer.onUnresolvedRef != nil {
@@ -344,13 +389,14 @@ func (ctx *mockRenderContext) renderArray(schema *base.Schema, key string, struc
 			renderedItems = []any{}
 			break
 		}
-		if multipleItems, ok := itemMap[itemsType].([]any); ok {
-			renderedItems = multipleItems
+		if multipleItems, ok := itemMap.GetOrZero(itemsType).([]any); ok {
+			// clipped, because anything appended to the list must not end up in another that shares it.
+			renderedItems = slices.Clip(multipleItems)
 		} else {
-			renderedItems = append(renderedItems, itemMap[itemsType])
+			renderedItems = append(renderedItems, itemMap.GetOrZero(itemsType))
 		}
 	}
-	structure[key] = renderedItems
+	structure.Set(key, renderedItems)
 	return ctx.noteValue(renderedItems)
 }
 
@@ -363,16 +409,15 @@ func (ctx *mockRenderContext) isObjectSchema(schema *base.Schema) bool {
 		schema.AnyOf != nil
 }
 
-func (ctx *mockRenderContext) enterSchema(schema *base.Schema, key string, structure map[string]any) (mockSchemaKey, mockSchemaCacheKey, bool, bool, bool) {
+func (ctx *mockRenderContext) enterSchema(schema *base.Schema, key string, structure mockObject) (mockSchemaKey, mockSchemaCacheKey, bool, bool, bool) {
 	schemaKey, ok := ctx.schemaKey(schema)
 	if !ok {
 		return mockSchemaKey{}, mockSchemaCacheKey{}, false, true, true
 	}
 	cacheKey := mockSchemaCacheKey{schema: schemaKey, role: mockCacheRole(key)}
 	if cached, found := ctx.completed[cacheKey]; found {
-		copied := copyMockValue(cached)
-		structure[key] = copied
-		_ = ctx.noteValue(copied)
+		structure.Set(key, cached.value)
+		_ = ctx.notePart(cached)
 		return schemaKey, cacheKey, true, false, true
 	}
 	if ctx.active[schemaKey] > 0 {
@@ -385,7 +430,7 @@ func (ctx *mockRenderContext) enterSchema(schema *base.Schema, key string, struc
 	return schemaKey, cacheKey, true, true, true
 }
 
-func (ctx *mockRenderContext) leaveSchema(schemaKey mockSchemaKey, cacheKey mockSchemaCacheKey, hasSchemaKey bool, value any) {
+func (ctx *mockRenderContext) leaveSchema(schemaKey mockSchemaKey, cacheKey mockSchemaCacheKey, hasSchemaKey bool, rendered mockPart) {
 	if !hasSchemaKey {
 		return
 	}
@@ -394,8 +439,8 @@ func (ctx *mockRenderContext) leaveSchema(schemaKey mockSchemaKey, cacheKey mock
 	} else {
 		ctx.active[schemaKey] = count - 1
 	}
-	if ctx.err == nil && value != nil {
-		ctx.completed[cacheKey] = copyMockValue(value)
+	if ctx.err == nil && rendered.value != nil {
+		ctx.completed[cacheKey] = rendered
 	}
 }
 
@@ -425,14 +470,15 @@ func (ctx *mockRenderContext) schemaKey(schema *base.Schema) (mockSchemaKey, boo
 
 func (ctx *mockRenderContext) noteNode() bool {
 	ctx.nodes++
-	return ctx.checkBudget("nodes", ctx.options.MaxMockNodes, ctx.nodes)
+	return ctx.checkBudget("nodes", ctx.options.MaxMockNodes, ctx.nodes) && ctx.grow(mockNodeBytes)
 }
 
 func (ctx *mockRenderContext) noteProperty(name string) bool {
 	ctx.props++
 	ctx.bytes += len(name) + 4
 	return ctx.checkBudget("properties", ctx.options.MaxMockProperties, ctx.props) &&
-		ctx.checkBudget("bytes", ctx.options.MaxMockBytes, ctx.bytes)
+		ctx.checkBudget("bytes", ctx.options.MaxMockBytes, ctx.bytes) &&
+		ctx.grow(len(name)+4)
 }
 
 func (ctx *mockRenderContext) noteRefExpansion() bool {
@@ -440,9 +486,22 @@ func (ctx *mockRenderContext) noteRefExpansion() bool {
 	return ctx.checkBudget("ref expansions", ctx.options.MaxMockRefExpansions, ctx.refs)
 }
 
+// noteValue counts a value that was put together here. Everything inside it has been counted already.
 func (ctx *mockRenderContext) noteValue(value any) bool {
-	ctx.bytes += estimatedMockValueBytes(value)
-	return ctx.checkBudget("bytes", ctx.options.MaxMockBytes, ctx.bytes)
+	return ctx.notePart(mockPart{value, estimatedMockValueBytes(value)})
+}
+
+// notePart counts a value that goes into the mock whole.
+func (ctx *mockRenderContext) notePart(part mockPart) bool {
+	ctx.bytes += estimatedMockValueBytes(part.value)
+	return ctx.checkBudget("bytes", ctx.options.MaxMockBytes, ctx.bytes) && ctx.grow(part.bytes)
+}
+
+// grow adds to the total. With budgets enforced, a mock that is too large is an error. Without, it is cut short:
+// see mockTotal.full.
+func (ctx *mockRenderContext) grow(bytes int) bool {
+	ctx.total.bytes += bytes
+	return ctx.checkBudget("total bytes", ctx.total.limit, ctx.total.bytes)
 }
 
 func (ctx *mockRenderContext) checkBudget(name string, limit int, actual int) bool {
@@ -459,25 +518,6 @@ func (ctx *mockRenderContext) checkBudget(name string, limit int, actual int) bo
 	return false
 }
 
-func copyMockValue(value any) any {
-	switch v := value.(type) {
-	case map[string]any:
-		copied := make(map[string]any, len(v))
-		for key, child := range v {
-			copied[key] = copyMockValue(child)
-		}
-		return copied
-	case []any:
-		copied := make([]any, len(v))
-		for i, child := range v {
-			copied[i] = copyMockValue(child)
-		}
-		return copied
-	default:
-		return value
-	}
-}
-
 func estimatedMockValueBytes(value any) int {
 	switch v := value.(type) {
 	case nil:
@@ -490,6 +530,8 @@ func estimatedMockValueBytes(value any) int {
 		return 2 + len(v)*2
 	case map[string]any:
 		return 2 + len(v)*4
+	case mockObject:
+		return 2 + orderedmap.Len(v)*4
 	case bool:
 		return 5
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:

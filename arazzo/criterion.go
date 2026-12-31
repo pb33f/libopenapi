@@ -4,6 +4,7 @@
 package arazzo
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -56,11 +57,12 @@ func ClearCriterionCaches() {}
 // EvaluateCriterion evaluates a single criterion against an expression context.
 // This standalone function does not use caching. For cached evaluation, use an Engine.
 func EvaluateCriterion(criterion *high.Criterion, exprCtx *expression.Context) (bool, error) {
-	return evaluateCriterionImpl(criterion, exprCtx, nil)
+	return evaluateCriterionImpl(context.Background(), criterion, exprCtx, nil)
 }
 
 // evaluateCriterionImpl is the shared implementation that optionally uses caches.
-func evaluateCriterionImpl(criterion *high.Criterion, exprCtx *expression.Context, caches *criterionCaches) (bool, error) {
+// A JSONPath condition stops being evaluated when ctx is done.
+func evaluateCriterionImpl(ctx context.Context, criterion *high.Criterion, exprCtx *expression.Context, caches *criterionCaches) (bool, error) {
 	effectiveType := criterion.GetEffectiveType()
 
 	switch effectiveType {
@@ -69,7 +71,7 @@ func evaluateCriterionImpl(criterion *high.Criterion, exprCtx *expression.Contex
 	case "regex":
 		return evaluateRegexCriterion(criterion, exprCtx, caches)
 	case "jsonpath":
-		return evaluateJSONPathCriterion(criterion, exprCtx, caches)
+		return evaluateJSONPathCriterion(ctx, criterion, exprCtx, caches)
 	case "xpath":
 		return false, fmt.Errorf("xpath criterion evaluation is not yet supported")
 	default:
@@ -251,7 +253,7 @@ func evaluateRegexCriterion(criterion *high.Criterion, exprCtx *expression.Conte
 	return re.MatchString(valStr), nil
 }
 
-func evaluateJSONPathCriterion(criterion *high.Criterion, exprCtx *expression.Context, caches *criterionCaches) (bool, error) {
+func evaluateJSONPathCriterion(ctx context.Context, criterion *high.Criterion, exprCtx *expression.Context, caches *criterionCaches) (bool, error) {
 	if criterion.Context == "" {
 		return false, fmt.Errorf("jsonpath criterion requires a context expression")
 	}
@@ -277,7 +279,10 @@ func evaluateJSONPathCriterion(criterion *high.Criterion, exprCtx *expression.Co
 		return false, nil
 	}
 
-	matches := path.Query(node)
+	matches, err := path.QueryContext(ctx, node)
+	if err != nil {
+		return false, fmt.Errorf("failed to evaluate jsonpath %q: %w", criterion.Condition, err)
+	}
 	return len(matches) > 0, nil
 }
 

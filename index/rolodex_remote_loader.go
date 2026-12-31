@@ -409,6 +409,15 @@ func (f *RemoteFile) Index(ctx context.Context, config *SpecIndexConfig) (*SpecI
 		// first, we must parse the content of the file,
 		// the check is bypassed, so as long as it's readable, we're good.
 		info, _ := datamodel.ExtractSpecInfoWithDocumentCheck(content, true)
+		// concurrent and recursive opens can expose nodes before indexing. Keep
+		// that tree so that two references to the file lead to the same schema.
+		f.contentLock.Lock()
+		if f.parsed != nil {
+			info.RootNode = f.parsed
+		} else {
+			f.parsed = info.RootNode
+		}
+		f.contentLock.Unlock()
 		if config.SpecInfo == nil {
 			config.SpecInfo = info
 		}

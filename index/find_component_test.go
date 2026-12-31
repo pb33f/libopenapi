@@ -702,3 +702,21 @@ func TestFindComponent_LookupRolodex_NilRolodexFileLogsAndReturnsNil(t *testing.
 	assert.Nil(t, ref)
 	assert.Contains(t, logBuf.String(), "cannot locate file in the rolodex")
 }
+
+// Quotes in an identifier end the name it becomes in a JSONPath, so the rest of it is
+// a path of its own. This one takes longer than the age of the universe.
+func TestFindComponent_IdentifierThatIsAPath(t *testing.T) {
+	var root yaml.Node
+	document := "x: " + strings.Repeat(`{"a":[1,`, 40) + "1" + strings.Repeat("]}", 40)
+	assert.NoError(t, yaml.Unmarshal([]byte(document), &root))
+	found := make(chan *Reference, 1)
+	go func() {
+		found <- FindComponent(context.Background(), &root, "x/a']"+strings.Repeat("..*", 12)+"['b/c", "", nil)
+	}()
+	select {
+	case reference := <-found:
+		assert.Nil(t, reference)
+	case <-time.After(5 * time.Second):
+		t.Fatal("still looking for the component")
+	}
+}

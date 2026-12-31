@@ -146,13 +146,16 @@ func (p *PathItem) Build(ctx context.Context, _, root *yaml.Node, idx *index.Spe
 
 	// all operations have been superficially built,
 	// now we need to build out the operation, we will do this asynchronously for speed.
-	opBuildChan := make(chan struct{})
-	opErrorChan := make(chan error)
+	// each operation reports once, and there is room for all of them, so the ones still being built when an
+	// error ends the build early are not left waiting for somebody to listen.
+	opBuildChan := make(chan struct{}, len(ops))
+	opErrorChan := make(chan error, len(ops))
 
 	buildOpFunc := func(op low.NodeReference[*Operation], ch chan<- struct{}, errCh chan<- error) {
 		er := op.Value.Build(ctx, op.KeyNode, op.ValueNode, idx)
 		if er != nil {
 			errCh <- er
+			return
 		}
 		ch <- struct{}{}
 	}
