@@ -381,6 +381,25 @@ func checkParameterExample(expLeft, expRight low.NodeReference[*yaml.Node], chan
 		expLeft.Value, expRight.Value)
 }
 
+// When an entire list appears or disappears there is nothing to match. Report
+// each parameter in document order so its name, location and breaking status survive.
+func checkOneSidedParameters[T low.SharedParameters](left, right []low.ValueReference[T], changes *[]*Change, component string) {
+	if len(left) > 0 {
+		breaking := BreakingRemoved(component, PropParameters)
+		for _, ref := range left {
+			CreateChange(changes, ObjectRemoved, v3.ParametersLabel,
+				ref.Value.GetName().ValueNode, nil, breaking, ref.Value, nil)
+		}
+	}
+	if len(right) > 0 {
+		breaking := BreakingAdded(component, PropParameters)
+		for _, ref := range right {
+			CreateChange(changes, ObjectAdded, v3.ParametersLabel,
+				nil, ref.Value.GetName().ValueNode, breaking || ref.Value.GetRequired().Value, nil, ref.Value)
+		}
+	}
+}
+
 // Preserve a change of location as an edit for unique names. When the same
 // name occurs in multiple locations, pair each parameter by (in, name) on
 // both sides, including when one of the locations is added or removed.

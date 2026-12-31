@@ -156,11 +156,13 @@ parameters:
 
 	// compare.
 	extChanges := CompareOperations(&lDoc, &rDoc)
-	assert.Equal(t, 1, extChanges.TotalChanges())
-	assert.Len(t, extChanges.GetAllChanges(), 1)
+	assert.Equal(t, 2, extChanges.TotalChanges())
+	assert.Len(t, extChanges.GetAllChanges(), 2)
 	assert.Equal(t, 0, extChanges.TotalBreakingChanges())
-	assert.Equal(t, PropertyAdded, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, ObjectAdded, extChanges.Changes[0].ChangeType)
 	assert.Equal(t, "parameters", extChanges.Changes[0].Property)
+	assert.Equal(t, "jimmy", extChanges.Changes[0].New)
+	assert.Equal(t, "jammy", extChanges.Changes[1].New)
 }
 
 func TestCompareOperations_V2_RemoveParamProperty(t *testing.T) {
@@ -210,11 +212,13 @@ parameters:
 
 	// compare.
 	extChanges := CompareOperations(&rDoc, &lDoc)
-	assert.Equal(t, 1, extChanges.TotalChanges())
-	assert.Len(t, extChanges.GetAllChanges(), 1)
-	assert.Equal(t, 1, extChanges.TotalBreakingChanges())
-	assert.Equal(t, PropertyRemoved, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, 2, extChanges.TotalChanges())
+	assert.Len(t, extChanges.GetAllChanges(), 2)
+	assert.Equal(t, 2, extChanges.TotalBreakingChanges())
+	assert.Equal(t, ObjectRemoved, extChanges.Changes[0].ChangeType)
 	assert.Equal(t, "parameters", extChanges.Changes[0].Property)
+	assert.Equal(t, "jimmy", extChanges.Changes[0].Original)
+	assert.Equal(t, "jammy", extChanges.Changes[1].Original)
 }
 
 func TestCompareOperations_V2_AddParam(t *testing.T) {
@@ -1054,10 +1058,12 @@ parameters:
 
 	// compare.
 	extChanges := CompareOperations(&lDoc, &rDoc)
-	assert.Equal(t, 1, extChanges.TotalChanges())
-	assert.Len(t, extChanges.GetAllChanges(), 1)
-	assert.Equal(t, 1, extChanges.TotalBreakingChanges())
-	assert.Equal(t, PropertyRemoved, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, 2, extChanges.TotalChanges())
+	assert.Len(t, extChanges.GetAllChanges(), 2)
+	assert.Equal(t, 2, extChanges.TotalBreakingChanges())
+	assert.Equal(t, ObjectRemoved, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, "honey", extChanges.Changes[0].Original)
+	assert.Equal(t, "bunny", extChanges.Changes[1].Original)
 }
 
 func TestCompareOperations_V3_AddParams(t *testing.T) {
@@ -1085,10 +1091,12 @@ parameters:
 
 	// compare.
 	extChanges := CompareOperations(&rDoc, &lDoc)
-	assert.Equal(t, 1, extChanges.TotalChanges())
-	assert.Len(t, extChanges.GetAllChanges(), 1)
+	assert.Equal(t, 2, extChanges.TotalChanges())
+	assert.Len(t, extChanges.GetAllChanges(), 2)
 	assert.Equal(t, 0, extChanges.TotalBreakingChanges())
-	assert.Equal(t, PropertyAdded, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, ObjectAdded, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, "honey", extChanges.Changes[0].New)
+	assert.Equal(t, "bunny", extChanges.Changes[1].New)
 }
 
 func TestCompareOperations_V3_ModifyTag(t *testing.T) {

@@ -1122,3 +1122,57 @@ func TestParameterEditsRetainLocation(t *testing.T) {
 		require.ElementsMatch(t, []string{"header", "query"}, []string{rows[0].ParameterIn, rows[1].ParameterIn})
 	}
 }
+
+func TestWholeParameterListChanges(t *testing.T) {
+	const base = `openapi: 3.0.3
+info: {title: Pets, version: "1"}
+paths:
+  /pets:
+    get:
+      responses:
+        '200': {description: ok}
+components:
+  parameters:
+    Cursor: {name: cursor, in: query, schema: {type: string}}
+`
+	const params = "parameters: [{$ref: '#/components/parameters/Cursor'}, {name: cursor, in: header, required: true, schema: {type: string}}]"
+	for _, tc := range []struct {
+		scope string
+		doc   string
+	}{
+		{"operation", strings.Replace(base, "      responses:", "      "+params+"\n      responses:", 1)},
+		{"path", strings.Replace(base, "    get:", "    "+params+"\n    get:", 1)},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			added := compareUsageDocuments(t, base, tc.doc).GetAllChanges()
+			removed := compareUsageDocuments(t, tc.doc, base).GetAllChanges()
+			require.Len(t, added, 2)
+			require.Len(t, removed, 2)
+			for i, location := range []string{"query", "header"} {
+				assert.Equal(t, ObjectAdded, added[i].ChangeType)
+				assert.Equal(t, "cursor", added[i].New)
+				assert.Equal(t, location, added[i].ParameterIn)
+				assert.IsType(t, &v3.Parameter{}, added[i].NewObject)
+				assert.Equal(t, location == "header", added[i].Breaking)
+
+				assert.Equal(t, ObjectRemoved, removed[i].ChangeType)
+				assert.Equal(t, "cursor", removed[i].Original)
+				assert.Equal(t, location, removed[i].ParameterIn)
+				assert.IsType(t, &v3.Parameter{}, removed[i].OriginalObject)
+				assert.True(t, removed[i].Breaking)
+			}
+
+			rules := new(BreakingRulesConfig)
+			rules.Merge(GenerateDefaultBreakingRules())
+			if tc.scope == "operation" {
+				rules.Merge(&BreakingRulesConfig{Operation: &OperationRules{Parameters: rule(true, false, false)}})
+			} else {
+				rules.Merge(&BreakingRulesConfig{PathItem: &PathItemRules{Parameters: rule(true, false, false)}})
+			}
+			SetActiveBreakingRulesConfig(rules)
+			defer ResetActiveBreakingRulesConfig()
+			assert.Equal(t, 2, compareUsageDocuments(t, base, tc.doc).TotalBreakingChanges())
+			assert.Equal(t, 0, compareUsageDocuments(t, tc.doc, base).TotalBreakingChanges())
+		})
+	}
+}

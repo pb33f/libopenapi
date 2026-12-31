@@ -280,10 +280,12 @@ parameters:
 
 	// compare.
 	extChanges := ComparePathItems(&lDoc, &rDoc)
-	assert.Equal(t, 1, extChanges.TotalChanges())
+	assert.Equal(t, 3, extChanges.TotalChanges())
 	assert.Equal(t, 0, extChanges.TotalBreakingChanges())
-	assert.Equal(t, PropertyAdded, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, ObjectAdded, extChanges.Changes[0].ChangeType)
 	assert.Equal(t, v3.ParametersLabel, extChanges.Changes[0].Property)
+	assert.Equal(t, "cake", extChanges.Changes[0].New)
+	assert.Equal(t, "melody", extChanges.Changes[2].New)
 }
 
 func TestComparePathItem_V2_RemoveParametersToPath(t *testing.T) {
@@ -314,8 +316,11 @@ parameters:
 
 	// compare.
 	extChanges := ComparePathItems(&lDoc, &rDoc)
-	assert.Equal(t, 1, extChanges.TotalChanges())
-	assert.Equal(t, 1, extChanges.TotalBreakingChanges())
+	assert.Equal(t, 3, extChanges.TotalChanges())
+	assert.Equal(t, 3, extChanges.TotalBreakingChanges())
+	assert.Equal(t, ObjectRemoved, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, "cake", extChanges.Changes[0].Original)
+	assert.Equal(t, "melody", extChanges.Changes[2].Original)
 }
 
 func TestComparePathItem_V2_AddMethods(t *testing.T) {
@@ -657,8 +662,9 @@ parameters:
 	assert.Equal(t, 1, extChanges.TotalChanges())
 	assert.Len(t, extChanges.GetAllChanges(), 1)
 	assert.Equal(t, 0, extChanges.TotalBreakingChanges())
-	assert.Equal(t, PropertyAdded, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, ObjectAdded, extChanges.Changes[0].ChangeType)
 	assert.Equal(t, v3.ParametersLabel, extChanges.Changes[0].Property)
+	assert.Equal(t, "head", extChanges.Changes[0].ParameterIn)
 }
 
 func TestComparePathItem_V3_RemoveParams(t *testing.T) {
@@ -685,8 +691,9 @@ parameters:
 	assert.Equal(t, 1, extChanges.TotalChanges())
 	assert.Len(t, extChanges.GetAllChanges(), 1)
 	assert.Equal(t, 1, extChanges.TotalBreakingChanges())
-	assert.Equal(t, PropertyRemoved, extChanges.Changes[0].ChangeType)
+	assert.Equal(t, ObjectRemoved, extChanges.Changes[0].ChangeType)
 	assert.Equal(t, v3.ParametersLabel, extChanges.Changes[0].Property)
+	assert.Equal(t, "head", extChanges.Changes[0].ParameterIn)
 }
 
 func TestComparePathItem_V3_AddMethods(t *testing.T) {
