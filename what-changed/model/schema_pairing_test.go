@@ -245,10 +245,16 @@ func TestCompositionScoringIsBoundedByWork(t *testing.T) {
 		limited := &documentScores{limit: 5_000}
 		compareDocuments(l, r, ComparisonOptions{}, limited)
 		require.False(t, limited.within(0))
-		inOrder, err := json.Marshal(compareDocuments(l, r, ComparisonOptions{}, nil))
-		require.NoError(t, err)
-		again, err := json.Marshal(compareDocumentsWithin(l, r, ComparisonOptions{}, 5_000))
-		require.NoError(t, err)
-		require.JSONEq(t, string(inOrder), string(again))
+		// Schemas that were added or removed are listed in no set order.
+		edits := func(changes *DocumentChanges) (list []string) {
+			for _, change := range changes.GetAllChanges() {
+				edit, err := json.Marshal(change)
+				require.NoError(t, err)
+				list = append(list, string(edit))
+			}
+			return list
+		}
+		require.ElementsMatch(t, edits(compareDocuments(l, r, ComparisonOptions{}, nil)),
+			edits(compareDocumentsWithin(l, r, ComparisonOptions{}, 5_000)))
 	})
 }
