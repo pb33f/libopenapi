@@ -342,33 +342,12 @@ func (d documentComparison) compareSwaggerPathItem(lPath, rPath *v2.PathItem, ch
 	}
 
 	// parameters
-	if !lPath.Parameters.IsEmpty() && !rPath.Parameters.IsEmpty() {
-		lParams := lPath.Parameters.Value
-		rParams := rPath.Parameters.Value
+	lParams, rParams := lPath.Parameters.Value, rPath.Parameters.Value
+	if len(lParams) > 0 && len(rParams) > 0 {
 		lp, rp := extractV2ParametersIntoInterface(lParams, rParams)
 		d.checkParameters(lp, rp, changes, pc)
-	}
-	if !lPath.Parameters.IsEmpty() && rPath.Parameters.IsEmpty() {
-		CreateChange(changes, PropertyRemoved, v3.ParametersLabel,
-			lPath.Parameters.ValueNode, nil, BreakingRemoved(CompPathItem, PropParameters), lPath.Parameters.Value,
-			nil)
-	}
-	if lPath.Parameters.IsEmpty() && !rPath.Parameters.IsEmpty() {
-		// Check configurable breaking rules first
-		breaking := BreakingAdded(CompPathItem, PropParameters)
-		// If config says not breaking, fall back to semantic check (required params are breaking)
-		if !breaking {
-			for i := range rPath.Parameters.Value {
-				param := rPath.Parameters.Value[i].Value
-				if param.Required.Value {
-					breaking = true
-					break
-				}
-			}
-		}
-		CreateChange(changes, PropertyAdded, v3.ParametersLabel,
-			nil, rPath.Parameters.ValueNode, breaking, nil,
-			rPath.Parameters.Value)
+	} else {
+		checkOneSidedParameters(lParams, rParams, changes, CompPathItem)
 	}
 
 	// collect up operations changes.
@@ -664,34 +643,12 @@ func (d documentComparison) compareOpenAPIPathItem(lPath, rPath *v3.PathItem, ch
 	pc.ServerChanges = checkServers(lPath.Servers, rPath.Servers, CompPathItem, PropServers)
 
 	// parameters
-	if !lPath.Parameters.IsEmpty() && !rPath.Parameters.IsEmpty() {
-		lParams := lPath.Parameters.Value
-		rParams := rPath.Parameters.Value
+	lParams, rParams := lPath.Parameters.Value, rPath.Parameters.Value
+	if len(lParams) > 0 && len(rParams) > 0 {
 		lp, rp := extractV3ParametersIntoInterface(lParams, rParams)
 		d.checkParameters(lp, rp, changes, pc)
-	}
-
-	if !lPath.Parameters.IsEmpty() && rPath.Parameters.IsEmpty() {
-		CreateChange(changes, PropertyRemoved, v3.ParametersLabel,
-			lPath.Parameters.ValueNode, nil, BreakingRemoved(CompPathItem, PropParameters), lPath.Parameters.Value,
-			nil)
-	}
-	if lPath.Parameters.IsEmpty() && !rPath.Parameters.IsEmpty() {
-		// Check configurable breaking rules first
-		breaking := BreakingAdded(CompPathItem, PropParameters)
-		// If config says not breaking, fall back to semantic check (required params are breaking)
-		if !breaking {
-			for i := range rPath.Parameters.Value {
-				param := rPath.Parameters.Value[i].Value
-				if param.Required.Value {
-					breaking = true
-					break
-				}
-			}
-		}
-		CreateChange(changes, PropertyAdded, v3.ParametersLabel,
-			nil, rPath.Parameters.ValueNode, breaking, nil,
-			rPath.Parameters.Value)
+	} else {
+		checkOneSidedParameters(lParams, rParams, changes, CompPathItem)
 	}
 
 	// collect up operations changes.

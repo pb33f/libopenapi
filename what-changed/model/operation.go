@@ -223,12 +223,8 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 		d.compareSharedOperationObjects(lOperation, rOperation, &changes, oc)
 
 		// parameters
-		lParamsUntyped := lOperation.GetParameters()
-		rParamsUntyped := rOperation.GetParameters()
-		if !lParamsUntyped.IsEmpty() && !rParamsUntyped.IsEmpty() {
-			lParams := lParamsUntyped.Value.([]low.ValueReference[*v2.Parameter])
-			rParams := rParamsUntyped.Value.([]low.ValueReference[*v2.Parameter])
-
+		lParams, rParams := lOperation.Parameters.Value, rOperation.Parameters.Value
+		if len(lParams) > 0 && len(rParams) > 0 {
 			lRefs, rRefs := parameterIndexes(lParams, rParams)
 			var paramChanges []*ParameterChanges
 			for n := range lRefs {
@@ -256,23 +252,8 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 				}
 			}
 			oc.ParameterChanges = paramChanges
-		}
-		if !lParamsUntyped.IsEmpty() && rParamsUntyped.IsEmpty() {
-			CreateChange(&changes, PropertyRemoved, v3.ParametersLabel,
-				lParamsUntyped.ValueNode, nil, true, lParamsUntyped.Value,
-				nil)
-		}
-		if lParamsUntyped.IsEmpty() && !rParamsUntyped.IsEmpty() {
-			rParams := rParamsUntyped.Value.([]low.ValueReference[*v2.Parameter])
-			breaking := false
-			for i := range rParams {
-				if rParams[i].Value.Required.Value {
-					breaking = true
-				}
-			}
-			CreateChange(&changes, PropertyAdded, v3.ParametersLabel,
-				nil, rParamsUntyped.ValueNode, breaking, nil,
-				rParamsUntyped.Value)
+		} else {
+			checkOneSidedParameters(lParams, rParams, &changes, CompOperation)
 		}
 
 		// security
@@ -317,12 +298,8 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 		d.compareSharedOperationObjects(lOperation, rOperation, &changes, oc)
 
 		// parameters
-		lParamsUntyped := lOperation.GetParameters()
-		rParamsUntyped := rOperation.GetParameters()
-		if !lParamsUntyped.IsEmpty() && !rParamsUntyped.IsEmpty() {
-			lParams := lParamsUntyped.Value.([]low.ValueReference[*v3.Parameter])
-			rParams := rParamsUntyped.Value.([]low.ValueReference[*v3.Parameter])
-
+		lParams, rParams := lOperation.Parameters.Value, rOperation.Parameters.Value
+		if len(lParams) > 0 && len(rParams) > 0 {
 			lRefs, rRefs := parameterIndexes(lParams, rParams)
 			var paramChanges []*ParameterChanges
 			for n := range lRefs {
@@ -356,28 +333,8 @@ func (d documentComparison) compareOperations(l, r any) *OperationChanges {
 				}
 			}
 			oc.ParameterChanges = paramChanges
-		}
-		if !lParamsUntyped.IsEmpty() && rParamsUntyped.IsEmpty() {
-			CreateChange(&changes, PropertyRemoved, v3.ParametersLabel,
-				lParamsUntyped.ValueNode, nil, BreakingRemoved(CompOperation, PropParameters), lParamsUntyped.Value,
-				nil)
-		}
-		if lParamsUntyped.IsEmpty() && !rParamsUntyped.IsEmpty() {
-			rParams := rParamsUntyped.Value.([]low.ValueReference[*v3.Parameter])
-			// Check configurable breaking rules first
-			breaking := BreakingAdded(CompOperation, PropParameters)
-			// If config doesn't say breaking, fall back to semantic check (required parameter)
-			if !breaking {
-				for i := range rParams {
-					if rParams[i].Value.Required.Value {
-						breaking = true
-						break
-					}
-				}
-			}
-			CreateChange(&changes, PropertyAdded, v3.ParametersLabel,
-				nil, rParamsUntyped.ValueNode, breaking, nil,
-				rParamsUntyped.Value)
+		} else {
+			checkOneSidedParameters(lParams, rParams, &changes, CompOperation)
 		}
 
 		// security
