@@ -972,6 +972,14 @@ func TestCalcSizeAsString(t *testing.T) {
 	assert.Equal(t, "1.98 KB", HumanFileSize(2025))
 	assert.Equal(t, "1 MB", HumanFileSize(1025*1024))
 	assert.Equal(t, "1 GB", HumanFileSize(1025*1025*1025))
+	assert.Equal(t, "1 B", HumanFileSize(1))
+	assert.Equal(t, "0 B", HumanFileSize(0))
+}
+
+func TestRolodex_FileSizeAsString_NoFiles(t *testing.T) {
+	rolo := NewRolodex(CreateOpenAPIIndexConfig())
+	assert.Equal(t, int64(0), rolo.RolodexFileSize())
+	assert.Equal(t, "0 B", rolo.RolodexFileSizeAsString())
 }
 
 func TestSpecIndex_TestEmptyBrokenReferences(t *testing.T) {
