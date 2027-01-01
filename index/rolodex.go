@@ -981,6 +981,10 @@ func Round(val float64, roundOn float64, places int) (newVal float64) {
 }
 
 func HumanFileSize(size float64) string {
+	// the logarithm of an empty size has no matching suffix.
+	if size < 1 {
+		return "0 B"
+	}
 	base := math.Log(size) / math.Log(1024)
 	getSize := Round(math.Pow(1024, base-math.Floor(base)), .5, 2)
 	getSuffix := suffixes[int(math.Floor(base))]
