@@ -151,28 +151,6 @@ func TestEvaluateSimpleCriterion_WithoutContext(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// evaluateSimpleCondition
-// ---------------------------------------------------------------------------
-
-func TestEvaluateSimpleCondition_MatchingStringValue(t *testing.T) {
-	ok, err := evaluateSimpleCondition("hello", "hello")
-	require.NoError(t, err)
-	assert.True(t, ok)
-}
-
-func TestEvaluateSimpleCondition_NonMatchingStringValue(t *testing.T) {
-	ok, err := evaluateSimpleCondition("hello", "world")
-	require.NoError(t, err)
-	assert.False(t, ok)
-}
-
-func TestEvaluateSimpleCondition_NumericValue(t *testing.T) {
-	ok, err := evaluateSimpleCondition("200", 200)
-	require.NoError(t, err)
-	assert.True(t, ok)
-}
-
-// ---------------------------------------------------------------------------
 // evaluateSimpleConditionString
 // ---------------------------------------------------------------------------
 

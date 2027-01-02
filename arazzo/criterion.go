@@ -92,26 +92,32 @@ func evaluateSimpleCriterion(criterion *high.Criterion, exprCtx *expression.Cont
 		if err != nil {
 			return false, fmt.Errorf("failed to evaluate context expression: %w", err)
 		}
-		// A condition that equals the context value matches. Otherwise only a
-		// condition with runtime expressions is evaluated; a bare value,
-		// including true or false, is not.
-		if ok, err := evaluateSimpleCondition(condition, val); ok || !referencesRuntimeExpr(condition) {
-			return ok, err
+		text := "null"
+		if val != nil {
+			text = sprintValue(val)
+		}
+		// A condition that equals the context value matches, ignoring case as
+		// Arazzo requires for strings. Otherwise only a condition with runtime
+		// expressions is evaluated; a bare value, including true or false, is not.
+		if text == condition || strings.EqualFold(text, condition) {
+			return true, nil
+		}
+		if !referencesRuntimeExpr(condition) {
+			return false, nil
 		}
 	}
 
 	return evaluateSimpleConditionString(condition, exprCtx, caches)
 }
 
-func evaluateSimpleCondition(condition string, value any) (bool, error) {
-	// Arazzo requires string comparisons to be case insensitive.
-	return strings.EqualFold(sprintValue(value), condition), nil
-}
-
 // referencesRuntimeExpr reports whether any operand of condition is a runtime
 // expression. A "$" inside a string literal does not count. A runtime expression
 // before a syntax error does, so evaluating the condition reports that error.
 func referencesRuntimeExpr(condition string) bool {
+	// Most conditions reaching here are bare values, which need no tokenizing.
+	if strings.IndexByte(condition, '$') < 0 {
+		return false
+	}
 	var buf [16]boolToken
 	tokens, _ := tokenizeSimpleConditionInto(buf[:0], condition)
 	for _, t := range tokens {
@@ -558,7 +564,12 @@ func compileCriterionJSONPath(
 
 // evaluateExprString evaluates a runtime expression string, using the cached parser when available.
 func evaluateExprString(input string, ctx *expression.Context, caches *criterionCaches) (any, error) {
-	expr, err := parseRuntimeExpr(input, caches)
+	// This runs for every criterion with a context, so it skips parseRuntimeExpr,
+	// which would copy the parsed expression once more.
+	if caches == nil || caches.parseExpr == nil {
+		return expression.EvaluateString(input, ctx)
+	}
+	expr, err := caches.parseExpr(input)
 	if err != nil {
 		return nil, err
 	}
@@ -787,14 +798,20 @@ func operandValue(n *conditionNode, exprCtx *expression.Context) (any, error) {
 // runtimeValue evaluates a runtime expression as a simple condition operand.
 func runtimeValue(expr expression.Expression, exprCtx *expression.Context) (any, error) {
 	v, err := expression.Evaluate(expr, exprCtx)
-	if err != nil && exprCtx != nil && isOptionalRuntimeValue(expr.Type) {
-		return nil, nil
+	if err != nil {
+		// An unresolved pointer containing a space is more likely a mistyped
+		// operator than an absent field: `#/v 'x' != 'y'` reads as the field
+		// "v 'x'", and null would make that comparison pass.
+		if exprCtx != nil && isOptionalRuntimeValue(expr.Type) && !containsASCIISpace(expr.Raw) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	// A pointer-less body resolves to its node, so a scalar one must become its value.
 	if node, ok := v.(*yaml.Node); ok {
-		return rootValue(node), err
+		return rootValue(node), nil
 	}
-	return v, err
+	return v, nil
 }
 
 // rootValue converts a node, possibly wrapped in a document, as a pointer result would be.
@@ -1076,6 +1093,15 @@ func spacedPointerEnd(input string, end, depth int) int {
 func isASCIISpace(c byte) bool {
 	// '\t', '\n', '\v', '\f' and '\r' are contiguous.
 	return c == ' ' || c-'\t' <= '\r'-'\t'
+}
+
+func containsASCIISpace(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if isASCIISpace(s[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // isBoolOpStart reports whether s starts with &&, || or a comparison operator.
