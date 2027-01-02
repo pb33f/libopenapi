@@ -215,6 +215,9 @@ func (c *schemaComparison) visit(left, right *base.SchemaProxy) bool {
 // when every field in the document shares a line.
 func (c *schemaComparison) bindSiblings(sources map[*yaml.Node]*yaml.Node, p *base.SchemaProxy, member *yaml.Node) {
 	source := p.TransformedRef
+	if source == nil {
+		source = p.GetReferenceNode() // a bare $ref compared with one that has siblings
+	}
 	if parent := c.authored[source]; parent != nil {
 		source = parent
 	}

@@ -503,6 +503,37 @@ func TestNestedSiblingConstraintKeepsAuthoredUse(t *testing.T) {
 	}
 }
 
+// https://github.com/pb33f/libopenapi/issues/747
+func TestSiblingAddedBesideRefKeepsAuthoredUse(t *testing.T) {
+	for _, ref := range []string{"'#/components/schemas/Widget'", "stock.yaml"} {
+		load := func(sibling string) *v3.Document {
+			op := strings.Replace(usageRequestOnly, "{$ref: '#/components/schemas/Widget'}", "{$ref: "+ref+sibling+"}", 1)
+			widget := "{type: object, properties: {name: {type: string}}}"
+			return namedContractDocument(t, usageSpec(op, "    Widget: "+widget), map[string]string{"stock.yaml": widget + "\n"})
+		}
+		// the nested reference is read from the copied siblings of the outer one.
+		nested := ", properties: {child: {$ref: '#/components/schemas/Widget'"
+		for _, tc := range []struct{ old, next, property, effect, suffix string }{
+			{"", ", required: [name]", v3.RequiredLabel, narrower, "/schema"},
+			{"", ", maxProperties: 3", v3.MaxPropertiesLabel, narrower, "/schema"},
+			{", maxProperties: 3", "", v3.MaxPropertiesLabel, wider, "/schema"},
+			{nested + "}}", nested + ", maxProperties: 3}}", v3.MaxPropertiesLabel, narrower, "/schema/properties/child"},
+		} {
+			c := CompareDocuments(load(tc.old), load(tc.next))
+			require.NotNil(t, c, ref)
+			require.Equal(t, 1, c.TotalChanges(), ref)
+			change := c.GetAllChanges()[0]
+			require.Equal(t, tc.property, change.Property)
+			require.Equal(t, tc.effect == narrower, change.Breaking)
+			require.Len(t, change.GetUses(), 1, ref)
+			use := change.GetUses()[0]
+			require.True(t, strings.HasSuffix(use.At, tc.suffix), use.At)
+			require.Equal(t, tc.effect, use.Effect)
+			require.Equal(t, change.Breaking, use.Breaking)
+		}
+	}
+}
+
 func TestSiblingBindingRejectsIncompatibleTrees(t *testing.T) {
 	sources := make(map[*yaml.Node]*yaml.Node)
 	copied := contractNode(t, "{price: {maximum: 9}}")
