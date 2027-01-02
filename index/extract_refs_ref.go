@@ -236,7 +236,7 @@ func (index *SpecIndex) resolveReferenceTarget(value string) (string, string) {
 				componentName = fmt.Sprintf("#/%s", uri[1])
 			} else {
 				// Relative local file path — resolve against the spec's directory.
-				abs := index.resolveRelativeFilePath(defRoot, uri[0])
+				abs := index.resolveRelativeFrom(index.specSourceFile(), defRoot, uri[0])
 				fullDefinitionPath = fmt.Sprintf("%s#/%s", abs, uri[1])
 				componentName = fmt.Sprintf("#/%s", uri[1])
 			}
@@ -259,7 +259,7 @@ func (index *SpecIndex) resolveReferenceTarget(value string) (string, string) {
 				fullDefinitionPath = u.String()
 				componentName = uri[0]
 			} else {
-				abs := index.resolveRelativeFilePath(defRoot, uri[0])
+				abs := index.resolveRelativeFrom(index.specSourceFile(), defRoot, uri[0])
 				fullDefinitionPath = abs
 				componentName = uri[0]
 			}

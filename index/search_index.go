@@ -201,10 +201,7 @@ func (index *SpecIndex) SearchIndexForReferenceByReferenceWithContext(ctx contex
 				if filepath.IsAbs(uriFile) {
 					roloLookup = uriFile
 				} else {
-					if filepath.Ext(absPath) != "" {
-						absPath = filepath.Dir(absPath)
-					}
-					roloLookup = index.resolveRelativeFilePath(absPath, uriFile)
+					roloLookup = index.resolveLookupPath(absPath, uriFile)
 				}
 			}
 		} else {
@@ -226,10 +223,7 @@ func (index *SpecIndex) SearchIndexForReferenceByReferenceWithContext(ctx contex
 			if strings.HasPrefix(uriFile, "http") {
 				roloLookup = ref
 			} else {
-				if filepath.Ext(absPath) != "" {
-					absPath = filepath.Dir(absPath)
-				}
-				roloLookup = index.resolveRelativeFilePath(absPath, uriFile)
+				roloLookup = index.resolveLookupPath(absPath, uriFile)
 			}
 		}
 		ref = uriFile

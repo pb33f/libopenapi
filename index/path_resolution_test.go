@@ -223,12 +223,95 @@ func TestResolverResolveLocalRefPath(t *testing.T) {
 	idx := &SpecIndex{config: cfg, rolodex: rolo}
 	resolver := NewResolver(idx)
 
-	got := resolver.resolveLocalRefPath(filepath.Join(baseDir, "resources"), "resources/x.yaml")
+	got := resolver.resolveLocalRefPath("", filepath.Join(baseDir, "resources"), "resources/x.yaml")
 	want := idx.ResolveRelativeFilePath(filepath.Join(baseDir, "resources"), "resources/x.yaml")
 	assert.Equal(t, want, got)
 
 	var nilResolver *Resolver
-	gotFallback := nilResolver.resolveLocalRefPath("/base", "file.yaml")
+	gotFallback := nilResolver.resolveLocalRefPath("", "/base", "file.yaml")
 	wantFallback, _ := filepath.Abs(utils.CheckPathOverlap("/base", "file.yaml", string(os.PathSeparator)))
 	assert.Equal(t, wantFallback, gotFallback)
+}
+
+func TestResolveRelativeFilePath_SiblingOutsideRoots(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "api")
+	other := filepath.Join(dir, "other")
+	for _, d := range []string{base, other} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(d, "openapi.yaml"), []byte("type: object"), 0o600))
+	}
+
+	resolve := func(fsConfig *LocalFSConfig, defRoot string) string {
+		localFS, err := NewLocalFSWithConfig(fsConfig)
+		require.NoError(t, err)
+
+		rolo := NewRolodex(CreateOpenAPIIndexConfig())
+		rolo.AddLocalFS(base, localFS)
+
+		cfg := CreateOpenAPIIndexConfig()
+		cfg.BasePath = base
+		idx := &SpecIndex{config: cfg, rolodex: rolo}
+		return idx.ResolveRelativeFilePath(defRoot, "openapi.yaml")
+	}
+
+	// the OS file system can read the sibling, so it wins over BasePath.
+	got := resolve(&LocalFSConfig{BaseDirectory: base}, other)
+	assert.Equal(t, filepath.Join(other, "openapi.yaml"), got)
+
+	// a virtual file system can't, so BasePath is still preferred.
+	virtual := fstest.MapFS{"openapi.yaml": {Data: []byte("type: object")}}
+	got = resolve(&LocalFSConfig{BaseDirectory: base, DirFS: virtual}, other)
+	assert.Equal(t, filepath.Join(base, "openapi.yaml"), got)
+
+	// a relative defRoot says nothing about the current file, so the working directory doesn't win.
+	t.Chdir(other)
+	got = resolve(&LocalFSConfig{BaseDirectory: base}, ".")
+	assert.Equal(t, filepath.Join(base, "openapi.yaml"), got)
+}
+
+func TestResolveRelativeFilePath_RootDocumentDir(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "schemas")
+	require.NoError(t, os.MkdirAll(base, 0o755))
+	for _, d := range []string{dir, base} {
+		require.NoError(t, os.WriteFile(filepath.Join(d, "common.yaml"), []byte("type: object"), 0o600))
+	}
+
+	localFS, err := NewLocalFSWithConfig(&LocalFSConfig{BaseDirectory: base})
+	require.NoError(t, err)
+
+	rootConfig := CreateOpenAPIIndexConfig()
+	rootConfig.SpecAbsolutePath = filepath.Join(dir, "spec.yaml")
+	rolo := NewRolodex(rootConfig)
+	rolo.AddLocalFS(base, localFS)
+
+	cfg := CreateOpenAPIIndexConfig()
+	cfg.BasePath = base
+	idx := &SpecIndex{config: cfg, rolodex: rolo}
+
+	// the root document's directory keeps preferring BasePath.
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.ResolveRelativeFilePath(dir, "common.yaml"))
+
+	rootFile := filepath.Join(dir, "spec.yaml")
+	neighbor := filepath.Join(dir, "events.yaml")
+	// the root specification itself still prefers BasePath, including with a fragment.
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.resolveRelativeFrom(rootFile, dir, "common.yaml"))
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.resolveRelativeFrom(rootFile+"#/components/schemas/Pet", dir, "common.yaml"))
+	// a different file in that directory uses its sibling.
+	assert.Equal(t, filepath.Join(dir, "common.yaml"), idx.resolveRelativeFrom(neighbor, dir, "common.yaml"))
+
+	rootConfig.SpecAbsolutePath = ""
+	assert.Equal(t, filepath.Join(dir, "common.yaml"), idx.resolveRelativeFrom(neighbor, dir, "common.yaml"))
+	rolo.indexConfig = nil
+	assert.Equal(t, filepath.Join(dir, "common.yaml"), idx.resolveRelativeFrom(neighbor, dir, "common.yaml"))
+
+	remote := &SpecIndex{specAbsolutePath: "https://example.com/spec.yaml"}
+	assert.Equal(t, "", remote.specSourceFile())
+	var none *SpecIndex
+	assert.Equal(t, "", none.specSourceFile())
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.resolveLookupPath("https://example.com/spec.yaml", "common.yaml"))
+	// indexConfig is nil above, so a file source is not the root and the sibling wins.
+	assert.Equal(t, filepath.Join(dir, "common.yaml"), idx.ResolveRelativeFilePathFrom(neighbor+"#/components/schemas/Id", "common.yaml"))
+	assert.Equal(t, filepath.Join(base, "common.yaml"), idx.ResolveRelativeFilePathFrom("https://example.com/events.yaml", "common.yaml"))
 }
