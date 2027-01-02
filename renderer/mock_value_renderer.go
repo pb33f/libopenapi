@@ -144,7 +144,7 @@ func (wr *SchemaRenderer) renderMockNumberValue(schema *base.Schema) any {
 		if !hasBounds {
 			return wr.rand.Float32()
 		}
-		return float32(wr.randomFloatInRange(minVal, maxVal))
+		return wr.randomFloat32InRange(minVal, maxVal)
 	case doubleType:
 		if !hasBounds {
 			return wr.rand.Float64()
@@ -160,11 +160,15 @@ func (wr *SchemaRenderer) renderMockNumberValue(schema *base.Schema) any {
 		}
 		return wr.randomFloatInRange(minVal, maxVal)
 	default:
-		if !slices.Contains(schema.Type, integerType) && hasFractionalNumberBounds(schema) {
+		if allowsFractionalNumber(schema) && hasFractionalNumberBounds(schema) {
 			return wr.randomFloatInRange(minVal, maxVal)
 		}
 		return wr.RandomInt(minInt, maxInt)
 	}
+}
+
+func allowsFractionalNumber(schema *base.Schema) bool {
+	return slices.Contains(schema.Type, numberType) || slices.Contains(schema.Type, decimalType)
 }
 
 func mockNumberBounds(schema *base.Schema) (float64, float64, bool) {
@@ -204,5 +208,60 @@ func (wr *SchemaRenderer) randomFloatInRange(minVal, maxVal float64) float64 {
 	if maxVal <= minVal {
 		return minVal
 	}
-	return minVal + wr.rand.Float64()*(maxVal-minVal)
+	t := wr.rand.Float64()
+	if minVal < 0 && maxVal > 0 {
+		return (1-t)*minVal + t*maxVal
+	}
+	return minVal + t*(maxVal-minVal)
+}
+
+func (wr *SchemaRenderer) randomFloat32InRange(minVal, maxVal float64) float32 {
+	if minFloat, maxFloat, ok := float32BoundsInRange(minVal, maxVal); ok {
+		return float32(wr.randomFloatInRange(float64(minFloat), float64(maxFloat)))
+	}
+	return clampFloat32(wr.randomFloatInRange(minVal, maxVal))
+}
+
+func float32BoundsInRange(minVal, maxVal float64) (float32, float32, bool) {
+	if maxVal < minVal || minVal > math.MaxFloat32 || maxVal < -math.MaxFloat32 {
+		return 0, 0, false
+	}
+	minFloat := ceilFloat32(minVal)
+	maxFloat := floorFloat32(maxVal)
+	if minFloat > maxFloat {
+		return 0, 0, false
+	}
+	return minFloat, maxFloat, true
+}
+
+func ceilFloat32(v float64) float32 {
+	if v <= -math.MaxFloat32 {
+		return -math.MaxFloat32
+	}
+	f := float32(v)
+	if float64(f) < v {
+		f = math.Nextafter32(f, float32(math.Inf(1)))
+	}
+	return f
+}
+
+func floorFloat32(v float64) float32 {
+	if v >= math.MaxFloat32 {
+		return math.MaxFloat32
+	}
+	f := float32(v)
+	if float64(f) > v {
+		f = math.Nextafter32(f, float32(math.Inf(-1)))
+	}
+	return f
+}
+
+func clampFloat32(v float64) float32 {
+	if v > math.MaxFloat32 {
+		return math.MaxFloat32
+	}
+	if v < -math.MaxFloat32 {
+		return -math.MaxFloat32
+	}
+	return float32(v)
 }
