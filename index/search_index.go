@@ -186,8 +186,10 @@ func (index *SpecIndex) SearchIndexForReferenceByReferenceWithContext(ctx contex
 	if searchRef.RemoteLocation != "" {
 		absPath = searchRef.RemoteLocation
 	}
+	basePathRoot := false
 	if absPath == "" && index.config != nil {
 		absPath = index.config.BasePath
+		basePathRoot = absPath != ""
 	}
 	var roloLookup string
 	uriFile, uriFragment, uriCut := strings.Cut(ref, "#/")
@@ -201,7 +203,7 @@ func (index *SpecIndex) SearchIndexForReferenceByReferenceWithContext(ctx contex
 				if filepath.IsAbs(uriFile) {
 					roloLookup = uriFile
 				} else {
-					if filepath.Ext(absPath) != "" {
+					if !basePathRoot && filepath.Ext(absPath) != "" {
 						absPath = filepath.Dir(absPath)
 					}
 					roloLookup = index.resolveRelativeFilePath(absPath, uriFile)
@@ -226,7 +228,7 @@ func (index *SpecIndex) SearchIndexForReferenceByReferenceWithContext(ctx contex
 			if strings.HasPrefix(uriFile, "http") {
 				roloLookup = ref
 			} else {
-				if filepath.Ext(absPath) != "" {
+				if !basePathRoot && filepath.Ext(absPath) != "" {
 					absPath = filepath.Dir(absPath)
 				}
 				roloLookup = index.resolveRelativeFilePath(absPath, uriFile)
