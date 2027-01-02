@@ -6,6 +6,8 @@ package renderer
 import (
 	"encoding/base64"
 	"fmt"
+	"math"
+	"slices"
 	"time"
 
 	"github.com/pb33f/libopenapi/datamodel/high/base"
@@ -134,14 +136,7 @@ func (wr *SchemaRenderer) renderMockNumberValue(schema *base.Schema) any {
 		return example
 	}
 
-	var minimum int64 = 1
-	var maximum int64 = 100
-	if schema.Minimum != nil {
-		minimum = int64(*schema.Minimum)
-	}
-	if schema.Maximum != nil {
-		maximum = int64(*schema.Maximum)
-	}
+	minVal, maxVal, hasBounds := mockNumberBounds(schema)
 
 	if schema.Examples != nil && len(schema.Examples) > 0 {
 		var renderedExample any
@@ -153,18 +148,132 @@ func (wr *SchemaRenderer) renderMockNumberValue(schema *base.Schema) any {
 		return renderedExample
 	}
 
+	minInt := int64(math.Ceil(minVal))
+	maxInt := int64(math.Floor(maxVal))
+
 	switch schema.Format {
 	case floatType:
-		return wr.rand.Float32()
+		if !hasBounds {
+			return wr.rand.Float32()
+		}
+		return wr.randomFloat32InRange(minVal, maxVal)
 	case doubleType:
-		return wr.rand.Float64()
+		if !hasBounds {
+			return wr.rand.Float64()
+		}
+		return wr.randomFloatInRange(minVal, maxVal)
 	case int32Type:
-		return int(wr.RandomInt(minimum, maximum))
+		return int(wr.RandomInt(minInt, maxInt))
 	case bigIntType:
-		return wr.RandomInt(minimum, maximum)
+		return wr.RandomInt(minInt, maxInt)
 	case decimalType:
-		return wr.RandomFloat64()
+		if !hasBounds {
+			return wr.RandomFloat64()
+		}
+		return wr.randomFloatInRange(minVal, maxVal)
 	default:
-		return wr.RandomInt(minimum, maximum)
+		if allowsFractionalNumber(schema) && hasFractionalNumberBounds(schema) {
+			return wr.randomFloatInRange(minVal, maxVal)
+		}
+		return wr.RandomInt(minInt, maxInt)
 	}
+}
+
+func allowsFractionalNumber(schema *base.Schema) bool {
+	return slices.Contains(schema.Type, numberType) || slices.Contains(schema.Type, decimalType)
+}
+
+func mockNumberBounds(schema *base.Schema) (float64, float64, bool) {
+	hasMin := schema.Minimum != nil
+	hasMax := schema.Maximum != nil
+	if !hasMin && !hasMax {
+		return 1, 100, false
+	}
+	minVal := 1.0
+	maxVal := 100.0
+	if hasMin {
+		minVal = *schema.Minimum
+	}
+	if hasMax {
+		maxVal = *schema.Maximum
+	}
+	if hasMin && !hasMax && minVal >= maxVal {
+		maxVal = minVal + 100
+	}
+	if hasMax && !hasMin && maxVal <= minVal {
+		minVal = maxVal - 100
+	}
+	return minVal, maxVal, true
+}
+
+func hasFractionalNumberBounds(schema *base.Schema) bool {
+	if schema.Minimum != nil && math.Trunc(*schema.Minimum) != *schema.Minimum {
+		return true
+	}
+	if schema.Maximum != nil && math.Trunc(*schema.Maximum) != *schema.Maximum {
+		return true
+	}
+	return false
+}
+
+func (wr *SchemaRenderer) randomFloatInRange(minVal, maxVal float64) float64 {
+	if maxVal <= minVal {
+		return minVal
+	}
+	t := wr.rand.Float64()
+	if minVal < 0 && maxVal > 0 {
+		return (1-t)*minVal + t*maxVal
+	}
+	return minVal + t*(maxVal-minVal)
+}
+
+func (wr *SchemaRenderer) randomFloat32InRange(minVal, maxVal float64) float32 {
+	if minFloat, maxFloat, ok := float32BoundsInRange(minVal, maxVal); ok {
+		return float32(wr.randomFloatInRange(float64(minFloat), float64(maxFloat)))
+	}
+	return clampFloat32(wr.randomFloatInRange(minVal, maxVal))
+}
+
+func float32BoundsInRange(minVal, maxVal float64) (float32, float32, bool) {
+	if maxVal < minVal || minVal > math.MaxFloat32 || maxVal < -math.MaxFloat32 {
+		return 0, 0, false
+	}
+	minFloat := ceilFloat32(minVal)
+	maxFloat := floorFloat32(maxVal)
+	if minFloat > maxFloat {
+		return 0, 0, false
+	}
+	return minFloat, maxFloat, true
+}
+
+func ceilFloat32(v float64) float32 {
+	if v <= -math.MaxFloat32 {
+		return -math.MaxFloat32
+	}
+	f := float32(v)
+	if float64(f) < v {
+		f = math.Nextafter32(f, float32(math.Inf(1)))
+	}
+	return f
+}
+
+func floorFloat32(v float64) float32 {
+	if v >= math.MaxFloat32 {
+		return math.MaxFloat32
+	}
+	f := float32(v)
+	if float64(f) > v {
+		f = math.Nextafter32(f, float32(math.Inf(-1)))
+	}
+	return f
+}
+
+func clampFloat32(v float64) float32 {
+	if v > math.MaxFloat32 {
+		return math.MaxFloat32
+	}
+	if v < -math.MaxFloat32 {
+		return -math.MaxFloat32
+	}
+	return float32(v)
 }
