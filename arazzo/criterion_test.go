@@ -534,6 +534,42 @@ func TestEvaluateCriterion_RuntimeOperandParentheses(t *testing.T) {
 	}
 }
 
+// A pointer may contain spaces, so a mistyped operator reads as part of the field
+// name. That must be an error: as null it would satisfy !=.
+func TestEvaluateCriterion_UnresolvedSpacedPointerIsError(t *testing.T) {
+	body := yamlMapping(t, map[string]any{"v": "ok", "flag": true, "empty value": nil})
+	ctx := &expression.Context{StatusCode: 200, ResponseBody: body}
+
+	for _, condition := range []string{
+		"$response.body#/v 'bad' != 'ok'",
+		"$response.body#/v = 'bad'",
+		"$response.body#/flag and $statusCode == 200",
+		"$response.body#/flag and $statusCode != 500",
+		"$response.body#/flag\tand $statusCode != 500",
+		"$response.body#/display name == null",
+		"$statusCode == 200 && $response.body#/display name != 'Ada'",
+	} {
+		for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+			ok, err := evaluateCriterionImpl(&high.Criterion{Condition: condition}, ctx, caches)
+			require.ErrorContains(t, err, "not found", condition)
+			assert.False(t, ok, condition)
+		}
+	}
+
+	// A present null and an absent field without spaces are still null.
+	for _, condition := range []string{
+		"$response.body#/empty value == null",
+		"$response.body#/gone == null",
+		"$statusCode == 200 || $response.body#/display name == 'Ada'",
+	} {
+		for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+			ok, err := evaluateCriterionImpl(&high.Criterion{Condition: condition}, ctx, caches)
+			require.NoError(t, err, condition)
+			assert.True(t, ok, condition)
+		}
+	}
+}
+
 func TestEvaluateCriterion_NonASCIIOperands(t *testing.T) {
 	// "Å" is C3 85 and "à" is C3 A0; the continuation bytes must not split tokens.
 	body := yamlMapping(t, map[string]any{"Åsa": "à"})
@@ -1112,6 +1148,8 @@ func TestEvaluateCriterion_NestingLimit(t *testing.T) {
 
 func TestEvaluateCriterion_SimpleConditionWithContext(t *testing.T) {
 	const either = "$statusCode == 200 || $statusCode == 201"
+	// An engine evaluates context expressions through its own expression cache.
+	engineCaches := NewEngine(nil, nil, nil).criterionCaches
 	for _, tc := range []struct {
 		condition string
 		status    int
@@ -1136,7 +1174,7 @@ func TestEvaluateCriterion_SimpleConditionWithContext(t *testing.T) {
 		{"'costs $5'", 200, false},
 		{"'unterminated", 200, false},
 	} {
-		for _, caches := range []*criterionCaches{nil, newCriterionCaches()} {
+		for _, caches := range []*criterionCaches{nil, newCriterionCaches(), engineCaches} {
 			ok, err := evaluateCriterionImpl(
 				&high.Criterion{Context: "$statusCode", Condition: tc.condition},
 				&expression.Context{StatusCode: tc.status}, caches)
@@ -1151,6 +1189,16 @@ func TestEvaluateCriterion_SimpleContextMatchIgnoresCase(t *testing.T) {
 		ok, err := EvaluateCriterion(
 			&high.Criterion{Context: "$method", Condition: condition},
 			&expression.Context{Method: "GET"})
+		require.NoError(t, err, condition)
+		assert.Equal(t, want, ok, condition)
+	}
+}
+
+func TestEvaluateCriterion_SimpleContextMatchesNull(t *testing.T) {
+	ctx := &expression.Context{ResponseBody: yamlMapping(t, map[string]any{"v": nil})}
+	for condition, want := range map[string]bool{"null": true, "<nil>": false, "0": false} {
+		ok, err := EvaluateCriterion(
+			&high.Criterion{Context: "$response.body#/v", Condition: condition}, ctx)
 		require.NoError(t, err, condition)
 		assert.Equal(t, want, ok, condition)
 	}
